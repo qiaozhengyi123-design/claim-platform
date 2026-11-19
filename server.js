@@ -8815,9 +8815,15 @@ const server = http.createServer(async (req, res) => {
     }
 
     const agentTaskMatch = pathname.match(/^\/api\/agent\/tasks\/([^/]+)$/);
-    if (agentTaskMatch && req.method === 'GET') {
+    if (agentTaskMatch && ['GET', 'DELETE'].includes(req.method)) {
       const task = AGENT_TASKS.get(decodeURIComponent(agentTaskMatch[1]));
       if (!task) return sendJson(res, 404, { ok: false, error: '没有这个任务' });
+      if (req.method === 'DELETE') {
+        if (['queued', 'running'].includes(task.status)) return sendJson(res, 400, { ok: false, error: '任务还在执行，不能删' });
+        AGENT_TASKS.delete(task.id);
+        saveAgentTasks();
+        return sendJson(res, 200, { ok: true, deleted: task.id });
+      }
       return sendJson(res, 200, { ok: true, task });
     }
 

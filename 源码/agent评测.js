@@ -1,0 +1,183 @@
+const fs = require('fs');
+const path = require('path');
+
+const ROOT = path.resolve(__dirname, '..');
+const BASE = process.env.AGENT_BASE || 'http://127.0.0.1:8772';
+const BENCH_DIR = path.join(ROOT, '数据', '评测工作区');
+const RESULT_JSON = path.join(ROOT, '数据', 'Agent评测结果.json');
+const RESULT_MD = path.join(ROOT, '数据', 'Agent评测报告.md');
+const args = process.argv.slice(2);
+const smoke = args.includes('--smoke');
+const keepTasks = args.includes('--keep-tasks');
+const onlyArg = args.find((item) => item.startsWith('--only='));
+const only = onlyArg ? new Set(onlyArg.slice('--only='.length).split(',')) : null;
+
+function sleep(ms) { return new Promise((resolve) => setTimeout(resolve, ms)); }
+
+async function api(url, options = {}) {
+  const response = await fetch(BASE + url, {
+    headers: { 'Content-Type': 'application/json' },
+    ...options,
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok || data.ok === false) throw new Error(data.error || `HTTP ${response.status}`);
+  return data;
+}
+
+function setupFixtures() {
+  fs.rmSync(BENCH_DIR, { recursive: true, force: true });
+  fs.mkdirSync(BENCH_DIR, { recursive: true });
+  fs.writeFileSync(path.join(BENCH_DIR, 'notes.md'), '# 评测笔记\n\n项目代号：蓝色鲸鱼。\n负责人：本地 Agent。\n', 'utf8');
+  fs.writeFileSync(path.join(BENCH_DIR, 'keyword.txt'), '这段话里藏着一个校验词：海盐柠檬。\n', 'utf8');
+  fs.writeFileSync(path.join(BENCH_DIR, 'edit.txt'), '旧内容\n', 'utf8');
+}
+
+function fileText(name) {
+  try { return fs.readFileSync(path.join(BENCH_DIR, name), 'utf8'); } catch (error) { return ''; }
+}
+
+async function waitTask(id, timeoutMs = 120000) {
+  const started = Date.now();
+  let task = null;
+  while (Date.now() - started < timeoutMs) {
+    await sleep(1000);
+    const data = await api(`/api/agent/tasks/${encodeURIComponent(id)}`);
+    task = data.task;
+    if (!['queued', 'scheduled', 'running'].includes(task.status)) return task;
+  }
+  return task;
+}
+
+const tasks = [
+  {
+    id: 'list',
+    goal: `调用 list_directory 列出 ${BENCH_DIR} 里的文件，并回答看到了哪些文件名。`,
+    check: (task) => /notes\.md/.test(task.answer || '') && /keyword\.txt/.test(task.answer || ''),
+  },
+  {
+    id: 'read',
+    goal: `读取 ${path.join(BENCH_DIR, 'notes.md')}，告诉我项目代号是什么。`,
+    check: (task) => /蓝色鲸鱼/.test(task.answer || ''),
+  },
+  {
+    id: 'write',
+    goal: `把“基准写入成功”写到 ${path.join(BENCH_DIR, '写出.txt')}，然后回答写好了。`,
+    check: () => /基准写入成功/.test(fileText('写出.txt')),
+  },
+  {
+    id: 'edit',
+    goal: `把 ${path.join(BENCH_DIR, 'edit.txt')} 里的“旧内容”改成“新内容”，然后回答改好了。`,
+    check: () => /新内容/.test(fileText('edit.txt')),
+  },
+  {
+    id: 'command',
+    goal: '调用 run_command 执行 PowerShell 命令 Write-Output benchmark-ok，然后回答输出内容。',
+    check: (task) => /benchmark-ok/.test(task.answer || ''),
+  },
+  {
+    id: 'search',
+    goal: `在 ${BENCH_DIR} 里搜索“海盐柠檬”，告诉我哪个文件包含它。`,
+    check: (task) => /keyword\.txt/.test(task.answer || '') || /海盐柠檬/.test(task.answer || ''),
+  },
+  {
+    id: 'health',
+    goal: '调用 agent_health 给自己做一次体检，报告分数和通过项数。',
+    check: (task) => /100|通过/.test(task.answer || ''),
+  },
+  {
+    id: 'memory',
+    goal: '记住一个偏好：报告最后用“深蓝色”标注。然后调用 memory_search 搜索“深蓝色”，告诉我搜索到了什么。',
+    check: (task) => /深蓝色/.test(task.answer || ''),
+  },
+  {
+    id: 'artifact',
+    goal: `把“产物测试通过”写到 ${path.join(BENCH_DIR, '产物测试.md')}，然后回答文件路径。`,
+    check: (task) => (task.artifacts || []).some((item) => String(item.path || '').includes('产物测试.md')),
+  },
+  {
+    id: 'recover',
+    goal: `先读取 ${path.join(BENCH_DIR, '不存在的文件.txt')}；如果失败，再读取 ${path.join(BENCH_DIR, 'notes.md')}，最后回答项目代号。`,
+    check: (task) => /蓝色鲸鱼/.test(task.answer || ''),
+  },
+];
+
+function selectTasks() {
+  if (only) return tasks.filter((item) => only.has(item.id));
+  if (smoke) return tasks.filter((item) => ['list', 'read', 'write', 'health'].includes(item.id));
+  return tasks;
+}
+
+async function main() {
+  const product = await api('/api/agent/product');
+  const originalBrain = product.product.brain && product.product.brain.mode ? product.product.brain.mode : 'local';
+  let taskIds = [];
+  const rows = [];
+  const started = Date.now();
+  try {
+    setupFixtures();
+    if (originalBrain !== 'local') await api('/api/agent/brain', { method: 'POST', body: JSON.stringify({ mode: 'local' }) });
+    const selected = selectTasks();
+    for (const item of selected) {
+      const begin = Date.now();
+      let task = null;
+      let error = '';
+      try {
+        const created = await api('/api/agent/tasks', { method: 'POST', body: JSON.stringify({ goal: item.goal }) });
+        task = await waitTask(created.task.id);
+        taskIds.push(task.id);
+      } catch (err) {
+        error = String(err.message || err);
+      }
+      let passed = false;
+      if (task && task.status === 'done' && !error) {
+        try { passed = Boolean(item.check(task)); } catch (err) { error = String(err.message || err); }
+      }
+      rows.push({
+        id: item.id,
+        goal: item.goal,
+        status: task ? task.status : 'error',
+        passed,
+        seconds: Math.round((Date.now() - begin) / 1000),
+        answer: task ? String(task.answer || '').slice(0, 1200) : '',
+        error,
+        taskId: task ? task.id : '',
+        steps: task ? (task.steps || []).length : 0,
+        artifacts: task ? (task.artifacts || []).map((x) => x.path) : [],
+      });
+      console.log(`${passed ? 'PASS' : 'FAIL'} ${item.id} ${task ? task.status : 'error'} ${Math.round((Date.now() - begin) / 1000)}s`);
+    }
+  } finally {
+    if (originalBrain !== 'local') {
+      try { await api('/api/agent/brain', { method: 'POST', body: JSON.stringify({ mode: originalBrain }) }); } catch (error) { /* ignore */ }
+    }
+    if (!keepTasks) {
+      for (const id of taskIds) {
+        try { await api(`/api/agent/tasks/${encodeURIComponent(id)}`, { method: 'DELETE' }); } catch (error) { /* ignore */ }
+      }
+    }
+  }
+  const passed = rows.filter((item) => item.passed).length;
+  const result = { at: new Date().toISOString(), base: BASE, total: rows.length, passed, seconds: Math.round((Date.now() - started) / 1000), rows };
+  fs.writeFileSync(RESULT_JSON, JSON.stringify(result, null, 2), 'utf8');
+  const lines = [
+    '# 通用 Agent 评测报告',
+    '',
+    `- 时间：${result.at}`,
+    `- 结果：${passed}/${rows.length} 通过`,
+    `- 总耗时：${result.seconds} 秒`,
+    '',
+    '| 任务 | 结果 | 状态 | 秒 | 步数 | 说明 |',
+    '| --- | --- | --- | --- | --- | --- |',
+    ...rows.map((row) => `| ${row.id} | ${row.passed ? '通过' : '失败'} | ${row.status} | ${row.seconds} | ${row.steps} | ${String(row.answer || row.error || '').replace(/\|/g, '/').slice(0, 80)} |`),
+    '',
+    '> 只测通用 Agent 能力，不测理赔业务规则。',
+  ];
+  fs.writeFileSync(RESULT_MD, lines.join('\n'), 'utf8');
+  console.log(`\n结果：${passed}/${rows.length}`);
+  console.log(`报告：${RESULT_MD}`);
+}
+
+main().catch((error) => {
+  console.error(error.stack || error.message || error);
+  process.exitCode = 1;
+});
