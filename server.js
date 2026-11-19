@@ -1805,9 +1805,11 @@ function toolClaimsIndex(args = {}) {
   });
   const report = path.join(DATA, '演练总索引.md');
   const lastDrill = readLastClaimsDrillLog();
+  const alert = Boolean(lastDrill && lastDrill.status !== 'done');
   const lines = [
     '# 理赔初审演练总索引',
     '',
+    ...(alert ? [`> ⚠ 最近一次演练失败：${lastDrill.error || lastDrill.status}`, ''] : []),
     `生成时间：${nowIso()}`,
     '',
     '| 报告 | 状态 | 大小 | 更新时间 |',
@@ -1829,7 +1831,7 @@ function toolClaimsIndex(args = {}) {
     '> 只索引本地演练文件，不连接真实理赔系统。',
   ];
   fs.writeFileSync(report, lines.join('\n'), 'utf8');
-  return { ok: true, report, rows, filled, lastDrill, missing: rows.filter((row) => !row.exists).map((row) => row.name) };
+  return { ok: true, report, rows, filled, lastDrill, alert, missing: rows.filter((row) => !row.exists).map((row) => row.name) };
 }
 
 function toolClaimsCompare(args) {
@@ -5408,7 +5410,7 @@ function toolActionLabel(name, result) {
   if (name === 'claims_review') return `案件审核：风险${result.risk || ''}`;
   if (name === 'claims_review_batch') return `批量审核：${result.summary ? result.summary.total : 0} 件`;
   if (name === 'claims_report') return `初审报告：${result.report || ''}`;
-  if (name === 'claims_index') return `演练索引：${(result.rows || []).length} 项，缺 ${(result.missing || []).length} 项${result.filled && result.filled.length ? '，补了 ' + result.filled.length + ' 项' : ''}`;
+  if (name === 'claims_index') return result.alert ? `演练索引：最近一次演练失败（${result.lastDrill && result.lastDrill.error || ''}）` : `演练索引：${(result.rows || []).length} 项，缺 ${(result.missing || []).length} 项${result.filled && result.filled.length ? '，补了 ' + result.filled.length + ' 项' : ''}`;
   if (name === 'claims_drill') return `理赔演练：${result.summary && result.summary.total || 0} 件，高风险 ${result.summary && result.summary.high || 0} 件`;
   if (name === 'claims_schedule') {
     if (result.taskId) return `立即演练：${result.taskId}`;
