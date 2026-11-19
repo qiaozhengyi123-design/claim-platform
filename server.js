@@ -6865,7 +6865,7 @@ function loadAgentTasks() {
       row.status = 'interrupted';
       row.answer = row.answer || '服务重启，任务中断。';
       row.state = { ...(row.state || {}), phase: 'interrupted', interruptedAt: nowIso() };
-      row.resumeAvailable = Boolean(row.checkpoint && Array.isArray(row.checkpoint.messages) && row.checkpoint.messages.length);
+      row.resumeAvailable = Boolean((row.checkpoint && Array.isArray(row.checkpoint.messages) && row.checkpoint.messages.length) || (row.brain === 'dsh' && row.dshSessionId));
     }
     AGENT_TASKS.set(row.id, row);
   }
@@ -6877,7 +6877,7 @@ function loadAgentTasks() {
       task.status = 'queued';
       task.answer = '';
       task.updatedAt = nowIso();
-      enqueueAgentTask(task, { continueFrom: '服务重启前的任务，从检查点继续。', resumeCheckpoint: true });
+      enqueueAgentTask(task, { continueFrom: '服务重启前的任务，从检查点继续。', resumeCheckpoint: Boolean(task.checkpoint && Array.isArray(task.checkpoint.messages) && task.checkpoint.messages.length), resumeDsh: task.brain === 'dsh' && Boolean(task.dshSessionId) });
     }
   }
 }
@@ -7068,7 +7068,7 @@ function ensureDshHome() {
   }
 }
 
-function runDshBrainTask(task, settings) {
+function runDshBrainTask(task, settings, options = {}) {
   return new Promise((resolve) => {
     const dsh = findDshCommand();
     if (!dsh || !ensureDshHome()) {
@@ -7079,12 +7079,23 @@ function runDshBrainTask(task, settings) {
       resolve();
       return;
     }
+    const resumeSession = Boolean(options.resumeDsh && task.dshSessionId);
     task.brain = 'dsh';
     task.steps = task.steps || [];
-    task.steps.push({ type: 'thought', text: 'DSH 大脑接管：先计划，再调用本地工具。', time: nowIso() });
+    task.steps.push({ type: 'thought', text: resumeSession ? 'DSH 从上次会话继续。' : 'DSH 大脑接管：先计划，再调用本地工具。', time: nowIso() });
+    task.state = {
+      ...(task.state || {}),
+      phase: 'running',
+      brain: 'dsh',
+      resumedAt: resumeSession ? nowIso() : (task.state && task.state.resumedAt),
+      resumeCount: resumeSession ? (Number(task.state && task.state.resumeCount) || 0) + 1 : (Number(task.state && task.state.resumeCount) || 0),
+    };
     saveAgentTasks();
     const dshHome = path.join(DATA, 'dsh-home');
-    const child = spawn(dsh.exe, ['--expose-internals', dsh.cli, '--profile', 'headless', '--json', '--approval-policy', 'never', '-'], {
+    const args = ['--expose-internals', dsh.cli, '--profile', 'headless', '--json', '--approval-policy', 'never'];
+    if (resumeSession) args.push('--session-id', task.dshSessionId);
+    args.push('-');
+    const child = spawn(dsh.exe, args, {
       cwd: ROOT,
       env: {
         ...process.env,
@@ -7120,7 +7131,7 @@ function runDshBrainTask(task, settings) {
       task.updatedAt = nowIso();
       task.steps.push({ type: 'thought', text: task.status === 'done' ? 'DSH 大脑完成。' : task.answer.slice(0, 800), time: nowIso() });
       task.state = { ...(task.state || {}), phase: task.status, finishedAt: nowIso(), brain: 'dsh' };
-      task.resumeAvailable = false;
+      task.resumeAvailable = task.status !== 'done' && Boolean(task.dshSessionId);
       saveAgentTasks();
       resolve();
     };
@@ -7128,7 +7139,7 @@ function runDshBrainTask(task, settings) {
       if (!line.trim()) return;
       let event;
       try { event = JSON.parse(line); } catch (error) { return; }
-      if (event.type === 'session' && event.sessionId) task.dshSessionId = event.sessionId;
+      if (event.type === 'session' && event.sessionId) { task.dshSessionId = event.sessionId; saveAgentTasks(); }
       if (event.type === 'tool_call') {
         task.steps.push({
           type: 'tool',
@@ -7164,7 +7175,7 @@ function runDshBrainTask(task, settings) {
     child.stderr.on('data', (chunk) => { stderr += chunk.toString().slice(-3000); });
     child.on('error', (error) => { stderr += '\n' + String(error.message || error); finish(-1); });
     child.on('close', (code) => { if (buffer.trim()) handleLine(buffer); finish(code); });
-    child.stdin.write('【能力路由】优先使用 mcp__local_agent__ 开头的本地工具；本地能做的（文件、命令、浏览器、桌面、Office/PDF、理赔、记忆、体检）不要用 DSH 自带工具。只有本地没有合适工具时，才用 DSH 自带工具、子代理或工作流。\n\n任务：' + task.goal + '\n');
+    child.stdin.write('【能力路由】优先使用 mcp__local_agent__ 开头的本地工具；本地能做的（文件、命令、浏览器、桌面、Office/PDF、理赔、记忆、体检）不要用 DSH 自带工具。只有本地没有合适工具时，才用 DSH 自带工具、子代理或工作流。\n\n' + (resumeSession ? '继续上次未完成的任务，不要重复已完成的工作。\n原目标：' : '任务：') + task.goal + '\n');
     child.stdin.end();
   });
 }
@@ -7225,7 +7236,7 @@ async function runAgentTask(task, options = {}) {
   }
   saveAgentTasks();
   if (readBrainConfig().mode === 'dsh') {
-    await runDshBrainTask(task, settings);
+    await runDshBrainTask(task, settings, options);
     return;
   }
   const relevantSkills = suggestSkills(task.goal, 3);
@@ -8820,7 +8831,7 @@ const server = http.createServer(async (req, res) => {
       task.cancelRequested = false;
       task.updatedAt = nowIso();
       saveAgentTasks();
-      enqueueAgentTask(task, { continueFrom: previous, resumeCheckpoint: Boolean(task.checkpoint && Array.isArray(task.checkpoint.messages) && task.checkpoint.messages.length) });
+      enqueueAgentTask(task, { continueFrom: previous, resumeCheckpoint: Boolean(task.checkpoint && Array.isArray(task.checkpoint.messages) && task.checkpoint.messages.length), resumeDsh: task.brain === 'dsh' && Boolean(task.dshSessionId) });
       return sendJson(res, 200, { ok: true, task });
     }
 
