@@ -4397,6 +4397,13 @@ function readLatestHandoff() {
   }
 }
 
+function recordStuck(task, reason) {
+  if (!task || task.stuckRecorded) return;
+  task.stuckRecorded = true;
+  try { appendAgentMemory(`任务「${String(task.goal || '').slice(0, 120)}」卡住：${String(reason).slice(0, 500)}`, 'lesson'); } catch (error) { /* ignore */ }
+  try { appendHandoffSnapshot(task, `卡住：${String(reason).slice(0, 800)}\n下一步：先补信息或换方法，再继续。`); } catch (error) { /* ignore */ }
+}
+
 function toolHandoffRead(args) {
   const latest = readLatestHandoff();
   if (!latest) return { ok: true, found: false, note: '会话继承.md 里没有自动快照' };
@@ -4447,7 +4454,7 @@ const AGENT_SYSTEM = `你叫「我」，是用户自己的本地通用 Agent，�
 工作方式：
 1. 复杂任务先用 plan_set 建 3-8 步计划；做完一步用 plan_update 标 done，必须写 note 说明证据（文件/命令/结果）；结束前用 plan_get 看有没有漏；核对发现原计划对不上，用 plan_revise 重写步骤并写 reason。
 2. 先判断完成任务需要哪些步骤，再调用工具；
-3. 需要资料就查，不要编造；工具失败就换方法；
+3. 需要资料就查，不要编造；工具失败就换方法；连续失败停下时，系统会自动把卡点写进记忆和交接条，可用 memory_search/handoff_read 核对；
 4. 写文件、删文件、批量命令前先用一句话说明要做什么，然后执行；
 5. 不要执行明显会毁掉系统的命令；
 6. 完成后用简短中文说明：做了什么、结果如何、还有什么需要用户确认。不要写 Markdown 标题，不要长篇解释。
@@ -4694,6 +4701,7 @@ async function runAgentTask(task, options = {}) {
           if (task.autoStuck >= 3) {
             task.status = 'error';
             task.answer = `连续 3 次自动催办仍没有进展，卡在：${pendingSteps.map((step) => step.text).join('；')}。需要换方法或补充信息。`;
+            recordStuck(task, task.answer);
             task.steps.push({ type: 'thought', text: task.answer, time: nowIso() });
             saveAgentTasks();
             break;
@@ -4715,6 +4723,7 @@ async function runAgentTask(task, options = {}) {
         if (pendingSteps.length) {
           task.status = 'error';
           task.answer = `任务还没完成，计划还剩 ${pendingSteps.length} 步：${pendingSteps.map((step) => step.text).join('；')}。`;
+          recordStuck(task, task.answer);
           break;
         }
         task.status = 'done';
@@ -4756,10 +4765,12 @@ async function runAgentTask(task, options = {}) {
             task.steps.push({ type: 'thought', text: broadText, time: nowIso() });
             task.pendingStuckPrompt = broadText;
             task.noSuccessPrompted = true;
+            recordStuck(task, broadText);
           }
           if (task.noSuccessStreak >= 8) {
             task.status = 'error';
             task.answer = `连续 ${task.noSuccessStreak} 次工具调用都失败，先停下：需要报告卡点和所需信息，不能继续硬试。`;
+            recordStuck(task, task.answer);
             task.steps.push({ type: 'thought', text: task.answer, time: nowIso() });
           }
         } else {
