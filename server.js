@@ -43,7 +43,7 @@ const RUNS_FILE = path.join(DATA, '运行记录.json');
 const AGENT_TASKS_FILE = path.join(DATA, 'agent任务.json');
 const TASK_ARCHIVE_DIR = path.join(DATA, '任务归档');
 const MAINTENANCE_FILE = path.join(DATA, '运维配置.json');
-const DEFAULT_MAINTENANCE = { taskKeep: 100, archiveKeepDays: 30, backupKeepDays: 30 };
+const DEFAULT_MAINTENANCE = { taskKeep: 100, archiveKeepDays: 30, backupKeepDays: 30, backupMaxMB: 200 };
 const AGENT_MEMORY_FILE = path.join(DATA, 'agent记忆.md');
 const AGENT_RULES_FILE = path.join(DATA, 'agent行为准则.md');
 const AGENT_RULES_SOURCE = path.join(ROOT, '源码', 'Agent行为准则.md');
@@ -1675,31 +1675,68 @@ function readMaintenance() {
   return { ...DEFAULT_MAINTENANCE, ...readJson(MAINTENANCE_FILE, {}) };
 }
 
+function backupEntrySize(file) {
+  try {
+    const stat = fs.statSync(file);
+    if (stat.isFile()) return stat.size;
+    if (!stat.isDirectory()) return 0;
+    return fs.readdirSync(file).reduce((sum, name) => sum + backupEntrySize(path.join(file, name)), 0);
+  } catch (error) {
+    return 0;
+  }
+}
+
 function toolMaintenance(args) {
   const action = text(args.action || 'get');
   const config = readMaintenance();
   if (action === 'cleanup') {
     const days = Math.max(1, Math.min(3650, Number(args.days) || Number(config.backupKeepDays) || 30));
+    const maxMB = Math.max(1, Math.min(1024 * 1024, Number(args.maxMB) || Number(config.backupMaxMB) || 200));
     const cutoff = Date.now() - days * 24 * 60 * 60 * 1000;
     const entries = fs.existsSync(BACKUP_DIR) ? fs.readdirSync(BACKUP_DIR) : [];
-    const oldFiles = entries.filter((name) => {
+    const files = entries.map((name) => {
+      const file = path.join(BACKUP_DIR, name);
       const match = name.match(/(\d{4}-\d{2}-\d{2})/);
-      const time = match ? new Date(match[1] + 'T00:00:00').getTime() : fs.statSync(path.join(BACKUP_DIR, name)).mtimeMs;
-      return time < cutoff;
+      const time = match ? new Date(match[1] + 'T00:00:00').getTime() : fs.statSync(file).mtimeMs;
+      return { name, file, time, size: backupEntrySize(file) };
     });
+    const oldFiles = files.filter((item) => item.time < cutoff).map((item) => item.name);
+    const totalBytes = files.reduce((sum, item) => sum + item.size, 0);
+    const maxBytes = maxMB * 1024 * 1024;
+    let excess = Math.max(0, totalBytes - maxBytes);
+    const sizeFiles = [];
+    for (const item of [...files].sort((a, b) => a.time - b.time)) {
+      if (excess <= 0) break;
+      if (oldFiles.includes(item.name)) continue;
+      sizeFiles.push(item.name);
+      excess -= item.size;
+    }
+    const candidates = [...new Set([...oldFiles, ...sizeFiles])];
     const deleted = [];
     if (args.confirm) {
-      for (const name of oldFiles) {
+      for (const name of candidates) {
         try { fs.rmSync(path.join(BACKUP_DIR, name), { recursive: true, force: true }); deleted.push(name); } catch (error) { /* ignore */ }
       }
     }
-    return { ok: true, dryRun: !args.confirm, days, oldFiles, deleted, dir: BACKUP_DIR };
+    return {
+      ok: true,
+      dryRun: !args.confirm,
+      days,
+      maxMB,
+      totalMB: Math.round(totalBytes / 1024 / 1024 * 100) / 100,
+      oldFiles,
+      sizeFiles,
+      candidates,
+      deleted,
+      dir: BACKUP_DIR,
+    };
   }
   if (action === 'set') {
     const next = { ...config };
     if (args.taskKeep !== undefined) next.taskKeep = Math.max(1, Math.min(1000, Number(args.taskKeep) || 100));
     if (args.archiveKeepDays !== undefined) next.archiveKeepDays = Math.max(1, Math.min(3650, Number(args.archiveKeepDays) || 30));
     if (args.backupKeepDays !== undefined) next.backupKeepDays = Math.max(1, Math.min(3650, Number(args.backupKeepDays) || 30));
+    if (args.backupMaxMB !== undefined) next.backupMaxMB = Math.max(1, Math.min(1024 * 1024, Number(args.backupMaxMB) || 200));
     writeJson(MAINTENANCE_FILE, next);
     return { ok: true, config: next, file: MAINTENANCE_FILE };
   }
@@ -3475,7 +3512,9 @@ const COORDINATOR_TOOLS = [
           taskKeep: { type: 'number' },
           archiveKeepDays: { type: 'number' },
           backupKeepDays: { type: 'number' },
+          backupMaxMB: { type: 'number' },
           days: { type: 'number' },
+          maxMB: { type: 'number' },
           confirm: { type: 'boolean' },
         },
       },
@@ -5003,8 +5042,8 @@ function toolActionLabel(name, result) {
     return `案件处置记录：${result.count || 0} 条`;
   }
   if (name === 'maintenance') {
-    if (result.oldFiles) return `备份清理：${result.oldFiles.length} 个旧备份${result.dryRun ? '（预览）' : '已处理'}`;
-    return `运维配置：保留 ${result.config ? result.config.taskKeep : 0} 条，归档 ${result.config ? result.config.archiveKeepDays : 0} 天，备份 ${result.config ? result.config.backupKeepDays : 0} 天`;
+    if (result.oldFiles) return `备份清理：${result.candidates.length} 个候选（${result.totalMB || 0}/${result.maxMB || 0}MB）${result.dryRun ? '预览' : '已处理'}`;
+    return `运维配置：保留 ${result.config ? result.config.taskKeep : 0} 条，归档 ${result.config ? result.config.archiveKeepDays : 0} 天，备份 ${result.config ? result.config.backupKeepDays : 0} 天 / ${result.config ? result.config.backupMaxMB : 0}MB`;
   }
   if (name === 'task_report') return `任务报告：${result.count || 0} 条`;
   if (name === 'task_archive') {
