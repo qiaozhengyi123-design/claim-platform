@@ -46,6 +46,7 @@ const MAINTENANCE_FILE = path.join(DATA, '运维配置.json');
 const AGENT_HEALTH_HISTORY = path.join(DATA, 'Agent体检历史.jsonl');
 const AGENT_REPAIR_PENDING = path.join(DATA, 'Agent修复待确认.json');
 const CLAIMS_PLAN_FILE = path.join(DATA, '理赔演练计划.json');
+const CLAIMS_DRILL_LOG = path.join(DATA, '理赔演练日志.jsonl');
 const DEFAULT_MAINTENANCE = { taskKeep: 100, archiveKeepDays: 30, backupKeepDays: 30, backupMaxMB: 200, memoryBackupKeep: 10 };
 const AGENT_MEMORY_FILE = path.join(DATA, 'agent记忆.md');
 const AGENT_RULES_FILE = path.join(DATA, 'agent行为准则.md');
@@ -1617,7 +1618,9 @@ function toolClaimsReport(args) {
 
 function toolClaimsDrill(args = {}) {
   const report = toolClaimsReport({});
+  if (!report.ok) throw new Error('初审报告失败：' + (report.error || '未知错误'));
   const compare = toolClaimsCompare({});
+  if (!compare.ok) throw new Error('规则对比失败：' + (compare.error || '未知错误'));
   const casePath = args.casePath
     ? resolveToolPath(args.casePath)
     : path.join(ROOT, '案例', '03-风险案件-险种过期.json');
@@ -1668,6 +1671,7 @@ function nextClaimsRun(time) {
 function runClaimsDrillNow(trigger = 'manual') {
   let result = null;
   let text = '';
+  let errorMessage = '';
   try {
     result = toolClaimsDrill({ confirmDecision: false });
     text = [
@@ -1679,7 +1683,8 @@ function runClaimsDrillNow(trigger = 'manual') {
       '- 处置只预览，未确认；不连接真实系统，不提交。',
     ].join('\n');
   } catch (error) {
-    text = `理赔演练失败：${String(error.message || error)}`;
+    errorMessage = String(error.message || error);
+    text = `理赔演练失败：${errorMessage}`;
   }
   const task = {
     id: uid('task'),
@@ -1696,7 +1701,19 @@ function runClaimsDrillNow(trigger = 'manual') {
   };
   AGENT_TASKS.set(task.id, task);
   saveAgentTasks();
+  try {
+    fs.appendFileSync(CLAIMS_DRILL_LOG, JSON.stringify({ at: nowIso(), trigger, status: task.status, taskId: task.id, error: errorMessage, answer: text }) + '\n', 'utf8');
+  } catch (error) { /* ignore */ }
   return task;
+}
+
+function readLastClaimsDrillLog() {
+  try {
+    const lines = fs.readFileSync(CLAIMS_DRILL_LOG, 'utf8').trim().split(/\r?\n/);
+    return lines.length ? JSON.parse(lines[lines.length - 1]) : null;
+  } catch (error) {
+    return null;
+  }
 }
 
 function scheduleClaimsPlan() {
@@ -1711,7 +1728,24 @@ function scheduleClaimsPlan() {
     try {
       const task = runClaimsDrillNow('每日定时');
       writeJson(CLAIMS_PLAN_FILE, { ...plan, lastRun: nowIso(), lastTaskId: task.id });
-    } catch (error) { /* ignore */ }
+    } catch (error) {
+      const task = {
+        id: uid('task'),
+        goal: '每日理赔演练',
+        status: 'error',
+        steps: [{ type: 'thought', text: '每日演练启动失败：' + String(error.message || error), time: nowIso() }],
+        answer: '每日演练启动失败：' + String(error.message || error),
+        images: [],
+        parentId: null,
+        depth: 0,
+        runAt: null,
+        createdAt: nowIso(),
+        updatedAt: nowIso(),
+      };
+      AGENT_TASKS.set(task.id, task);
+      saveAgentTasks();
+      try { fs.appendFileSync(CLAIMS_DRILL_LOG, JSON.stringify({ at: nowIso(), trigger: '每日定时', status: 'error', taskId: task.id, error: String(error.message || error) }) + '\n', 'utf8'); } catch (inner) { /* ignore */ }
+    }
     scheduleClaimsPlan();
   }, delay);
   return next.toISOString();
@@ -1738,7 +1772,7 @@ function toolClaimsSchedule(args) {
     CLAIMS_PLAN_TIMER = null;
     return { ok: true, enabled: false, plan };
   }
-  return { ok: true, plan: readClaimsPlan(), nextRun: readClaimsPlan().enabled ? nextClaimsRun(readClaimsPlan().time) : null, file: CLAIMS_PLAN_FILE };
+  return { ok: true, plan: readClaimsPlan(), nextRun: readClaimsPlan().enabled ? nextClaimsRun(readClaimsPlan().time) : null, last: readLastClaimsDrillLog(), file: CLAIMS_PLAN_FILE };
 }
 
 function toolClaimsIndex(args = {}) {
