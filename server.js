@@ -4108,6 +4108,14 @@ const COORDINATOR_TOOLS = [
   {
     type: 'function',
     function: {
+      name: 'agent_dashboard',
+      description: '生成 Agent 总览：健康、技能、理赔演练、任务状态',
+      parameters: { type: 'object', properties: {} },
+    },
+  },
+  {
+    type: 'function',
+    function: {
       name: 'recall',
       description: '读取本地长期记忆',
       parameters: { type: 'object', properties: {} },
@@ -5288,6 +5296,7 @@ async function executeCoordinatorTool(name, args, context = {}) {
   if (name === 'agent_health') return toolAgentHealth();
   if (name === 'agent_repair') return toolAgentRepair(args);
   if (name === 'agent_selfcheck') return toolAgentSelfcheck(args);
+  if (name === 'agent_dashboard') return toolAgentDashboard();
   if (name === 'recall') {
     return { ok: true, memory: readAgentMemory().slice(0, 4000) };
   }
@@ -5573,6 +5582,7 @@ function toolActionLabel(name, result) {
     if (result.old) return `记忆备份清理：${result.old.length} 个候选${result.dryRun ? '预览' : '已处理'}`;
     return result.restored ? `记忆已恢复：${result.from || ''}` : `记忆备份：${result.count || 0} 个`;
   }
+  if (name === 'agent_dashboard') return `Agent 总览：健康 ${result.health ? result.health.score : 0} 分，技能 ${result.skills ? result.skills.total : 0} 项`;
   if (name === 'agent_selfcheck') return `自检：${result.after ? result.after.score : 0} 分，${result.repaired ? '已自动修复 ' + (result.repairedItems || []).length + ' 项' : '无需修复'}`;
   if (name === 'agent_health') {
     const base = `Agent 体检：${result.passed || 0}/${result.total || 0}（${result.score || 0}%）`;
@@ -5842,6 +5852,45 @@ function toolBackupAudit(args) {
     }
   }
   return { ok: true, dryRun: action !== 'cleanup' || !args.confirm, count: entries.length, orphans, deleted, dir: BACKUP_DIR };
+}
+
+function toolAgentDashboard() {
+  const health = toolAgentHealth();
+  const skills = toolSkillPanel({});
+  const claims = toolClaimsIndex({});
+  const tasks = toolTaskReport({ limit: 10 });
+  const lastDrill = readLastClaimsDrillLog();
+  const lines = [
+    '# Agent 总览',
+    '',
+    `生成时间：${nowIso()}`,
+    '',
+    '## 健康',
+    '',
+    `- 分数：${health.score}（${health.passed}/${health.total}）`,
+    `- 异常：${(health.failed || []).join('、') || '无'}`,
+    '',
+    '## 技能',
+    '',
+    `- 已安装：${skills.total}`,
+    `- 清理建议：${(skills.cleanupCandidates || []).join('、') || '无'}`,
+    '',
+    '## 理赔演练',
+    '',
+    `- 报告：${(claims.rows || []).filter((row) => row.exists).length}/${(claims.rows || []).length}`,
+    `- 缺项：${(claims.missing || []).join('、') || '无'}`,
+    `- 最近演练：${lastDrill ? `${lastDrill.status}（${lastDrill.at}）` : '暂无'}`,
+    '',
+    '## 任务',
+    '',
+    `- 最近任务：${tasks.count}`,
+    ...Object.entries(tasks.counts || {}).map(([key, value]) => `- ${key}：${value}`),
+    '',
+    '> 只汇总本地状态，不连接真实理赔系统。',
+  ];
+  const report = path.join(DATA, 'Agent总览.md');
+  fs.writeFileSync(report, lines.join('\n'), 'utf8');
+  return { ok: true, report, health: { score: health.score, failed: health.failed || [] }, skills: { total: skills.total, cleanupCandidates: skills.cleanupCandidates || [] }, claims: { missing: claims.missing || [], alert: claims.alert, lastDrill }, tasks: { count: tasks.count, counts: tasks.counts || {} } };
 }
 
 function toolAgentHealth() {
@@ -6487,7 +6536,7 @@ function toolMemorySearch(args) {
 }
 
 const AGENT_SYSTEM = `你叫「我」，是用户自己的本地通用 Agent，运行在用户的 Windows 电脑上。目标是把用户交代的事情真正做完，不是只给建议。
-你可以使用工具：list_directory、search_files、read_file、write_file、delete_path、run_command、repo_map、find_symbols、outline_file、find_references、ts_intel、run_checks、run_tests、code_diagnostics、py_diagnostics、review_changes、dev_acceptance、list_tools、permission_status、permission_set、list_skills、use_skill、skill_suggest、skill_stats、skill_panel、skill_prune、skill_install、skill_run、skill_create、skill_validate、remember、memory_search、memory_maintain、memory_conflicts、memory_edit、memory_restore、agent_health、agent_repair、agent_selfcheck、audit_recent、audit_replay、handoff_update、handoff_read、handoff_resume、git_status、git_diff、git_commit、git_remote、git_push、github_pr、github_actions、claims_status、claims_rules、claims_configure、claims_open、claims_snapshot、claims_review、claims_review_batch、claims_report、claims_index、claims_drill、claims_schedule、claims_compare、claims_decision、task_report、task_archive、maintenance、backup_audit、webapp_smoke、runtime_diagnostics、node_debug、node_debug_stop、plan_set、plan_update、plan_get、plan_revise、report_blocked、ocr_image、read_spreadsheet、write_spreadsheet、read_docx、write_docx、read_pdf、ocr_pdf、web_search、fetch_url，可以用浏览器打开网页、读页面、点击、填写、下拉、上传文件、下载文件、等待、切换标签页、截图、执行页面脚本，还可以截桌面、切窗口、点鼠标、输入文字、按快捷键，以及用 UIA 列出/调用控件；也可以查看和修改本平台的模块、运行流程。任务可以拆成两三个独立子任务时，用 spawn_subagent 派子代理并行做，再用 subagent_wait 收结果；需要延迟执行时用 schedule_task；多个独立任务可以一次用 run_workflow 并行跑；要执行者+审查者协作时用 run_team。skill_run 缺依赖时先看 nativeAlternatives，优先用平台已有工具，不够再安装。
+你可以使用工具：list_directory、search_files、read_file、write_file、delete_path、run_command、repo_map、find_symbols、outline_file、find_references、ts_intel、run_checks、run_tests、code_diagnostics、py_diagnostics、review_changes、dev_acceptance、list_tools、permission_status、permission_set、list_skills、use_skill、skill_suggest、skill_stats、skill_panel、skill_prune、skill_install、skill_run、skill_create、skill_validate、remember、memory_search、memory_maintain、memory_conflicts、memory_edit、memory_restore、agent_health、agent_repair、agent_selfcheck、agent_dashboard、audit_recent、audit_replay、handoff_update、handoff_read、handoff_resume、git_status、git_diff、git_commit、git_remote、git_push、github_pr、github_actions、claims_status、claims_rules、claims_configure、claims_open、claims_snapshot、claims_review、claims_review_batch、claims_report、claims_index、claims_drill、claims_schedule、claims_compare、claims_decision、task_report、task_archive、maintenance、backup_audit、webapp_smoke、runtime_diagnostics、node_debug、node_debug_stop、plan_set、plan_update、plan_get、plan_revise、report_blocked、ocr_image、read_spreadsheet、write_spreadsheet、read_docx、write_docx、read_pdf、ocr_pdf、web_search、fetch_url，可以用浏览器打开网页、读页面、点击、填写、下拉、上传文件、下载文件、等待、切换标签页、截图、执行页面脚本，还可以截桌面、切窗口、点鼠标、输入文字、按快捷键，以及用 UIA 列出/调用控件；也可以查看和修改本平台的模块、运行流程。任务可以拆成两三个独立子任务时，用 spawn_subagent 派子代理并行做，再用 subagent_wait 收结果；需要延迟执行时用 schedule_task；多个独立任务可以一次用 run_workflow 并行跑；要执行者+审查者协作时用 run_team。skill_run 缺依赖时先看 nativeAlternatives，优先用平台已有工具，不够再安装。
 用户可能随任务发图片，先看图片内容再决定动作。
 需要长期记住的用户偏好或规则，调用 remember；硬偏好/硬规则用 priority=P1，一般经验 P2，临时进度 P3；每次开始任务时先参考用户长期记忆；用户纠正你时，用 remember 记下教训（kind=lesson）。
 上下文快满、任务要跨对话继续时，先调用 handoff_update 把完成项和下一步写进 会话继承.md；新任务开始时先看 handoff_read 的最近快照；用户说“继续上次任务”时用 handoff_resume 创建续做任务，但恢复出的任务不要再次调用它。
