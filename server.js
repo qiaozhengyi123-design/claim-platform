@@ -2533,6 +2533,33 @@ const COORDINATOR_TOOLS = [
   {
     type: 'function',
     function: {
+      name: 'desktop_set_text',
+      description: '直接向指定窗口的 Edit 控件写文字，不依赖前台焦点',
+      parameters: {
+        type: 'object',
+        properties: {
+          title: { type: 'string' },
+          text: { type: 'string' },
+        },
+        required: ['title', 'text'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'desktop_close',
+      description: '关闭指定标题的窗口',
+      parameters: {
+        type: 'object',
+        properties: { title: { type: 'string' } },
+        required: ['title'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
       name: 'desktop_key',
       description: '按一个键，例如 enter、tab、esc、f5',
       parameters: {
@@ -2990,6 +3017,16 @@ async function executeCoordinatorTool(name, args, context = {}) {
     toolLog(name, { length: String(args.text || '').length }, result);
     return result;
   }
+  if (name === 'desktop_set_text') {
+    const result = await toolDesktop('set_text', args);
+    toolLog(name, { title: args.title, length: String(args.text || '').length }, result);
+    return result;
+  }
+  if (name === 'desktop_close') {
+    const result = await toolDesktop('close', args);
+    toolLog(name, { title: args.title }, result);
+    return result;
+  }
   if (name === 'desktop_key') {
     return toolDesktop('key', args);
   }
@@ -3071,6 +3108,8 @@ function toolActionLabel(name, result) {
   if (name === 'desktop_activate') return `切换窗口：${result.title || ''}`;
   if (name === 'desktop_click') return `点击了 ${result.x},${result.y}`;
   if (name === 'desktop_type') return `输入了 ${result.length || 0} 个字符`;
+  if (name === 'desktop_set_text') return `写入控件 ${result.length || 0} 个字符`;
+  if (name === 'desktop_close') return `关闭窗口：${result.title || ''}`;
   if (name === 'desktop_key') return `按键：${result.key || ''}`;
   if (name === 'desktop_hotkey') return `组合键：${(result.keys || []).join('+')}`;
   if (name === 'desktop_scroll') return `滚动 ${result.amount || 0}`;
@@ -3184,7 +3223,7 @@ function permissionDenied(name, permissions) {
   if (!permissions.shell && name === 'run_command') return '权限已关闭 shell，不能执行命令';
   if (!permissions.gitCommit && name === 'git_commit') return '权限已关闭 gitCommit，不能提交';
   if (!permissions.write && ['write_file', 'delete_path', 'write_spreadsheet', 'write_docx'].includes(name)) return '权限已关闭 write，不能写文件';
-  if (!permissions.desktop && ['desktop_click', 'desktop_type', 'desktop_key', 'desktop_hotkey', 'desktop_scroll', 'desktop_activate'].includes(name)) return '权限已关闭 desktop，不能操作鼠标键盘';
+  if (!permissions.desktop && ['desktop_click', 'desktop_type', 'desktop_key', 'desktop_hotkey', 'desktop_scroll', 'desktop_activate', 'desktop_set_text', 'desktop_close'].includes(name)) return '权限已关闭 desktop，不能操作鼠标键盘';
   return '';
 }
 function appendAgentMemory(text) {
