@@ -1671,6 +1671,46 @@ function toolClaimsDecision(args) {
   if (action === 'list') {
     return { ok: true, count: records.length, records: records.slice(-20), file: CLAIMS_DECISION_FILE };
   }
+  if (action === 'summary') {
+    const casesDir = resolveToolPath(args.path || path.join(ROOT, '案例'));
+    const cases = fs.existsSync(casesDir)
+      ? fs.readdirSync(casesDir).filter((name) => name.toLowerCase().endsWith('.json')).map((name) => path.join(casesDir, name))
+      : [];
+    const pending = [];
+    for (const file of cases) {
+      const review = toolClaimsReview({ path: file });
+      if (!records.some((record) => record.caseNo === review.caseNo)) {
+        pending.push({ file: path.basename(file), caseNo: review.caseNo, insured: review.insured, risk: review.risk });
+      }
+    }
+    const byDecision = {};
+    const byRisk = {};
+    for (const record of records) {
+      byDecision[record.decision || 'manual'] = (byDecision[record.decision || 'manual'] || 0) + 1;
+      byRisk[record.risk || '未知'] = (byRisk[record.risk || '未知'] || 0) + 1;
+    }
+    const lines = [
+      '# 理赔案件处置日报',
+      '',
+      `生成时间：${nowIso()}`,
+      '',
+      '## 汇总',
+      '',
+      `- 处置记录：${records.length}`,
+      `- 待处置案件：${pending.length}`,
+      ...Object.entries(byDecision).map(([key, value]) => `- ${key}：${value}`),
+      ...Object.entries(byRisk).map(([key, value]) => `- 风险 ${key}：${value}`),
+      '',
+      '## 待处置',
+      '',
+      ...(pending.length ? pending.map((item) => `- ${item.caseNo}（${item.insured}，${item.risk}风险）`) : ['- 无']),
+      '',
+      '> 只统计本地演练记录，不连接真实理赔系统，不自动提交。',
+    ];
+    const report = path.join(DATA, '案件处置日报.md');
+    fs.writeFileSync(report, lines.join('\n'), 'utf8');
+    return { ok: true, report, total: records.length, pending, byDecision, byRisk, file: CLAIMS_DECISION_FILE };
+  }
   if (action === 'preview') {
     const file = resolveToolPath(args.path || '');
     if (!file || !fs.existsSync(file)) return { ok: false, error: '案件文件不存在：' + file };
@@ -3201,7 +3241,7 @@ const COORDINATOR_TOOLS = [
       parameters: {
         type: 'object',
         properties: {
-          action: { type: 'string', enum: ['preview', 'confirm', 'cancel', 'list'] },
+          action: { type: 'string', enum: ['preview', 'confirm', 'cancel', 'list', 'summary'] },
           path: { type: 'string' },
           token: { type: 'string' },
           decision: { type: 'string', enum: ['approve', 'reject', 'manual'] },
@@ -4724,6 +4764,7 @@ function toolActionLabel(name, result) {
     if (result.preview) return `案件处置预览：${result.risk || ''}风险，待确认`;
     if (result.confirmed) return '案件处置已记录（未提交）';
     if (result.canceled) return '已取消案件处置';
+    if (result.pending) return `案件处置日报：${result.total || 0} 条记录，${result.pending.length} 件待处置`;
     return `案件处置记录：${result.count || 0} 条`;
   }
   if (name === 'webapp_smoke') return `网页测试：${result.title || ''}，控制台错误 ${(result.consoleErrors || []).length} 条`;
