@@ -1665,6 +1665,41 @@ function toolClaimsCompare(args) {
   };
 }
 
+function toolTaskReport(args) {
+  const limit = Math.max(1, Math.min(50, Number(args.limit) || 10));
+  const tasks = Array.from(AGENT_TASKS.values())
+    .sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')))
+    .slice(0, limit);
+  const counts = {};
+  for (const task of tasks) counts[task.status || 'unknown'] = (counts[task.status || 'unknown'] || 0) + 1;
+  const lines = [
+    '# 任务运行报告',
+    '',
+    `生成时间：${nowIso()}`,
+    '',
+    '## 汇总',
+    '',
+    `- 最近任务：${tasks.length}`,
+    ...Object.entries(counts).map(([key, value]) => `- ${key}：${value}`),
+    '',
+    '## 明细',
+    '',
+  ];
+  for (const task of tasks) {
+    lines.push(`### ${task.id}`);
+    lines.push('');
+    lines.push(`- 目标：${String(task.goal || '').slice(0, 300)}`);
+    lines.push(`- 状态：${task.status}`);
+    lines.push(`- 更新时间：${task.updatedAt || ''}`);
+    lines.push(`- 结果：${String(task.answer || '').slice(0, 500)}`);
+    lines.push('');
+  }
+  lines.push('> 只汇总本地 Agent 任务，不连接真实理赔系统。');
+  const report = path.join(DATA, '任务运行报告.md');
+  fs.writeFileSync(report, lines.join('\n'), 'utf8');
+  return { ok: true, report, count: tasks.length, counts, tasks: tasks.map((task) => ({ id: task.id, goal: task.goal, status: task.status, answer: task.answer })) };
+}
+
 function toolClaimsDecision(args) {
   const action = text(args.action || 'preview');
   const records = readJson(CLAIMS_DECISION_FILE, []);
@@ -3272,6 +3307,17 @@ const COORDINATOR_TOOLS = [
   {
     type: 'function',
     function: {
+      name: 'task_report',
+      description: '汇总最近任务的成功/失败/取消情况，写 数据/任务运行报告.md',
+      parameters: {
+        type: 'object',
+        properties: { limit: { type: 'number' } },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
       name: 'webapp_smoke',
       description: '用 Python Playwright 打开网页，收集标题、正文、控制台错误并截图',
       parameters: {
@@ -4511,6 +4557,7 @@ async function executeCoordinatorTool(name, args, context = {}) {
   if (name === 'claims_report') return toolClaimsReport(args);
   if (name === 'claims_compare') return toolClaimsCompare(args);
   if (name === 'claims_decision') return toolClaimsDecision(args);
+  if (name === 'task_report') return toolTaskReport(args);
   if (name === 'webapp_smoke') {
     const result = await toolWebappSmoke(args);
     toolLog(name, { url: args.url }, { ok: result.ok, title: result.title, errors: result.consoleErrors && result.consoleErrors.length });
@@ -4787,6 +4834,7 @@ function toolActionLabel(name, result) {
     if (result.scheduled) return `已排期待处置任务：${result.taskId || ''}`;
     return `案件处置记录：${result.count || 0} 条`;
   }
+  if (name === 'task_report') return `任务报告：${result.count || 0} 条`;
   if (name === 'webapp_smoke') return `网页测试：${result.title || ''}，控制台错误 ${(result.consoleErrors || []).length} 条`;
   if (name === 'runtime_diagnostics') return `运行时诊断：${result.health && result.health.ok ? '服务正常' : '服务异常'}`;
   if (name === 'node_debug') return `调试已启动：pid=${result.pid || ''}`;
@@ -5064,7 +5112,7 @@ function toolMemorySearch(args) {
 }
 
 const AGENT_SYSTEM = `你叫「我」，是用户自己的本地通用 Agent，运行在用户的 Windows 电脑上。目标是把用户交代的事情真正做完，不是只给建议。
-你可以使用工具：list_directory、search_files、read_file、write_file、delete_path、run_command、repo_map、find_symbols、outline_file、find_references、ts_intel、run_checks、run_tests、code_diagnostics、py_diagnostics、review_changes、dev_acceptance、list_tools、permission_status、permission_set、list_skills、use_skill、skill_install、skill_run、remember、memory_search、audit_recent、audit_replay、handoff_update、handoff_read、handoff_resume、git_status、git_diff、git_commit、git_remote、git_push、github_pr、github_actions、claims_status、claims_rules、claims_configure、claims_open、claims_snapshot、claims_review、claims_review_batch、claims_report、claims_compare、claims_decision、webapp_smoke、runtime_diagnostics、node_debug、node_debug_stop、plan_set、plan_update、plan_get、plan_revise、report_blocked、ocr_image、read_spreadsheet、write_spreadsheet、read_docx、write_docx、read_pdf、ocr_pdf、web_search、fetch_url，可以用浏览器打开网页、读页面、点击、填写、下拉、上传文件、下载文件、等待、切换标签页、截图、执行页面脚本，还可以截桌面、切窗口、点鼠标、输入文字、按快捷键，以及用 UIA 列出/调用控件；也可以查看和修改本平台的模块、运行流程。任务可以拆成两三个独立子任务时，用 spawn_subagent 派子代理并行做，再用 subagent_wait 收结果；需要延迟执行时用 schedule_task；多个独立任务可以一次用 run_workflow 并行跑；要执行者+审查者协作时用 run_team。skill_run 缺依赖时先看 nativeAlternatives，优先用平台已有工具，不够再安装。
+你可以使用工具：list_directory、search_files、read_file、write_file、delete_path、run_command、repo_map、find_symbols、outline_file、find_references、ts_intel、run_checks、run_tests、code_diagnostics、py_diagnostics、review_changes、dev_acceptance、list_tools、permission_status、permission_set、list_skills、use_skill、skill_install、skill_run、remember、memory_search、audit_recent、audit_replay、handoff_update、handoff_read、handoff_resume、git_status、git_diff、git_commit、git_remote、git_push、github_pr、github_actions、claims_status、claims_rules、claims_configure、claims_open、claims_snapshot、claims_review、claims_review_batch、claims_report、claims_compare、claims_decision、task_report、webapp_smoke、runtime_diagnostics、node_debug、node_debug_stop、plan_set、plan_update、plan_get、plan_revise、report_blocked、ocr_image、read_spreadsheet、write_spreadsheet、read_docx、write_docx、read_pdf、ocr_pdf、web_search、fetch_url，可以用浏览器打开网页、读页面、点击、填写、下拉、上传文件、下载文件、等待、切换标签页、截图、执行页面脚本，还可以截桌面、切窗口、点鼠标、输入文字、按快捷键，以及用 UIA 列出/调用控件；也可以查看和修改本平台的模块、运行流程。任务可以拆成两三个独立子任务时，用 spawn_subagent 派子代理并行做，再用 subagent_wait 收结果；需要延迟执行时用 schedule_task；多个独立任务可以一次用 run_workflow 并行跑；要执行者+审查者协作时用 run_team。skill_run 缺依赖时先看 nativeAlternatives，优先用平台已有工具，不够再安装。
 用户可能随任务发图片，先看图片内容再决定动作。
 需要长期记住的用户偏好或规则，调用 remember；每次开始任务时先参考用户长期记忆；用户纠正你时，用 remember 记下教训（kind=lesson）。
 上下文快满、任务要跨对话继续时，先调用 handoff_update 把完成项和下一步写进 会话继承.md；新任务开始时先看 handoff_read 的最近快照；用户说“继续上次任务”时用 handoff_resume 创建续做任务，但恢复出的任务不要再次调用它。
