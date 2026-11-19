@@ -3745,6 +3745,17 @@ const COORDINATOR_TOOLS = [
   {
     type: 'function',
     function: {
+      name: 'agent_selfcheck',
+      description: '一条命令完成体检、自动修复（可选）和复检',
+      parameters: {
+        type: 'object',
+        properties: { autoRepair: { type: 'boolean' } },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
       name: 'recall',
       description: '读取本地长期记忆',
       parameters: { type: 'object', properties: {} },
@@ -4906,6 +4917,7 @@ async function executeCoordinatorTool(name, args, context = {}) {
   if (name === 'memory_restore') return toolMemoryRestore(args);
   if (name === 'agent_health') return toolAgentHealth();
   if (name === 'agent_repair') return toolAgentRepair(args);
+  if (name === 'agent_selfcheck') return toolAgentSelfcheck(args);
   if (name === 'recall') {
     return { ok: true, memory: readAgentMemory().slice(0, 4000) };
   }
@@ -5173,6 +5185,7 @@ function toolActionLabel(name, result) {
     if (result.old) return `记忆备份清理：${result.old.length} 个候选${result.dryRun ? '预览' : '已处理'}`;
     return result.restored ? `记忆已恢复：${result.from || ''}` : `记忆备份：${result.count || 0} 个`;
   }
+  if (name === 'agent_selfcheck') return `自检：${result.after ? result.after.score : 0} 分，${result.repaired ? '已自动修复 ' + (result.repairedItems || []).length + ' 项' : '无需修复'}`;
   if (name === 'agent_health') {
     const base = `Agent 体检：${result.passed || 0}/${result.total || 0}（${result.score || 0}%）`;
     return result.degraded ? `${base}，有退化：${(result.newFailures || []).join('、') || '分数下降'}` : base;
@@ -5507,6 +5520,32 @@ function toolAgentHealth() {
   return { ok: true, report, passed, total: checks.length, score, delta, previous, degraded, newFailures, recovered, suggestions, failed: failedNames, history: history.slice(-7), checks };
 }
 
+function toolAgentSelfcheck(args) {
+  const before = toolAgentHealth();
+  let repair = null;
+  let after = before;
+  if ((before.failed || []).length && args.autoRepair !== false) {
+    const preview = toolAgentRepair({ action: 'preview' });
+    if (preview.ok && preview.token) {
+      const confirmed = toolAgentRepair({ action: 'confirm', token: preview.token });
+      repair = { preview, confirmed };
+      after = toolAgentHealth();
+    } else {
+      repair = { preview, confirmed: null };
+    }
+  }
+  return {
+    ok: true,
+    before: { score: before.score, passed: before.passed, total: before.total, failed: before.failed || [] },
+    after: { score: after.score, passed: after.passed, total: after.total, failed: after.failed || [] },
+    repaired: Boolean(repair && repair.confirmed && repair.confirmed.applied && repair.confirmed.applied.length),
+    repairedItems: repair && repair.confirmed && repair.confirmed.applied ? repair.confirmed.applied : [],
+    verified: (after.failed || []).length === 0,
+    report: after.report,
+    note: '自检+自动修复+复检；修复前会备份，失败不会静默。',
+  };
+}
+
 function toolAgentRepair(args) {
   const action = text(args.action || 'preview');
   if (action === 'cancel') {
@@ -5748,7 +5787,7 @@ function toolMemorySearch(args) {
 }
 
 const AGENT_SYSTEM = `你叫「我」，是用户自己的本地通用 Agent，运行在用户的 Windows 电脑上。目标是把用户交代的事情真正做完，不是只给建议。
-你可以使用工具：list_directory、search_files、read_file、write_file、delete_path、run_command、repo_map、find_symbols、outline_file、find_references、ts_intel、run_checks、run_tests、code_diagnostics、py_diagnostics、review_changes、dev_acceptance、list_tools、permission_status、permission_set、list_skills、use_skill、skill_install、skill_run、remember、memory_search、memory_maintain、memory_conflicts、memory_edit、memory_restore、agent_health、agent_repair、audit_recent、audit_replay、handoff_update、handoff_read、handoff_resume、git_status、git_diff、git_commit、git_remote、git_push、github_pr、github_actions、claims_status、claims_rules、claims_configure、claims_open、claims_snapshot、claims_review、claims_review_batch、claims_report、claims_compare、claims_decision、task_report、task_archive、maintenance、webapp_smoke、runtime_diagnostics、node_debug、node_debug_stop、plan_set、plan_update、plan_get、plan_revise、report_blocked、ocr_image、read_spreadsheet、write_spreadsheet、read_docx、write_docx、read_pdf、ocr_pdf、web_search、fetch_url，可以用浏览器打开网页、读页面、点击、填写、下拉、上传文件、下载文件、等待、切换标签页、截图、执行页面脚本，还可以截桌面、切窗口、点鼠标、输入文字、按快捷键，以及用 UIA 列出/调用控件；也可以查看和修改本平台的模块、运行流程。任务可以拆成两三个独立子任务时，用 spawn_subagent 派子代理并行做，再用 subagent_wait 收结果；需要延迟执行时用 schedule_task；多个独立任务可以一次用 run_workflow 并行跑；要执行者+审查者协作时用 run_team。skill_run 缺依赖时先看 nativeAlternatives，优先用平台已有工具，不够再安装。
+你可以使用工具：list_directory、search_files、read_file、write_file、delete_path、run_command、repo_map、find_symbols、outline_file、find_references、ts_intel、run_checks、run_tests、code_diagnostics、py_diagnostics、review_changes、dev_acceptance、list_tools、permission_status、permission_set、list_skills、use_skill、skill_install、skill_run、remember、memory_search、memory_maintain、memory_conflicts、memory_edit、memory_restore、agent_health、agent_repair、agent_selfcheck、audit_recent、audit_replay、handoff_update、handoff_read、handoff_resume、git_status、git_diff、git_commit、git_remote、git_push、github_pr、github_actions、claims_status、claims_rules、claims_configure、claims_open、claims_snapshot、claims_review、claims_review_batch、claims_report、claims_compare、claims_decision、task_report、task_archive、maintenance、webapp_smoke、runtime_diagnostics、node_debug、node_debug_stop、plan_set、plan_update、plan_get、plan_revise、report_blocked、ocr_image、read_spreadsheet、write_spreadsheet、read_docx、write_docx、read_pdf、ocr_pdf、web_search、fetch_url，可以用浏览器打开网页、读页面、点击、填写、下拉、上传文件、下载文件、等待、切换标签页、截图、执行页面脚本，还可以截桌面、切窗口、点鼠标、输入文字、按快捷键，以及用 UIA 列出/调用控件；也可以查看和修改本平台的模块、运行流程。任务可以拆成两三个独立子任务时，用 spawn_subagent 派子代理并行做，再用 subagent_wait 收结果；需要延迟执行时用 schedule_task；多个独立任务可以一次用 run_workflow 并行跑；要执行者+审查者协作时用 run_team。skill_run 缺依赖时先看 nativeAlternatives，优先用平台已有工具，不够再安装。
 用户可能随任务发图片，先看图片内容再决定动作。
 需要长期记住的用户偏好或规则，调用 remember；硬偏好/硬规则用 priority=P1，一般经验 P2，临时进度 P3；每次开始任务时先参考用户长期记忆；用户纠正你时，用 remember 记下教训（kind=lesson）。
 上下文快满、任务要跨对话继续时，先调用 handoff_update 把完成项和下一步写进 会话继承.md；新任务开始时先看 handoff_read 的最近快照；用户说“继续上次任务”时用 handoff_resume 创建续做任务，但恢复出的任务不要再次调用它。
