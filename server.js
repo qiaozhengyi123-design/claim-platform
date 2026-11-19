@@ -3638,6 +3638,7 @@ const COORDINATOR_TOOLS = [
         properties: {
           text: { type: 'string' },
           kind: { type: 'string', description: 'preference/rule/lesson/fact' },
+          priority: { type: 'string', enum: ['P1', 'P2', 'P3'], description: 'P1 硬偏好/硬规则，P2 一般，P3 临时进度' },
         },
         required: ['text'],
       },
@@ -4825,9 +4826,9 @@ async function executeCoordinatorTool(name, args, context = {}) {
   if (name === 'remember') {
     const content = String(args.text || '').trim().slice(0, 1000);
     if (!content) return { ok: false, error: '没有要记住的内容' };
-    appendAgentMemory(content, text(args.kind || ''));
-    const result = { ok: true, remembered: content, kind: text(args.kind || '') };
-    toolLog(name, { length: content.length, kind: args.kind }, result);
+    appendAgentMemory(content, text(args.kind || ''), text(args.priority || ''));
+    const result = { ok: true, remembered: content, kind: text(args.kind || ''), priority: text(args.priority || '') };
+    toolLog(name, { length: content.length, kind: args.kind, priority: args.priority }, result);
     return result;
   }
   if (name === 'memory_search') return toolMemorySearch(args);
@@ -5252,11 +5253,12 @@ function permissionDenied(name, permissions) {
   if (!permissions.desktop && ['desktop_click', 'desktop_type', 'desktop_key', 'desktop_hotkey', 'desktop_scroll', 'desktop_activate', 'desktop_set_text', 'desktop_close', 'uia_action'].includes(name)) return '权限已关闭 desktop，不能操作鼠标键盘';
   return '';
 }
-function appendAgentMemory(text, kind = '') {
-  const tag = kind ? `[${String(kind).trim()}] ` : '';
+function appendAgentMemory(text, kind = '', priority = '') {
   const clean = String(text || '').replace(/\s+/g, ' ').trim();
-  const line = `- [${today()}] ${tag}${clean}`;
   if (!clean) return;
+  const pri = ['P1', 'P2', 'P3'].includes(String(priority || '').toUpperCase()) ? String(priority).toUpperCase() : '';
+  const tag = kind ? `[${String(kind).trim()}] ` : '';
+  const line = `- [${today()}] ${pri ? `[${pri}] ` : ''}${tag}${clean}`;
   try { fs.appendFileSync(AGENT_MEMORY_FILE, line + '\n', 'utf8'); } catch (error) { /* ignore */ }
 }
 
@@ -5391,7 +5393,7 @@ function toolMemorySearch(args) {
 const AGENT_SYSTEM = `你叫「我」，是用户自己的本地通用 Agent，运行在用户的 Windows 电脑上。目标是把用户交代的事情真正做完，不是只给建议。
 你可以使用工具：list_directory、search_files、read_file、write_file、delete_path、run_command、repo_map、find_symbols、outline_file、find_references、ts_intel、run_checks、run_tests、code_diagnostics、py_diagnostics、review_changes、dev_acceptance、list_tools、permission_status、permission_set、list_skills、use_skill、skill_install、skill_run、remember、memory_search、memory_maintain、audit_recent、audit_replay、handoff_update、handoff_read、handoff_resume、git_status、git_diff、git_commit、git_remote、git_push、github_pr、github_actions、claims_status、claims_rules、claims_configure、claims_open、claims_snapshot、claims_review、claims_review_batch、claims_report、claims_compare、claims_decision、task_report、task_archive、maintenance、webapp_smoke、runtime_diagnostics、node_debug、node_debug_stop、plan_set、plan_update、plan_get、plan_revise、report_blocked、ocr_image、read_spreadsheet、write_spreadsheet、read_docx、write_docx、read_pdf、ocr_pdf、web_search、fetch_url，可以用浏览器打开网页、读页面、点击、填写、下拉、上传文件、下载文件、等待、切换标签页、截图、执行页面脚本，还可以截桌面、切窗口、点鼠标、输入文字、按快捷键，以及用 UIA 列出/调用控件；也可以查看和修改本平台的模块、运行流程。任务可以拆成两三个独立子任务时，用 spawn_subagent 派子代理并行做，再用 subagent_wait 收结果；需要延迟执行时用 schedule_task；多个独立任务可以一次用 run_workflow 并行跑；要执行者+审查者协作时用 run_team。skill_run 缺依赖时先看 nativeAlternatives，优先用平台已有工具，不够再安装。
 用户可能随任务发图片，先看图片内容再决定动作。
-需要长期记住的用户偏好或规则，调用 remember；每次开始任务时先参考用户长期记忆；用户纠正你时，用 remember 记下教训（kind=lesson）。
+需要长期记住的用户偏好或规则，调用 remember；硬偏好/硬规则用 priority=P1，一般经验 P2，临时进度 P3；每次开始任务时先参考用户长期记忆；用户纠正你时，用 remember 记下教训（kind=lesson）。
 上下文快满、任务要跨对话继续时，先调用 handoff_update 把完成项和下一步写进 会话继承.md；新任务开始时先看 handoff_read 的最近快照；用户说“继续上次任务”时用 handoff_resume 创建续做任务，但恢复出的任务不要再次调用它。
 全盘路径都可以操作；覆盖已有文件或删除前会自动备份到 数据/文件备份，操作会记录在 数据/文件操作日志.txt。
 工作方式：
