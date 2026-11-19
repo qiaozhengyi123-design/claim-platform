@@ -719,6 +719,38 @@
         <span class="agent-history-meta">${task.stepCount || 0} 步 · ${relTime(task.createdAt)}</span>
       </button>`).join('') : `<div class="agent-empty">${all.length ? '没有匹配的任务。' : '还没有任务。上面写一个目标，点「开始执行」。'}</div>`;
   }
+  function simpleLineDiff(oldText, newText) {
+    const a = String(oldText || '').split(/\r?\n/);
+    const b = String(newText || '').split(/\r?\n/);
+    if (a.length * b.length > 20000) {
+      return [{ type: 'del', text: a.join('\n') }, { type: 'add', text: b.join('\n') }];
+    }
+    const dp = Array.from({ length: a.length + 1 }, () => new Array(b.length + 1).fill(0));
+    for (let i = a.length - 1; i >= 0; i -= 1) {
+      for (let j = b.length - 1; j >= 0; j -= 1) {
+        dp[i][j] = a[i] === b[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
+      }
+    }
+    const rows = [];
+    let i = 0;
+    let j = 0;
+    while (i < a.length && j < b.length) {
+      if (a[i] === b[j]) { rows.push({ type: 'same', text: a[i] }); i += 1; j += 1; }
+      else if (dp[i + 1][j] >= dp[i][j + 1]) { rows.push({ type: 'del', text: a[i] }); i += 1; }
+      else { rows.push({ type: 'add', text: b[j] }); j += 1; }
+    }
+    while (i < a.length) { rows.push({ type: 'del', text: a[i] }); i += 1; }
+    while (j < b.length) { rows.push({ type: 'add', text: b[j] }); j += 1; }
+    return rows;
+  }
+  function openAnswerDiff(oldText, newText) {
+    const rows = simpleLineDiff(oldText, newText);
+    const body = rows.map((row) => `<div class="agent-diff-line ${row.type}">${row.type === 'add' ? '+' : row.type === 'del' ? '-' : ' '} ${escapeHtml(row.text)}</div>`).join('');
+    openModal(`
+      <div class="modal-head"><div><span class="eyebrow">RESULT DIFF</span><h2>旧结果 / 当前结果</h2></div><button class="modal-close" data-close>×</button></div>
+      <p class="modal-desc">红色是旧版有、当前没有；绿色是当前新增。</p>
+      <div class="agent-diff">${body || '<div class="agent-diff-line same">两边没有文字差异。</div>'}</div>`);
+  }
   async function refreshArchiveRows(box) {
     const query = $('#archiveQuery', box) ? $('#archiveQuery', box).value : '';
     const from = $('#archiveFrom', box) ? $('#archiveFrom', box).value : '';
@@ -836,7 +868,7 @@
       : '';
     const answerHistory = Array.isArray(task.answerHistory) ? task.answerHistory : [];
     const historyHtml = answerHistory.length
-      ? `<details class="agent-answer-history"><summary>历史结果 ${answerHistory.length} 条</summary>${answerHistory.map((item) => `<div class="agent-answer-history-item"><span>${escapeHtml(item.status || '')} · ${item.at ? relTime(item.at) : ''}</span><pre>${escapeHtml(String(item.answer || '').slice(0, 2000))}</pre></div>`).join('')}</details>`
+      ? `<details class="agent-answer-history"><summary>历史结果 ${answerHistory.length} 条</summary>${answerHistory.map((item, index) => `<div class="agent-answer-history-item"><span>${escapeHtml(item.status || '')} · ${item.at ? relTime(item.at) : ''}</span><button class="button small" data-diff-index="${index}">对比当前</button><pre>${escapeHtml(String(item.answer || '').slice(0, 2000))}</pre></div>`).join('')}</details>`
       : '';
     box.innerHTML = `
       <div class="agent-task">
@@ -862,6 +894,13 @@
         } catch (error) {
           toast('复制失败');
         }
+      });
+    });
+    box.querySelectorAll('[data-diff-index]').forEach((button) => {
+      button.addEventListener('click', () => {
+        const index = Number(button.getAttribute('data-diff-index'));
+        const item = answerHistory[index];
+        if (item) openAnswerDiff(item.answer, task.answer || '');
       });
     });
     const cancel = $('#agentCancelBtn');
