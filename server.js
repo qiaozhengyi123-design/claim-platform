@@ -5924,7 +5924,9 @@ function toolAgentDashboard() {
     '',
     '## 趋势',
     '',
-    ...(trend.alerts && trend.alerts.length ? trend.alerts.map((alert) => `- ⚠ ${alert}`) : ['- 暂无异常变化']),
+    ...(trend.alertItems && trend.alertItems.length
+      ? trend.alertItems.map((item) => `- ⚠ [${item.severity === 'high' ? '高' : item.severity === 'medium' ? '中' : '低'}] ${item.text}`)
+      : ['- 暂无异常变化']),
     '',
     '> 只汇总本地状态，不连接真实理赔系统。',
   ];
@@ -5937,7 +5939,7 @@ function toolAgentDashboard() {
     archive = path.join(dir, `Agent总览-${today()}.md`);
     fs.writeFileSync(archive, lines.join('\n'), 'utf8');
   } catch (error) { /* ignore */ }
-  return { ok: true, report, archive, health: { score: health.score, failed: health.failed || [] }, skills: { total: skills.total, cleanupCandidates: skills.cleanupCandidates || [] }, claims: { missing: claims.missing || [], alert: claims.alert, lastDrill }, tasks: { count: tasks.count, counts: tasks.counts || {} }, trend: { alerts: trend.alerts || [] } };
+  return { ok: true, report, archive, health: { score: health.score, failed: health.failed || [] }, skills: { total: skills.total, cleanupCandidates: skills.cleanupCandidates || [] }, claims: { missing: claims.missing || [], alert: claims.alert, lastDrill }, tasks: { count: tasks.count, counts: tasks.counts || {} }, trend: { alerts: trend.alerts || [], alertItems: trend.alertItems || [] } };
 }
 
 function toolAgentTrend() {
@@ -5957,10 +5959,12 @@ function toolAgentTrend() {
     ? { score: latest.score - previous.score, skills: latest.skills - previous.skills, tasks: latest.tasks - previous.tasks }
     : null;
   const alerts = [];
-  if (delta && delta.score < 0) alerts.push(`健康分下降 ${Math.abs(delta.score)} 分`);
-  if (delta && latest.tasks === 0 && previous.tasks > 0) alerts.push('最近任务数归零');
-  if (rows.length >= 3 && rows[rows.length - 3].score > rows[rows.length - 2].score && rows[rows.length - 2].score > latest.score) alerts.push('健康分连续下降');
-  if (delta && latest.missing && !previous.missing) alerts.push('理赔缺项从无变有');
+  const alertItems = [];
+  const addAlert = (text, severity) => { alerts.push(text); alertItems.push({ text, severity }); };
+  if (delta && delta.score < 0) addAlert(`健康分下降 ${Math.abs(delta.score)} 分`, 'medium');
+  if (delta && latest.tasks === 0 && previous.tasks > 0) addAlert('最近任务数归零', 'high');
+  if (rows.length >= 3 && rows[rows.length - 3].score > rows[rows.length - 2].score && rows[rows.length - 2].score > latest.score) addAlert('健康分连续下降', 'high');
+  if (delta && latest.missing && !previous.missing) addAlert('理赔缺项从无变有', 'medium');
   const rawAlerts = [...alerts];
   const ackList = readJson(AGENT_ALERT_ACK_FILE, []);
   const autoResolved = ackList.filter((alert) => !rawAlerts.includes(alert));
@@ -5975,10 +5979,12 @@ function toolAgentTrend() {
   writeJson(AGENT_ALERT_STATE_FILE, { raw: rawAlerts, at: nowIso() });
   const acknowledged = new Set(stillAcknowledged);
   const visibleAlerts = rawAlerts.filter((alert) => !acknowledged.has(alert));
+  const visibleItems = alertItems.filter((item) => !acknowledged.has(item.text));
+  const severityLabel = { high: '高', medium: '中', low: '低' };
   const lines = [
     '# Agent 趋势',
     '',
-    ...(visibleAlerts.length ? [`> ⚠ ${visibleAlerts.join('；')}`, ''] : []),
+    ...(visibleItems.length ? [`> ⚠ ${visibleItems.map((item) => `[${severityLabel[item.severity] || item.severity}] ${item.text}`).join('；')}`, ''] : []),
     `生成时间：${nowIso()}`,
     rows.length ? `记录天数：${rows.length}` : '记录天数：0',
     '',
@@ -5996,13 +6002,19 @@ function toolAgentTrend() {
   ];
   const report = path.join(DATA, 'Agent趋势.md');
   fs.writeFileSync(report, lines.join('\n'), 'utf8');
-  return { ok: true, report, days: rows.length, latest, previous, delta, alerts: visibleAlerts, acknowledged: [...acknowledged], autoResolved, rawAlerts, raised, resolved, alertLog: recentAlertLogs(8), rows };
+  return { ok: true, report, days: rows.length, latest, previous, delta, alerts: visibleAlerts, alertItems: visibleItems, acknowledged: [...acknowledged], autoResolved, rawAlerts, raised, resolved, alertLog: recentAlertLogs(8), rows };
+}
+
+function alertSeverity(text) {
+  if (/任务数归零|连续下降|记忆|运行时|服务/.test(text)) return 'high';
+  if (/缺项|健康分下降/.test(text)) return 'medium';
+  return 'low';
 }
 
 function appendAlertLog(type, alerts) {
   if (!Array.isArray(alerts) || !alerts.length) return;
   try {
-    const lines = alerts.map((alert) => JSON.stringify({ at: nowIso(), type, alert }));
+    const lines = alerts.map((alert) => JSON.stringify({ at: nowIso(), type, alert, severity: alertSeverity(alert) }));
     fs.appendFileSync(AGENT_ALERT_LOG_FILE, lines.join('\n') + '\n', 'utf8');
   } catch (error) { /* ignore */ }
 }
