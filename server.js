@@ -1702,7 +1702,7 @@ function toolMaintenance(args) {
       return { name, file, time, mtime: stat.mtimeMs, size: backupEntrySize(file) };
     });
     const oldFiles = files.filter((item) => item.time < cutoff).map((item) => item.name);
-    const newest = [...files].sort((a, b) => b.mtime - a.mtime)[0];
+    const newest = [...files].sort((a, b) => (b.time - a.time) || (b.mtime - a.mtime))[0];
     const protectedFiles = args.protectNewest === false || !newest ? [] : [newest.name];
     const totalBytes = files.reduce((sum, item) => sum + item.size, 0);
     const maxBytes = maxMB * 1024 * 1024;
@@ -1715,6 +1715,13 @@ function toolMaintenance(args) {
       excess -= item.size;
     }
     const candidates = [...new Set([...oldFiles.filter((name) => !protectedFiles.includes(name)), ...sizeFiles])];
+    const candidateBytes = files.filter((item) => candidates.includes(item.name)).reduce((sum, item) => sum + item.size, 0);
+    const overLimitAfter = totalBytes - candidateBytes > maxBytes;
+    const recommendation = overLimitAfter
+      ? (candidates.length
+          ? `清理后仍超出上限 ${Math.round((totalBytes - candidateBytes - maxBytes) / 1024 / 1024 * 100) / 100}MB，需要调大 backupMaxMB 或手动确认删除更多。`
+          : '只剩受保护的最新备份，仍超出上限；可调大 backupMaxMB，或关闭 protectNewest 后确认删除。')
+      : '清理后不会超出容量上限。';
     const deleted = [];
     if (args.confirm) {
       for (const name of candidates) {
@@ -1731,6 +1738,8 @@ function toolMaintenance(args) {
       sizeFiles,
       protectedFiles,
       overLimit: Math.max(0, totalBytes - maxBytes) > 0,
+      overLimitAfter,
+      recommendation,
       candidates,
       deleted,
       dir: BACKUP_DIR,
@@ -5048,7 +5057,7 @@ function toolActionLabel(name, result) {
     return `案件处置记录：${result.count || 0} 条`;
   }
   if (name === 'maintenance') {
-    if (result.oldFiles) return `备份清理：${result.candidates.length} 个候选（${result.totalMB || 0}/${result.maxMB || 0}MB）${result.dryRun ? '预览' : '已处理'}`;
+    if (result.oldFiles) return `备份清理：${result.candidates.length} 个候选（${result.totalMB || 0}/${result.maxMB || 0}MB）${result.overLimitAfter ? '，清理后仍超限' : ''}${result.dryRun ? '预览' : '已处理'}`;
     return `运维配置：保留 ${result.config ? result.config.taskKeep : 0} 条，归档 ${result.config ? result.config.archiveKeepDays : 0} 天，备份 ${result.config ? result.config.backupKeepDays : 0} 天 / ${result.config ? result.config.backupMaxMB : 0}MB`;
   }
   if (name === 'task_report') return `任务报告：${result.count || 0} 条`;
