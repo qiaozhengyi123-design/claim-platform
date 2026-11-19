@@ -1369,13 +1369,59 @@ async function toolSkillRun(args) {
   else return { ok: false, error: '只支持 .py/.js/.mjs/.cjs 脚本' };
   const extra = Array.isArray(args.args) ? args.args.map(String) : [];
   const result = await runProcess(file, [full, ...extra], skillDir, 180000);
+  const rawOutput = (result.stdout + '\n' + result.stderr).trim();
+  if (!result.ok) {
+    const missing = rawOutput.match(/ModuleNotFoundError: No module named ['"]([^'"]+)['"]/);
+    if (missing) {
+      const moduleName = missing[1];
+      const packageMap = {
+        PIL: 'Pillow',
+        fitz: 'PyMuPDF',
+        docx: 'python-docx',
+        pptx: 'python-pptx',
+        openpyxl: 'openpyxl',
+        yaml: 'PyYAML',
+        cv2: 'opencv-python',
+      };
+      const packageName = packageMap[moduleName] || moduleName;
+      const installable = /^[A-Za-z0-9_.-]+$/.test(packageName);
+      let installed = false;
+      if (args.installMissing && installable) {
+        const install = await runProcess(findPythonPath(), ['-m', 'pip', 'install', '--disable-pip-version-check', packageName], skillDir, 180000);
+        installed = install.ok;
+        if (installed) {
+          const retry = await runProcess(file, [full, ...extra], skillDir, 180000);
+          return {
+            ok: retry.ok,
+            skill: name,
+            script: path.relative(skillDir, full),
+            installed: packageName,
+            exitCode: retry.code,
+            output: (retry.stdout + '\n' + retry.stderr).trim().slice(0, 12000),
+          };
+        }
+      }
+      return {
+        ok: false,
+        skill: name,
+        script: path.relative(skillDir, full),
+        missingDependency: moduleName,
+        packageName,
+        canInstall: installable,
+        installed,
+        hint: installable ? `缺少 Python 包 ${packageName}；可以装，也可以换用平台原生工具。` : '缺少依赖，且包名不适合自动安装。',
+        installCommand: installable ? `程序\\python\\Scripts\\python.exe -m pip install ${packageName}` : '',
+        output: rawOutput.slice(0, 4000),
+      };
+    }
+  }
   return {
     ok: result.ok,
     error: result.ok ? '' : (result.stderr || result.error || `脚本退出码 ${result.code}`).slice(0, 3000),
     skill: name,
     script: path.relative(skillDir, full),
     exitCode: result.code,
-    output: (result.stdout + '\n' + result.stderr).trim().slice(0, 12000),
+    output: rawOutput.slice(0, 12000),
   };
 }
 
@@ -2543,6 +2589,7 @@ const COORDINATOR_TOOLS = [
           name: { type: 'string' },
           script: { type: 'string' },
           args: { type: 'array', items: { type: 'string' } },
+          installMissing: { type: 'boolean', description: '缺 Python 包时是否自动安装' },
         },
         required: ['name', 'script'],
       },
