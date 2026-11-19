@@ -5949,7 +5949,8 @@ function toolAgentTrend() {
     const raw = fs.readFileSync(path.join(dir, name), 'utf8');
     const score = Number((raw.match(/- 分数：(\d+)/) || [])[1] || 0);
     const skills = Number((raw.match(/- 已安装：(\d+)/) || [])[1] || 0);
-    const missing = ((raw.match(/- 缺项：(.+)/) || [])[1] || '').trim();
+    const missingRaw = ((raw.match(/- 缺项：(.+)/) || [])[1] || '').trim();
+    const missing = missingRaw === '无' ? '' : missingRaw;
     const tasks = Number((raw.match(/- 最近任务：(\d+)/) || [])[1] || 0);
     return { date: name.replace(/^Agent总览-|\.md$/g, ''), score, skills, missing, tasks };
   });
@@ -5965,7 +5966,22 @@ function toolAgentTrend() {
   if (delta && latest.tasks === 0 && previous.tasks > 0) addAlert('最近任务数归零', 'high');
   if (rows.length >= 3 && rows[rows.length - 3].score > rows[rows.length - 2].score && rows[rows.length - 2].score > latest.score) addAlert('健康分连续下降', 'high');
   if (delta && latest.missing && !previous.missing) addAlert('理赔缺项从无变有', 'medium');
-  const rawAlerts = [...alerts];
+  let finalItems = [...alertItems];
+  const merged = [];
+  const continuous = finalItems.find((item) => item.text.includes('连续下降'));
+  if (continuous) {
+    const before = finalItems.length;
+    finalItems = finalItems.filter((item) => !(/^健康分下降/.test(item.text)));
+    if (finalItems.length < before) merged.push('健康分单次下降已合并到连续下降');
+  }
+  const taskZero = finalItems.find((item) => item.text.includes('任务数归零'));
+  const missingReport = finalItems.find((item) => item.text.includes('理赔缺项') && String(latest.missing || '').includes('任务运行报告'));
+  if (taskZero && missingReport) {
+    finalItems = finalItems.filter((item) => item !== missingReport);
+    merged.push('任务运行报告缺项已合并到任务归零');
+  }
+  const finalAlerts = finalItems.map((item) => item.text);
+  const rawAlerts = [...finalAlerts];
   const ackList = readJson(AGENT_ALERT_ACK_FILE, []);
   const autoResolved = ackList.filter((alert) => !rawAlerts.includes(alert));
   const stillAcknowledged = ackList.filter((alert) => rawAlerts.includes(alert));
@@ -5979,7 +5995,7 @@ function toolAgentTrend() {
   writeJson(AGENT_ALERT_STATE_FILE, { raw: rawAlerts, at: nowIso() });
   const acknowledged = new Set(stillAcknowledged);
   const visibleAlerts = rawAlerts.filter((alert) => !acknowledged.has(alert));
-  const visibleItems = alertItems
+  const visibleItems = finalItems
     .filter((item) => !acknowledged.has(item.text))
     .sort((a, b) => ({ high: 3, medium: 2, low: 1 }[b.severity] || 0) - ({ high: 3, medium: 2, low: 1 }[a.severity] || 0));
   const highItems = visibleItems.filter((item) => item.severity === 'high');
@@ -5990,6 +6006,7 @@ function toolAgentTrend() {
     '',
     ...(highItems.length ? ['## 高优先级', '', ...highItems.map((item) => `> ⚠ [高] ${item.text}`), ''] : []),
     ...(otherItems.length ? ['## 其他告警', '', ...otherItems.map((item) => `> [${severityLabel[item.severity] || item.severity}] ${item.text}`), ''] : []),
+    ...(merged.length ? [`> 已合并：${merged.join('；')}`, ''] : []),
     `生成时间：${nowIso()}`,
     rows.length ? `记录天数：${rows.length}` : '记录天数：0',
     '',
@@ -6007,7 +6024,7 @@ function toolAgentTrend() {
   ];
   const report = path.join(DATA, 'Agent趋势.md');
   fs.writeFileSync(report, lines.join('\n'), 'utf8');
-  return { ok: true, report, days: rows.length, latest, previous, delta, alerts: visibleAlerts, alertItems: visibleItems, highAlerts: highItems, otherAlerts: otherItems, acknowledged: [...acknowledged], autoResolved, rawAlerts, raised, resolved, alertLog: recentAlertLogs(8), rows };
+  return { ok: true, report, days: rows.length, latest, previous, delta, alerts: visibleAlerts, alertItems: visibleItems, highAlerts: highItems, otherAlerts: otherItems, merged, acknowledged: [...acknowledged], autoResolved, rawAlerts, raised, resolved, alertLog: recentAlertLogs(8), rows };
 }
 
 function alertSeverity(text) {
