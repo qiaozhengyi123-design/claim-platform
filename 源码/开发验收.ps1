@@ -29,8 +29,13 @@ try {
 
         $tsVersion = (& $node -e "console.log(require('typescript').version)" 2>$null | Select-Object -Last 1)
         Add-Result 'TypeScript' ([bool]($tsVersion -like '5.9*')) "version=$tsVersion"
-        $gitStatus = (& $node -e "const git=require('isomorphic-git');git.statusMatrix({fs:require('fs'),dir:'.'}).then(m=>console.log(m.filter(r=>!(r[1]===1&&r[2]===1&&r[3]===1)).length))" 2>$null | Select-Object -Last 1)
-        Add-Result 'Git 工作区' ([string]$gitStatus -eq '0') "changed=$gitStatus"
+        $gitExe = Join-Path $base '程序\PortableGit\bin\git.exe'
+        if (Test-Path $gitExe) {
+            $gitChanges = @(& $gitExe -C $base status --porcelain 2>$null)
+            Add-Result 'Git 工作区' ($gitChanges.Count -eq 0) "changed=$($gitChanges.Count)"
+        } else {
+            Add-Result 'Git 工作区' $false 'PortableGit missing'
+        }
     }
 
     if (Test-Path $python) {
@@ -53,5 +58,6 @@ $results | Format-Table -AutoSize
 $failed = @($results | Where-Object { $_.结果 -eq '失败' }).Count
 Write-Output "开发验收：$($results.Count - $failed)/$($results.Count) 通过；报告：$report"
 if ($failed -gt 0) { exit 1 }
+
 
 
