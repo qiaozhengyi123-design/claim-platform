@@ -6092,6 +6092,13 @@ function skillCatalog() {
 
 function suggestSkills(goal, limit = 3) {
   const text = String(goal || '').toLowerCase();
+  const usage = readJson(SKILL_USAGE_FILE, []);
+  const suggestCounts = {};
+  const useCounts = {};
+  for (const item of usage) {
+    if (item.action === 'suggest') suggestCounts[item.name] = (suggestCounts[item.name] || 0) + 1;
+    else useCounts[item.name] = (useCounts[item.name] || 0) + 1;
+  }
   const tokens = new Set();
   for (const word of text.match(/[a-z0-9_\-]{3,}/g) || []) tokens.add(word);
   for (const seq of text.match(/[\u4e00-\u9fa5]{2,}/g) || []) {
@@ -6120,8 +6127,14 @@ function suggestSkills(goal, limit = 3) {
         if (nameText.includes(token)) nameHits += 1;
         else if (descriptionText.includes(token)) descriptionHits += 1;
       }
-      const score = nameHits * 3 + descriptionHits;
-      return { ...skill, nameHits, descriptionHits, score };
+      const baseScore = nameHits * 3 + descriptionHits;
+      const suggested = suggestCounts[skill.name] || 0;
+      const used = useCounts[skill.name] || 0;
+      let feedback = 1;
+      if (suggested >= 3 && used / suggested < 0.2) feedback = 0.5;
+      else if (used > 0) feedback = 1.1;
+      const score = Math.round(baseScore * feedback * 10) / 10;
+      return { ...skill, nameHits, descriptionHits, baseScore, feedback, suggested, used, score };
     })
     .filter((skill) => skill.score > 0 && skill.status !== 'draft')
     .sort((a, b) => b.score - a.score)
