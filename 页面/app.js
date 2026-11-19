@@ -719,30 +719,63 @@
         <span class="agent-history-meta">${task.stepCount || 0} 步 · ${relTime(task.createdAt)}</span>
       </button>`).join('') : `<div class="agent-empty">${all.length ? '没有匹配的任务。' : '还没有任务。上面写一个目标，点「开始执行」。'}</div>`;
   }
+  async function refreshArchiveRows(box) {
+    const query = $('#archiveQuery', box) ? $('#archiveQuery', box).value : '';
+    const from = $('#archiveFrom', box) ? $('#archiveFrom', box).value : '';
+    const to = $('#archiveTo', box) ? $('#archiveTo', box).value : '';
+    const params = new URLSearchParams();
+    if (query) params.set('q', query);
+    if (from) params.set('from', from);
+    if (to) params.set('to', to);
+    const data = await api('/api/agent/tasks/archive' + (params.toString() ? '?' + params.toString() : ''));
+    const rows = data.tasks || [];
+    const list = $('#archiveList', box);
+    if (!list) return;
+    list.innerHTML = rows.length ? rows.map((task) => `
+      <div class="archive-row">
+        <div class="archive-main"><strong>${escapeHtml(task.goal || task.id)}</strong><span>${escapeHtml(agentStatusText(task.status))} · ${task.createdAt ? relTime(task.createdAt) : ''} · ${escapeHtml(task.archiveFile || '')}</span></div>
+        <button class="button small" data-restore-id="${escapeHtml(task.id)}">恢复</button>
+      </div>`).join('') : '<div class="agent-empty">没有匹配的归档任务。</div>';
+    list.querySelectorAll('[data-restore-id]').forEach((button) => {
+      button.addEventListener('click', async () => {
+        try {
+          await api(`/api/agent/tasks/archive/${encodeURIComponent(button.getAttribute('data-restore-id'))}/restore`, { method: 'POST' });
+          toast('任务已恢复');
+          closeModal();
+          loadAgentHistory();
+        } catch (error) {
+          toast('恢复失败：' + error.message);
+        }
+      });
+    });
+    const count = $('#archiveCount', box);
+    if (count) count.textContent = `${rows.length} 条`;
+  }
   async function openAgentArchive() {
     try {
-      const data = await api('/api/agent/tasks/archive');
-      const rows = data.tasks || [];
       const box = openModal(`
         <div class="modal-head"><div><span class="eyebrow">TASK ARCHIVE</span><h2>任务归档</h2></div><button class="modal-close" data-close>×</button></div>
         <p class="modal-desc">已归档的任务不会出现在最近任务里；恢复后会回到列表。</p>
-        <div class="archive-list">${rows.length ? rows.map((task) => `
-          <div class="archive-row">
-            <div class="archive-main"><strong>${escapeHtml(task.goal || task.id)}</strong><span>${escapeHtml(agentStatusText(task.status))} · ${task.createdAt ? relTime(task.createdAt) : ''} · ${escapeHtml(task.archiveFile || '')}</span></div>
-            <button class="button small" data-restore-id="${escapeHtml(task.id)}">恢复</button>
-          </div>`).join('') : '<div class="agent-empty">还没有归档任务。</div>'}</div>`);
-      box.querySelectorAll('[data-restore-id]').forEach((button) => {
-        button.addEventListener('click', async () => {
-          try {
-            await api(`/api/agent/tasks/archive/${encodeURIComponent(button.getAttribute('data-restore-id'))}/restore`, { method: 'POST' });
-            toast('任务已恢复');
-            closeModal();
-            loadAgentHistory();
-          } catch (error) {
-            toast('恢复失败：' + error.message);
-          }
+        <div class="archive-tools">
+          <input id="archiveQuery" type="search" placeholder="搜目标或编号" />
+          <input id="archiveFrom" type="date" title="开始日期" />
+          <input id="archiveTo" type="date" title="结束日期" />
+          <button class="button small" id="archiveFilterBtn">筛选</button>
+          <span id="archiveCount"></span>
+        </div>
+        <div class="archive-list" id="archiveList"></div>`);
+      const apply = () => refreshArchiveRows(box).catch((error) => toast('筛选失败：' + error.message));
+      const filter = $('#archiveFilterBtn', box);
+      if (filter) filter.addEventListener('click', apply);
+      const query = $('#archiveQuery', box);
+      if (query) {
+        let timer = null;
+        query.addEventListener('input', () => {
+          clearTimeout(timer);
+          timer = setTimeout(apply, 250);
         });
-      });
+      }
+      await refreshArchiveRows(box);
     } catch (error) {
       toast('读取归档失败：' + error.message);
     }

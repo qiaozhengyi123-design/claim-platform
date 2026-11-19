@@ -9046,11 +9046,18 @@ const server = http.createServer(async (req, res) => {
 
     if (pathname === '/api/agent/tasks/archive' && req.method === 'GET') {
       const q = text(url.searchParams.get('q')).toLowerCase();
+      const from = text(url.searchParams.get('from'));
+      const to = text(url.searchParams.get('to'));
       const rows = readArchivedTasks()
-        .filter((task) => !q || String(task.goal || '').toLowerCase().includes(q) || String(task.id || '').toLowerCase().includes(q))
+        .filter((task) => {
+          const day = String(task.createdAt || task.updatedAt || '').slice(0, 10);
+          return (!q || String(task.goal || '').toLowerCase().includes(q) || String(task.id || '').toLowerCase().includes(q))
+            && (!from || day >= from)
+            && (!to || day <= to);
+        })
         .slice(-60)
         .map((task) => ({ id: task.id, goal: task.goal, status: task.status, createdAt: task.createdAt, updatedAt: task.updatedAt, archiveFile: task.archiveFile }));
-      return sendJson(res, 200, { ok: true, count: rows.length, tasks: rows });
+      return sendJson(res, 200, { ok: true, count: rows.length, tasks: rows, from, to });
     }
 
     const archiveRestoreMatch = pathname.match(/^\/api\/agent\/tasks\/archive\/([^/]+)\/restore$/);
