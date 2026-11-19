@@ -5925,7 +5925,7 @@ function toolAgentDashboard() {
     '## 趋势',
     '',
     ...(trend.alertItems && trend.alertItems.length
-      ? trend.alertItems.map((item) => `- ⚠ [${item.severity === 'high' ? '高' : item.severity === 'medium' ? '中' : '低'}] ${item.text}`)
+      ? trend.alertItems.map((item) => `- ⚠ [${item.severity === 'high' ? '高' : item.severity === 'medium' ? '中' : '低'}] ${item.text}（建议：${item.recommendation || '看明细'}）`)
       : ['- 暂无异常变化']),
     '',
     '> 只汇总本地状态，不连接真实理赔系统。',
@@ -5961,7 +5961,7 @@ function toolAgentTrend() {
     : null;
   const alerts = [];
   const alertItems = [];
-  const addAlert = (text, severity) => { alerts.push(text); alertItems.push({ text, severity }); };
+  const addAlert = (text, severity) => { alerts.push(text); alertItems.push({ text, severity, recommendation: alertRecommendation(text) }); };
   if (delta && delta.score < 0) addAlert(`健康分下降 ${Math.abs(delta.score)} 分`, 'medium');
   if (delta && latest.tasks === 0 && previous.tasks > 0) addAlert('最近任务数归零', 'high');
   if (rows.length >= 3 && rows[rows.length - 3].score > rows[rows.length - 2].score && rows[rows.length - 2].score > latest.score) addAlert('健康分连续下降', 'high');
@@ -6004,8 +6004,8 @@ function toolAgentTrend() {
   const lines = [
     '# Agent 趋势',
     '',
-    ...(highItems.length ? ['## 高优先级', '', ...highItems.map((item) => `> ⚠ [高] ${item.text}`), ''] : []),
-    ...(otherItems.length ? ['## 其他告警', '', ...otherItems.map((item) => `> [${severityLabel[item.severity] || item.severity}] ${item.text}`), ''] : []),
+    ...(highItems.length ? ['## 高优先级', '', ...highItems.map((item) => `> ⚠ [高] ${item.text}`, '', ...highItems.map((item) => `> 建议：${item.recommendation}`)), ''] : []),
+    ...(otherItems.length ? ['## 其他告警', '', ...otherItems.map((item) => `> [${severityLabel[item.severity] || item.severity}] ${item.text}`), '', ...otherItems.map((item) => `> 建议：${item.recommendation}`), ''] : []),
     ...(merged.length ? [`> 已合并：${merged.join('；')}`, ''] : []),
     `生成时间：${nowIso()}`,
     rows.length ? `记录天数：${rows.length}` : '记录天数：0',
@@ -6031,6 +6031,16 @@ function alertSeverity(text) {
   if (/任务数归零|连续下降|记忆|运行时|服务/.test(text)) return 'high';
   if (/缺项|健康分下降/.test(text)) return 'medium';
   return 'low';
+}
+
+function alertRecommendation(text) {
+  if (text.includes('任务数归零')) return '先跑 task_report 或 claims_drill，让任务数恢复';
+  if (text.includes('连续下降')) return '先 agent_health 看哪项异常，再 agent_selfcheck autoRepair=true';
+  if (text.includes('健康分下降')) return '跑 agent_selfcheck autoRepair=true，修完复检';
+  if (text.includes('理赔缺项')) return '跑 claims_index fill=true 补齐缺项';
+  if (text.includes('记忆')) return 'memory_restore list 找最近备份恢复';
+  if (text.includes('运行时') || text.includes('服务')) return 'runtime_diagnostics 看服务和运行时状态';
+  return '先看 agent_health 的异常明细';
 }
 
 function appendAlertLog(type, alerts) {
