@@ -1614,14 +1614,22 @@ function toolClaimsReport(args) {
   return { ok: true, dir, report, summary, rules, rulesHash, results };
 }
 
-function toolClaimsIndex() {
+function toolClaimsIndex(args = {}) {
   const files = [
-    { name: '案件初审报告', file: path.join(DATA, '案件初审报告.md') },
-    { name: '规则对比报告', file: path.join(DATA, '规则对比报告.md') },
-    { name: '案件处置日报', file: path.join(DATA, '案件处置日报.md') },
-    { name: '任务运行报告', file: path.join(DATA, '任务运行报告.md') },
-    { name: 'Agent能力体检', file: path.join(DATA, 'Agent能力体检.md') },
+    { name: '案件初审报告', file: path.join(DATA, '案件初审报告.md'), fill: () => toolClaimsReport({}) },
+    { name: '规则对比报告', file: path.join(DATA, '规则对比报告.md'), fill: () => toolClaimsCompare({}) },
+    { name: '案件处置日报', file: path.join(DATA, '案件处置日报.md'), fill: () => toolClaimsDecision({ action: 'summary' }) },
+    { name: '任务运行报告', file: path.join(DATA, '任务运行报告.md'), fill: () => toolTaskReport({ limit: 10 }) },
+    { name: 'Agent能力体检', file: path.join(DATA, 'Agent能力体检.md'), fill: () => toolAgentHealth() },
   ];
+  const filled = [];
+  if (args.fill) {
+    for (const item of files) {
+      if (!fs.existsSync(item.file)) {
+        try { item.fill(); filled.push(item.name); } catch (error) { /* ignore */ }
+      }
+    }
+  }
   const rows = files.map((item) => {
     let exists = false;
     let size = 0;
@@ -1647,7 +1655,7 @@ function toolClaimsIndex() {
   ];
   const report = path.join(DATA, '演练总索引.md');
   fs.writeFileSync(report, lines.join('\n'), 'utf8');
-  return { ok: true, report, rows, missing: rows.filter((row) => !row.exists).map((row) => row.name) };
+  return { ok: true, report, rows, filled, missing: rows.filter((row) => !row.exists).map((row) => row.name) };
 }
 
 function toolClaimsCompare(args) {
@@ -3494,7 +3502,7 @@ const COORDINATOR_TOOLS = [
     function: {
       name: 'claims_index',
       description: '生成理赔演练总索引，列出初审/规则对比/处置日报/体检等文件状态',
-      parameters: { type: 'object', properties: {} },
+      parameters: { type: 'object', properties: { fill: { type: 'boolean', description: '缺报告时自动补齐' } } },
     },
   },
   {
@@ -4914,7 +4922,7 @@ async function executeCoordinatorTool(name, args, context = {}) {
   if (name === 'claims_review') return toolClaimsReview(args);
   if (name === 'claims_review_batch') return toolClaimsReviewBatch(args);
   if (name === 'claims_report') return toolClaimsReport(args);
-  if (name === 'claims_index') return toolClaimsIndex();
+  if (name === 'claims_index') return toolClaimsIndex(args);
   if (name === 'claims_compare') return toolClaimsCompare(args);
   if (name === 'claims_decision') return toolClaimsDecision(args);
   if (name === 'task_report') return toolTaskReport(args, context);
@@ -5194,7 +5202,7 @@ function toolActionLabel(name, result) {
   if (name === 'claims_review') return `案件审核：风险${result.risk || ''}`;
   if (name === 'claims_review_batch') return `批量审核：${result.summary ? result.summary.total : 0} 件`;
   if (name === 'claims_report') return `初审报告：${result.report || ''}`;
-  if (name === 'claims_index') return `演练索引：${(result.rows || []).length} 项，缺 ${(result.missing || []).length} 项`;
+  if (name === 'claims_index') return `演练索引：${(result.rows || []).length} 项，缺 ${(result.missing || []).length} 项${result.filled && result.filled.length ? '，补了 ' + result.filled.length + ' 项' : ''}`;
   if (name === 'claims_compare') return `规则对比：${result.changed || 0} 件有变化`;
   if (name === 'claims_decision') {
     if (result.preview) return `案件处置预览：${result.risk || ''}风险，待确认`;
