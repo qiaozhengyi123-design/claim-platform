@@ -6947,6 +6947,7 @@ function loadAgentTasks() {
     if (task.status === 'queued') enqueueAgentTask(task);
     if (task.status === 'interrupted' && task.resumeAvailable && (Number(task.autoResumeCount) || 0) < 2) {
       task.autoResumeCount = (Number(task.autoResumeCount) || 0) + 1;
+      rememberAnswerHistory(task);
       task.status = 'queued';
       task.answer = '';
       task.updatedAt = nowIso();
@@ -7360,6 +7361,15 @@ function runDshBrainTask(task, settings, options = {}) {
     child.stdin.write('【能力路由】优先使用 mcp__local_agent__ 开头的本地工具；本地能做的（文件、命令、浏览器、桌面、Office/PDF、理赔、记忆、体检）不要用 DSH 自带工具。只有本地没有合适工具时，才用 DSH 自带工具、子代理或工作流。\n\n' + (interruptedResume ? '继续上次未完成的任务，不要重复已完成的工作。\n原目标：' : (reuseSession ? '继续同一个 DSH 会话，处理新的任务；保留之前的上下文，但不要重复上一轮已完成的事。\n任务：' : '任务：')) + task.goal + '\n');
     child.stdin.end();
   });
+}
+
+function rememberAnswerHistory(task) {
+  if (!task || !task.answer) return;
+  task.answerHistory = Array.isArray(task.answerHistory) ? task.answerHistory : [];
+  const last = task.answerHistory[task.answerHistory.length - 1];
+  if (last && last.answer === task.answer) return;
+  task.answerHistory.push({ answer: task.answer, status: task.status, at: task.updatedAt || nowIso() });
+  task.answerHistory = task.answerHistory.slice(-10);
 }
 
 function compactAgentMessages(messages) {
@@ -9094,6 +9104,7 @@ const server = http.createServer(async (req, res) => {
       if (!task) return sendJson(res, 404, { ok: false, error: '没有这个任务' });
       if (['queued', 'running'].includes(task.status)) return sendJson(res, 400, { ok: false, error: '任务还在执行，不能继续' });
       const previous = task.answer || '（上一阶段没有输出）';
+      rememberAnswerHistory(task);
       task.status = 'queued';
       task.cancelRequested = false;
       task.updatedAt = nowIso();

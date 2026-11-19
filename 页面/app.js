@@ -834,6 +834,10 @@
     const failureHtml = task.lastFailureEvidence && ['error', 'stopped'].includes(task.status)
       ? `<div class="agent-error">最近失败：${escapeHtml(String(task.lastFailureEvidence).slice(0, 500))}</div>`
       : '';
+    const answerHistory = Array.isArray(task.answerHistory) ? task.answerHistory : [];
+    const historyHtml = answerHistory.length
+      ? `<details class="agent-answer-history"><summary>历史结果 ${answerHistory.length} 条</summary>${answerHistory.map((item) => `<div class="agent-answer-history-item"><span>${escapeHtml(item.status || '')} · ${item.at ? relTime(item.at) : ''}</span><pre>${escapeHtml(String(item.answer || '').slice(0, 2000))}</pre></div>`).join('')}</details>`
+      : '';
     box.innerHTML = `
       <div class="agent-task">
         <div class="agent-task-head">
@@ -843,8 +847,9 @@
         <h3 class="agent-goal">${escapeHtml(task.goal)}</h3>
         ${stateHtml}
         <div class="agent-steps">${steps || '<div class="agent-step"><span class="step-dot"></span><div class="step-main">准备开始…</div></div>'}</div>
-        ${failureHtml}
         ${artifactHtml}
+        ${failureHtml}
+        ${historyHtml}
         ${answer}
         <div class="agent-actions">${running ? '<button class="button danger small" id="agentCancelBtn">停止</button>' : ''}${canContinue ? '<button class="button small" id="agentContinueBtn">继续</button>' : ''}${(task.steps || []).length ? '<button class="button small" id="agentReplayBtn">回放</button>' : ''}<button class="button small" id="agentExportBtn">导出</button>${!running ? '<button class="button small" id="agentArchiveBtn">归档</button>' : ''}</div>
       </div>`;

@@ -532,6 +532,11 @@ body { font-family: "Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI", sans-se
 .agent-progress { height: 5px; margin: 8px 0 2px; border-radius: 99px; background: #ededf4; overflow: hidden; }
 .agent-progress span { display: block; height: 100%; border-radius: inherit; background: var(--primary); transition: width .3s ease; }
 .agent-error { margin: 10px 0; padding: 10px 12px; border: 1px solid #f1c7c7; border-radius: 8px; background: #fff7f7; color: #a33; font-size: 11px; line-height: 1.6; }
+.agent-answer-history { margin: 10px 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: #fafaff; }
+.agent-answer-history summary { cursor: pointer; color: var(--muted); font-size: 11px; }
+.agent-answer-history-item { margin-top: 8px; }
+.agent-answer-history-item span { color: var(--muted-2); font-size: 10px; }
+.agent-answer-history-item pre { margin: 4px 0 0; padding: 8px; border-radius: 6px; background: var(--surface); color: var(--text); font-size: 11px; white-space: pre-wrap; word-break: break-word; max-height: 220px; overflow: auto; }
 .agent-compose { background: var(--surface); border: 1px solid var(--line); border-radius: 14px; padding: 16px; box-shadow: var(--shadow); }
 .agent-compose textarea {
   width: 100%;
