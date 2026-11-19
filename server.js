@@ -6097,6 +6097,19 @@ function suggestSkills(goal, limit = 3) {
   for (const seq of text.match(/[\u4e00-\u9fa5]{2,}/g) || []) {
     for (let i = 0; i < seq.length - 1; i += 1) tokens.add(seq.slice(i, i + 2));
   }
+  const synonymGroups = [
+    ['pdf', '扫描件', '扫描', '表单', '发票', 'invoice'],
+    ['word', 'docx', '合同', '文档'],
+    ['excel', 'xlsx', '表格', '台账'],
+    ['ocr', '图片', '截图', '识别', '扫描件'],
+    ['测试', '验收', '用例', '复现'],
+    ['评审', 'review', '代码审查', '代码评审'],
+  ];
+  for (const group of synonymGroups) {
+    if (group.some((word) => text.includes(word.toLowerCase()))) {
+      for (const word of group) tokens.add(word.toLowerCase());
+    }
+  }
   return skillCatalog()
     .map((skill) => {
       const nameText = String(skill.name || '').toLowerCase();
