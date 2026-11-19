@@ -1676,11 +1676,13 @@ function runClaimsDrillNow(trigger = 'manual') {
   let errorMessage = '';
   try {
     result = toolClaimsDrill({ confirmDecision: false });
+    const dashboard = toolAgentDashboard();
     text = [
       `理赔演练完成（${trigger}）`,
       `- 初审报告：${result.report}`,
       `- 规则对比：${result.compare}`,
       `- 总索引：${result.index}`,
+      `- Agent总览：${dashboard.report}`,
       `- 汇总：${result.summary.total} 件，高风险 ${result.summary.high} 件；规则对比变化 ${result.summary.changed} 件，金额差 ${result.summary.amountDiff}`,
       '- 处置只预览，未确认；不连接真实系统，不提交。',
     ].join('\n');
