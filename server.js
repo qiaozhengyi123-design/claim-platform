@@ -1110,10 +1110,11 @@ async function toolGithubPr(args) {
   const head = text(args.head);
   const base = text(args.base || 'main');
   const token = text(args.token || process.env.GITHUB_TOKEN || '');
+  const apiBase = text(args.apiBase || 'https://api.github.com').replace(/\/+$/, '');
   if (!repo || !title || !head) return { ok: false, error: '缺少 repo/title/head' };
   if (!token) return { ok: false, error: '创建 PR 需要 token；传 token 或设置 GITHUB_TOKEN' };
   try {
-    const response = await fetch(`https://api.github.com/repos/${repo}/pulls`, {
+    const response = await fetch(`${apiBase}/repos/${repo}/pulls`, {
       method: 'POST',
       headers: {
         Authorization: `Bearer ${token}`,
@@ -1134,10 +1135,11 @@ async function toolGithubActions(args) {
   const repo = text(args.repo);
   if (!repo) return { ok: false, error: '缺少 repo（owner/name）' };
   const token = text(args.token || process.env.GITHUB_TOKEN || '');
+  const apiBase = text(args.apiBase || 'https://api.github.com').replace(/\/+$/, '');
   try {
     const headers = { Accept: 'application/vnd.github+json', 'User-Agent': 'local-agent' };
     if (token) headers.Authorization = `Bearer ${token}`;
-    const response = await fetch(`https://api.github.com/repos/${repo}/actions/runs?per_page=5`, { headers });
+    const response = await fetch(`${apiBase}/repos/${repo}/actions/runs?per_page=5`, { headers });
     const data = await response.json().catch(() => ({}));
     if (!response.ok) return { ok: false, status: response.status, error: data.message || 'GitHub API error' };
     return {
@@ -2345,6 +2347,7 @@ const COORDINATOR_TOOLS = [
           base: { type: 'string' },
           body: { type: 'string' },
           token: { type: 'string' },
+          apiBase: { type: 'string' },
         },
         required: ['repo', 'title', 'head'],
       },
@@ -2360,6 +2363,7 @@ const COORDINATOR_TOOLS = [
         properties: {
           repo: { type: 'string' },
           token: { type: 'string' },
+          apiBase: { type: 'string' },
         },
         required: ['repo'],
       },
