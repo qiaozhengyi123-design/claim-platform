@@ -645,7 +645,7 @@
       if (entry) entry.textContent = '入口：本地 App';
       if (brainEl) {
         brainEl.textContent = brain.mode === 'dsh'
-          ? (brain.hasSession ? '大脑：DSH（复用会话）' : '大脑：DSH（新会话）')
+          ? (brain.hasSession ? `大脑：DSH（复用会话${brain.warm ? '·热' : ''}）` : `大脑：DSH（新会话${brain.warm ? '·热' : ''}）`)
           : '大脑：本地模型（DSH 接口待接）';
         brainEl.title = brain.note || '';
       }

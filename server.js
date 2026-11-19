@@ -7086,6 +7086,78 @@ function clearSharedDshSession() {
   try { fs.rmSync(DSH_SESSION_FILE + '.bak', { force: true }); } catch (error) { /* ignore */ }
 }
 
+let DSH_WARM = null;
+
+function spawnDshChild(sessionId, settings) {
+  const dsh = findDshCommand();
+  if (!dsh) return null;
+  const dshHome = path.join(DATA, 'dsh-home');
+  const args = ['--expose-internals', dsh.cli, '--profile', 'headless', '--json', '--approval-policy', 'never'];
+  if (sessionId) args.push('--session-id', sessionId);
+  args.push('-');
+  return spawn(dsh.exe, args, {
+    cwd: ROOT,
+    env: {
+      ...process.env,
+      ELECTRON_RUN_AS_NODE: '1',
+      DEEPSEEK_API_KEY: settings.key,
+      DSH_HOME: dshHome,
+      DSH_PROFILE: 'headless',
+      DSH_PROFILE_DIR: path.join(dshHome, 'profiles', 'headless'),
+    },
+    windowsHide: true,
+  });
+}
+
+function startDshWarmWorker() {
+  if (DSH_WARM && DSH_WARM.child.exitCode === null) return DSH_WARM;
+  if (readBrainConfig().mode !== 'dsh') return null;
+  const settings = readSettings();
+  if (!settings.key || !settings.enabled || !ensureDshHome()) return null;
+  const sessionId = readSharedDshSession();
+  const child = spawnDshChild(sessionId, settings);
+  if (!child) return null;
+  const warm = { child, sessionId, at: nowIso(), buffer: '', lines: [], stderr: '', onLine: null, onClose: null };
+  child.stdout.on('data', (chunk) => {
+    warm.buffer += chunk.toString();
+    const lines = warm.buffer.split(/\r?\n/);
+    warm.buffer = lines.pop() || '';
+    for (const line of lines) {
+      if (warm.onLine) warm.onLine(line);
+      else if (line.trim()) warm.lines.push(line);
+    }
+  });
+  child.stderr.on('data', (chunk) => { warm.stderr = (warm.stderr + chunk.toString()).slice(-4000); });
+  child.on('error', (error) => {
+    warm.stderr = (warm.stderr + '\n' + String(error.message || error)).slice(-4000);
+    if (DSH_WARM === warm) DSH_WARM = null;
+    if (warm.onClose) warm.onClose(-1);
+  });
+  child.on('close', (code) => {
+    if (DSH_WARM === warm) DSH_WARM = null;
+    if (warm.onClose) warm.onClose(code);
+  });
+  DSH_WARM = warm;
+  return warm;
+}
+
+function takeDshWarm(sessionId) {
+  const warm = DSH_WARM;
+  if (!warm || warm.child.exitCode !== null) { DSH_WARM = null; return null; }
+  if ((warm.sessionId || '') !== (sessionId || '')) return null;
+  DSH_WARM = null;
+  return warm;
+}
+
+function stopDshWarm() {
+  const warm = DSH_WARM;
+  DSH_WARM = null;
+  if (!warm) return;
+  warm.onLine = null;
+  warm.onClose = null;
+  try { warm.child.kill(); } catch (error) { /* ignore */ }
+}
+
 function runDshBrainTask(task, settings, options = {}) {
   return new Promise((resolve) => {
     const dsh = findDshCommand();
@@ -7117,24 +7189,18 @@ function runDshBrainTask(task, settings, options = {}) {
       resumeCount: resumeSession ? (Number(task.state && task.state.resumeCount) || 0) + 1 : (Number(task.state && task.state.resumeCount) || 0),
     };
     saveAgentTasks();
-    const dshHome = path.join(DATA, 'dsh-home');
-    const args = ['--expose-internals', dsh.cli, '--profile', 'headless', '--json', '--approval-policy', 'never'];
-    if (sessionId) args.push('--session-id', sessionId);
-    args.push('-');
-    const child = spawn(dsh.exe, args, {
-      cwd: ROOT,
-      env: {
-        ...process.env,
-        ELECTRON_RUN_AS_NODE: '1',
-        DEEPSEEK_API_KEY: settings.key,
-        DSH_HOME: dshHome,
-        DSH_PROFILE: 'headless',
-        DSH_PROFILE_DIR: path.join(dshHome, 'profiles', 'headless'),
-      },
-      windowsHide: true,
-    });
+    const warm = takeDshWarm(sessionId);
+    const child = warm ? warm.child : spawnDshChild(sessionId, settings);
+    if (!child) {
+      task.status = 'error';
+      task.answer = '无法启动 DSH 进程；请检查 DSH 安装。';
+      task.updatedAt = nowIso();
+      saveAgentTasks();
+      resolve();
+      return;
+    }
     let buffer = '';
-    let stderr = '';
+    let stderr = warm ? warm.stderr : '';
     let finalText = '';
     let finished = false;
     const texts = [];
@@ -7146,6 +7212,7 @@ function runDshBrainTask(task, settings, options = {}) {
       if (finished) return;
       finished = true;
       clearTimeout(killTimer);
+      if (warm) stderr = warm.stderr || stderr;
       const answer = finalText || texts.join('') || stderr.trim() || 'DSH 没有返回结果。';
       if (!finalText && !texts.length) {
         task.status = 'error';
@@ -7159,6 +7226,8 @@ function runDshBrainTask(task, settings, options = {}) {
       task.state = { ...(task.state || {}), phase: task.status, finishedAt: nowIso(), brain: 'dsh' };
       task.resumeAvailable = task.status !== 'done' && Boolean(task.dshSessionId);
       saveAgentTasks();
+      if (warm) { warm.onLine = null; warm.onClose = null; }
+      setTimeout(() => { try { startDshWarmWorker(); } catch (error) { /* ignore */ } }, 300);
       resolve();
     };
     const handleLine = (line) => {
@@ -7192,15 +7261,22 @@ function runDshBrainTask(task, settings, options = {}) {
       if (event.type === 'final' && event.text) finalText = event.text;
       if (event.type === 'error' && event.message) stderr += '\n' + event.message;
     };
-    child.stdout.on('data', (chunk) => {
-      buffer += chunk.toString();
-      const lines = buffer.split(/\r?\n/);
-      buffer = lines.pop() || '';
-      lines.forEach(handleLine);
-    });
-    child.stderr.on('data', (chunk) => { stderr += chunk.toString().slice(-3000); });
-    child.on('error', (error) => { stderr += '\n' + String(error.message || error); finish(-1); });
-    child.on('close', (code) => { if (buffer.trim()) handleLine(buffer); finish(code); });
+    if (warm) {
+      warm.onLine = handleLine;
+      warm.onClose = (code) => finish(code);
+      const buffered = warm.lines.splice(0);
+      for (const line of buffered) handleLine(line);
+    } else {
+      child.stdout.on('data', (chunk) => {
+        buffer += chunk.toString();
+        const lines = buffer.split(/\r?\n/);
+        buffer = lines.pop() || '';
+        lines.forEach(handleLine);
+      });
+      child.stderr.on('data', (chunk) => { stderr += chunk.toString().slice(-3000); });
+      child.on('error', (error) => { stderr += '\n' + String(error.message || error); finish(-1); });
+      child.on('close', (code) => { if (buffer.trim()) handleLine(buffer); finish(code); });
+    }
     child.stdin.write('【能力路由】优先使用 mcp__local_agent__ 开头的本地工具；本地能做的（文件、命令、浏览器、桌面、Office/PDF、理赔、记忆、体检）不要用 DSH 自带工具。只有本地没有合适工具时，才用 DSH 自带工具、子代理或工作流。\n\n' + (interruptedResume ? '继续上次未完成的任务，不要重复已完成的工作。\n原目标：' : (reuseSession ? '继续同一个 DSH 会话，处理新的任务；保留之前的上下文，但不要重复上一轮已完成的事。\n任务：' : '任务：')) + task.goal + '\n');
     child.stdin.end();
   });
@@ -8727,8 +8803,14 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (pathname === '/api/agent/brain/reset' && req.method === 'POST') {
+      stopDshWarm();
       clearSharedDshSession();
+      if (readBrainConfig().mode === 'dsh') setTimeout(() => { try { startDshWarmWorker(); } catch (error) { /* ignore */ } }, 100);
       return sendJson(res, 200, { ok: true, reset: true });
+    }
+
+    if (pathname === '/api/agent/brain/warm' && req.method === 'GET') {
+      return sendJson(res, 200, { ok: true, warm: Boolean(DSH_WARM && DSH_WARM.child.exitCode === null), session: DSH_WARM ? DSH_WARM.sessionId || '' : '' });
     }
 
     if (pathname === '/api/agent/brain') {
@@ -8742,6 +8824,8 @@ const server = http.createServer(async (req, res) => {
         if (body.endpoint !== undefined) next.endpoint = text(body.endpoint).slice(0, 500);
         if (body.note !== undefined) next.note = text(body.note).slice(0, 500);
         writeJson(BRAIN_CONFIG_FILE, next);
+        if (next.mode === 'dsh') setTimeout(() => { try { startDshWarmWorker(); } catch (error) { /* ignore */ } }, 100);
+        else stopDshWarm();
         return sendJson(res, 200, { ok: true, brain: next, file: BRAIN_CONFIG_FILE });
       }
     }
@@ -8779,6 +8863,7 @@ const server = http.createServer(async (req, res) => {
       const last = tasks[0] || null;
       const brain = { ...DEFAULT_BRAIN_CONFIG, ...readJson(BRAIN_CONFIG_FILE, {}) };
       brain.hasSession = Boolean(readSharedDshSession());
+      brain.warm = Boolean(DSH_WARM && DSH_WARM.child.exitCode === null);
       const capabilityCounts = CAPABILITY_ROUTES.reduce((acc, item) => {
         acc[item.owner] = (acc[item.owner] || 0) + 1;
         return acc;
@@ -9320,5 +9405,7 @@ server.listen(PORT, '127.0.0.1', () => {
   console.log(`CLAIMS STUDIO running at http://127.0.0.1:${PORT}`);
   loadFlows();
   loadAgentTasks();
+  if (readBrainConfig().mode === 'dsh') setTimeout(() => { try { startDshWarmWorker(); } catch (error) { /* ignore */ } }, 500);
   scheduleClaimsPlan();
 });
+process.on('exit', () => { try { stopDshWarm(); } catch (error) { /* ignore */ } });
