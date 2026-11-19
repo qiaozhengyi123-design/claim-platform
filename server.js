@@ -6,7 +6,7 @@ const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
-const { execFile } = require('child_process');
+const { execFile, spawn } = require('child_process');
 
 const ROOT = __dirname;
 const WEB = path.join(ROOT, '页面');
@@ -1139,6 +1139,48 @@ async function toolRuntimeDiagnostics() {
   return result;
 }
 
+const DEBUG_PROCESSES = new Map();
+
+async function toolNodeDebug(args) {
+  const script = resolveToolPath(args.script);
+  if (!script || !fs.existsSync(script)) return { ok: false, error: '脚本不存在：' + script };
+  const port = Math.max(1024, Math.min(65535, Number(args.port) || 9229));
+  const child = spawn(process.execPath, [`--inspect-brk=127.0.0.1:${port}`, script, ...(Array.isArray(args.args) ? args.args.map(String) : [])], {
+    cwd: path.dirname(script),
+    windowsHide: true,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  DEBUG_PROCESSES.set(child.pid, child);
+  let output = '';
+  child.stdout.on('data', (chunk) => { output += String(chunk); });
+  child.stderr.on('data', (chunk) => { output += String(chunk); });
+  const started = Date.now();
+  while (Date.now() - started < 3000 && !output.includes('ws://')) {
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  const websocket = (output.match(/ws:\/\/[^\s]+/) || [])[0] || '';
+  child.on('exit', () => DEBUG_PROCESSES.delete(child.pid));
+  return {
+    ok: Boolean(websocket),
+    pid: child.pid,
+    script,
+    port,
+    websocket,
+    inspector: `http://127.0.0.1:${port}/json/list`,
+    note: '已启动 --inspect-brk；连接调试器后才会继续执行。用 node_debug_stop 结束。',
+    output: output.slice(0, 4000),
+  };
+}
+
+function toolNodeDebugStop(args) {
+  const pid = Number(args.pid);
+  const child = DEBUG_PROCESSES.get(pid);
+  if (!child) return { ok: false, error: '没有这个调试进程：' + pid };
+  child.kill();
+  DEBUG_PROCESSES.delete(pid);
+  return { ok: true, pid };
+}
+
 function toolListTools() {
   return {
     ok: true,
@@ -2136,6 +2178,34 @@ const COORDINATOR_TOOLS = [
   {
     type: 'function',
     function: {
+      name: 'node_debug',
+      description: '用 --inspect-brk 启动一个 Node 脚本，返回调试 WebSocket 和 inspector 地址',
+      parameters: {
+        type: 'object',
+        properties: {
+          script: { type: 'string' },
+          port: { type: 'number' },
+          args: { type: 'array', items: { type: 'string' } },
+        },
+        required: ['script'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'node_debug_stop',
+      description: '结束由 node_debug 启动的调试进程',
+      parameters: {
+        type: 'object',
+        properties: { pid: { type: 'number' } },
+        required: ['pid'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
       name: 'write_file',
       description: '写入或追加本机文件，自动创建目录；覆盖已有文件前会备份到 数据/文件备份',
       parameters: {
@@ -2986,6 +3056,12 @@ async function executeCoordinatorTool(name, args, context = {}) {
     return result;
   }
   if (name === 'runtime_diagnostics') return toolRuntimeDiagnostics();
+  if (name === 'node_debug') {
+    const result = await toolNodeDebug(args);
+    toolLog(name, { script: resolveToolPath(args.script), port: args.port }, { ok: result.ok, pid: result.pid, error: result.error });
+    return result;
+  }
+  if (name === 'node_debug_stop') return toolNodeDebugStop(args);
   if (name === 'write_file') {
     const result = toolWriteFile(args);
     toolLog(name, { path: resolveToolPath(args.path), bytes: result.bytes, mode: args.mode || 'overwrite' }, result);
@@ -3205,6 +3281,8 @@ function toolActionLabel(name, result) {
   if (name === 'git_push') return result.ok ? '已推送 Git' : 'Git 推送失败';
   if (name === 'github_pr') return result.ok ? `已创建 PR：${result.url || ''}` : 'PR 创建失败';
   if (name === 'runtime_diagnostics') return `运行时诊断：${result.health && result.health.ok ? '服务正常' : '服务异常'}`;
+  if (name === 'node_debug') return `调试已启动：pid=${result.pid || ''}`;
+  if (name === 'node_debug_stop') return `已结束调试进程：${result.pid || ''}`;
   if (name === 'write_file') return `写入了 ${result.path || ''}`;
   if (name === 'delete_path') return `删除并备份了 ${result.path || ''}`;
   if (name === 'run_command') return `执行了命令：${String(result.command || '').slice(0, 60)}`;
@@ -3368,7 +3446,7 @@ function appendAgentMemory(text) {
 }
 
 const AGENT_SYSTEM = `你叫「我」，是用户自己的本地通用 Agent，运行在用户的 Windows 电脑上。目标是把用户交代的事情真正做完，不是只给建议。
-你可以使用工具：list_directory、search_files、read_file、write_file、delete_path、run_command、repo_map、find_symbols、outline_file、find_references、ts_intel、run_checks、code_diagnostics、review_changes、list_tools、permission_status、permission_set、list_skills、use_skill、audit_recent、git_status、git_diff、git_commit、git_remote、git_push、github_pr、runtime_diagnostics、ocr_image、read_spreadsheet、write_spreadsheet、read_docx、write_docx、read_pdf、ocr_pdf、web_search、fetch_url，可以用浏览器打开网页、读页面、点击、填写、下拉、上传文件、下载文件、等待、切换标签页、截图、执行页面脚本，还可以截桌面、切窗口、点鼠标、输入文字、按快捷键，也可以查看和修改本平台的模块、运行流程。任务可以拆成两三个独立子任务时，用 spawn_subagent 派子代理并行做，再用 subagent_wait 收结果；需要延迟执行时用 schedule_task；多个独立任务可以一次用 run_workflow 并行跑。
+你可以使用工具：list_directory、search_files、read_file、write_file、delete_path、run_command、repo_map、find_symbols、outline_file、find_references、ts_intel、run_checks、code_diagnostics、review_changes、list_tools、permission_status、permission_set、list_skills、use_skill、audit_recent、git_status、git_diff、git_commit、git_remote、git_push、github_pr、runtime_diagnostics、node_debug、node_debug_stop、ocr_image、read_spreadsheet、write_spreadsheet、read_docx、write_docx、read_pdf、ocr_pdf、web_search、fetch_url，可以用浏览器打开网页、读页面、点击、填写、下拉、上传文件、下载文件、等待、切换标签页、截图、执行页面脚本，还可以截桌面、切窗口、点鼠标、输入文字、按快捷键，也可以查看和修改本平台的模块、运行流程。任务可以拆成两三个独立子任务时，用 spawn_subagent 派子代理并行做，再用 subagent_wait 收结果；需要延迟执行时用 schedule_task；多个独立任务可以一次用 run_workflow 并行跑。
 用户可能随任务发图片，先看图片内容再决定动作。
 需要长期记住的用户偏好或规则，调用 remember；每次开始任务时先参考用户长期记忆。
 全盘路径都可以操作；覆盖已有文件或删除前会自动备份到 数据/文件备份，操作会记录在 数据/文件操作日志.txt。
