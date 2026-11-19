@@ -7004,6 +7004,137 @@ function drainAgentQueue() {
   }
 }
 
+function readBrainConfig() {
+  return { ...DEFAULT_BRAIN_CONFIG, ...readJson(BRAIN_CONFIG_FILE, {}) };
+}
+
+function findDshCommand() {
+  const executable = String(process.env.DSH_NODE_EXECUTABLE || '');
+  const exeCandidates = [
+    executable,
+    'C:\\Users\\qzy\\AppData\\Local\\Programs\\DeepSeek Harness\\DeepSeek Harness.exe',
+  ].filter(Boolean);
+  const exe = exeCandidates.find((item) => fs.existsSync(item)) || '';
+  const cliCandidates = [
+    exe ? path.join(path.dirname(exe), 'resources', 'app.asar', 'dsh', 'node_modules', '@deepseek-ai', 'dsh-desktop-host', 'lib', 'cli.js') : '',
+  ].filter(Boolean);
+  return exe ? { exe, cli: cliCandidates[0] } : null;
+}
+
+function ensureDshHome() {
+  const home = path.join(DATA, 'dsh-home');
+  const profile = path.join(home, 'profiles', 'headless');
+  if (fs.existsSync(path.join(profile, 'package.json'))) return true;
+  const source = path.join(process.env.USERPROFILE || '', '.dsh', 'profiles', 'headless');
+  if (!fs.existsSync(path.join(source, 'package.json'))) return false;
+  try {
+    fs.mkdirSync(path.dirname(profile), { recursive: true });
+    fs.cpSync(source, profile, { recursive: true });
+    return fs.existsSync(path.join(profile, 'package.json'));
+  } catch (error) {
+    return false;
+  }
+}
+
+function runDshBrainTask(task, settings) {
+  return new Promise((resolve) => {
+    const dsh = findDshCommand();
+    if (!dsh || !ensureDshHome()) {
+      task.status = 'error';
+      task.answer = '找不到 DSH 安装或 headless 配置；请先运行一次 DSH，或切回本地模型。';
+      task.updatedAt = nowIso();
+      saveAgentTasks();
+      resolve();
+      return;
+    }
+    task.brain = 'dsh';
+    task.steps = task.steps || [];
+    task.steps.push({ type: 'thought', text: 'DSH 大脑接管：先计划，再调用本地工具。', time: nowIso() });
+    saveAgentTasks();
+    const dshHome = path.join(DATA, 'dsh-home');
+    const child = spawn(dsh.exe, ['--expose-internals', dsh.cli, '--profile', 'headless', '--json', '--approval-policy', 'never', '-'], {
+      cwd: ROOT,
+      env: {
+        ...process.env,
+        ELECTRON_RUN_AS_NODE: '1',
+        DEEPSEEK_API_KEY: settings.key,
+        DSH_HOME: dshHome,
+        DSH_PROFILE: 'headless',
+        DSH_PROFILE_DIR: path.join(dshHome, 'profiles', 'headless'),
+      },
+      windowsHide: true,
+    });
+    let buffer = '';
+    let stderr = '';
+    let finalText = '';
+    let finished = false;
+    const texts = [];
+    const killTimer = setTimeout(() => {
+      stderr += '\nDSH 超过 180 秒没有完成，已停止。';
+      try { child.kill(); } catch (error) { /* ignore */ }
+    }, 180000);
+    const finish = (code) => {
+      if (finished) return;
+      finished = true;
+      clearTimeout(killTimer);
+      const answer = finalText || texts.join('') || stderr.trim() || 'DSH 没有返回结果。';
+      if (!finalText && !texts.length) {
+        task.status = 'error';
+        task.answer = `DSH 大脑执行失败（退出码 ${code}）：${answer.slice(0, 1200)}`;
+      } else {
+        task.status = 'done';
+        task.answer = cleanModelText(answer);
+      }
+      task.updatedAt = nowIso();
+      task.steps.push({ type: 'thought', text: task.status === 'done' ? 'DSH 大脑完成。' : task.answer.slice(0, 800), time: nowIso() });
+      saveAgentTasks();
+      resolve();
+    };
+    const handleLine = (line) => {
+      if (!line.trim()) return;
+      let event;
+      try { event = JSON.parse(line); } catch (error) { return; }
+      if (event.type === 'session' && event.sessionId) task.dshSessionId = event.sessionId;
+      if (event.type === 'tool_call') {
+        task.steps.push({
+          type: 'tool',
+          name: event.tool,
+          args: event.input || {},
+          callId: event.callId,
+          status: 'running',
+          label: 'DSH 调用 ' + (event.tool || '工具'),
+          time: nowIso(),
+        });
+        saveAgentTasks();
+      }
+      if (event.type === 'tool_result') {
+        const step = (task.steps || []).find((item) => item.callId === event.callId) || (task.steps || []).slice(-1)[0];
+        if (step) {
+          step.status = event.status === 'completed' ? 'done' : 'error';
+          step.label = `DSH 调用 ${step.name || '工具'}：${event.status || ''}`;
+          step.detail = String(event.result || '').slice(0, 1200);
+          try { rememberTaskArtifacts(task, JSON.parse(event.result || '{}'), step.name); } catch (error) { /* ignore */ }
+        }
+        saveAgentTasks();
+      }
+      if (event.type === 'text' && event.text) texts.push(event.text);
+      if (event.type === 'final' && event.text) finalText = event.text;
+      if (event.type === 'error' && event.message) stderr += '\n' + event.message;
+    };
+    child.stdout.on('data', (chunk) => {
+      buffer += chunk.toString();
+      const lines = buffer.split(/\r?\n/);
+      buffer = lines.pop() || '';
+      lines.forEach(handleLine);
+    });
+    child.stderr.on('data', (chunk) => { stderr += chunk.toString().slice(-3000); });
+    child.on('error', (error) => { stderr += '\n' + String(error.message || error); finish(-1); });
+    child.on('close', (code) => { if (buffer.trim()) handleLine(buffer); finish(code); });
+    child.stdin.write(task.goal + '\n');
+    child.stdin.end();
+  });
+}
+
 async function runAgentTask(task, options = {}) {
   const settings = readSettings();
   if (!settings.key || !settings.enabled) {
@@ -7023,6 +7154,10 @@ async function runAgentTask(task, options = {}) {
     task.steps = [];
   }
   saveAgentTasks();
+  if (readBrainConfig().mode === 'dsh') {
+    await runDshBrainTask(task, settings);
+    return;
+  }
   const relevantSkills = suggestSkills(task.goal, 3);
   for (const skill of relevantSkills) recordSkillUse(skill.name, 'suggest', task.id);
   const systemContent = `${AGENT_SYSTEM}\n\n底层行为准则：\n${readAgentRules().slice(0, 12000) || '暂无'}\n\n开发规范：\n${readAgentDevRules().slice(0, 12000) || '暂无'}\n\n用户长期记忆（P1 优先）：\n${readAgentMemoryForPrompt(5000) || '暂无'}\n\n最近交接快照（仅参考，不要盲从）：\n${readLatestHandoff().slice(0, 2500) || '暂无'}${relevantSkills.length ? `\n\n可能相关的 skill（需要时 use_skill 读全文）：${relevantSkills.map((item) => `${item.name}（${item.description.slice(0, 80)}）`).join('；')}` : ''}`;
@@ -8308,11 +8443,100 @@ ${catalog}
 
 /* ---------------------------------------------------------------- 路由 */
 
+function mcpToolList() {
+  return COORDINATOR_TOOLS.map((item) => ({
+    name: item.function.name,
+    description: item.function.description || '',
+    inputSchema: item.function.parameters || { type: 'object', properties: {} },
+  }));
+}
+
+async function handleMcp(req, res) {
+  if (req.method === 'DELETE') {
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ ok: true }));
+    return;
+  }
+  if (req.method === 'GET') {
+    res.writeHead(405, { 'Content-Type': 'text/plain', Allow: 'POST' });
+    res.end('MCP streamable HTTP server: POST JSON-RPC');
+    return;
+  }
+  if (req.method !== 'POST') {
+    res.writeHead(405, { 'Content-Type': 'text/plain', Allow: 'POST' });
+    res.end('POST only');
+    return;
+  }
+  let body;
+  try {
+    body = await readBody(req);
+    if (typeof body === 'string') body = JSON.parse(body || '{}');
+    if (!body || typeof body !== 'object') body = {};
+  } catch (error) {
+    res.writeHead(400, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ jsonrpc: '2.0', error: { code: -32700, message: 'Parse error' }, id: null }));
+    return;
+  }
+  const id = body.id === undefined ? null : body.id;
+  const method = String(body.method || '');
+  const session = text(req.headers['mcp-session-id']) || uid('mcp');
+  const respond = (payload) => {
+    res.writeHead(200, { 'Content-Type': 'application/json', 'Mcp-Session-Id': session, 'Cache-Control': 'no-store' });
+    res.end(JSON.stringify(payload));
+  };
+  const error = (code, message) => respond({ jsonrpc: '2.0', id, error: { code, message } });
+  if (method === 'initialize') {
+    return respond({
+      jsonrpc: '2.0',
+      id,
+      result: {
+        protocolVersion: '2024-11-05',
+        capabilities: { tools: {} },
+        serverInfo: { name: 'local-agent', version: '1.0.0' },
+        instructions: 'DeepSeek 本地 Agent 的工具口；调工具会真实操作本机，权限保持松，但覆盖/删除会备份。',
+      },
+    });
+  }
+  if (method === 'notifications/initialized') {
+    res.writeHead(202, { 'Mcp-Session-Id': session });
+    res.end();
+    return;
+  }
+  if (method === 'ping') return respond({ jsonrpc: '2.0', id, result: {} });
+  if (method === 'tools/list') return respond({ jsonrpc: '2.0', id, result: { tools: mcpToolList() } });
+  if (method === 'tools/call') {
+    const name = text(body.params && body.params.name);
+    const definition = COORDINATOR_TOOLS.find((item) => item.function.name === name);
+    if (!definition) return error(-32602, '没有这个工具：' + name);
+    const args = body.params && body.params.arguments && typeof body.params.arguments === 'object' ? body.params.arguments : {};
+    try {
+      const result = await executeCoordinatorTool(name, args, { task: null });
+      return respond({
+        jsonrpc: '2.0',
+        id,
+        result: {
+          content: [{ type: 'text', text: JSON.stringify(result) }],
+          structuredContent: result,
+          isError: Boolean(result && result.ok === false),
+        },
+      });
+    } catch (callError) {
+      return respond({
+        jsonrpc: '2.0',
+        id,
+        result: { content: [{ type: 'text', text: String(callError.message || callError) }], isError: true },
+      });
+    }
+  }
+  return error(-32601, 'Method not found: ' + method);
+}
+
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, `http://127.0.0.1:${PORT}`);
   const pathname = url.pathname;
   try {
     if (pathname === '/api/health') return sendJson(res, 200, { ok: true, port: PORT });
+    if (pathname === '/mcp') return handleMcp(req, res);
 
     if (pathname === '/api/bootstrap' && req.method === 'GET') {
       return sendJson(res, 200, {

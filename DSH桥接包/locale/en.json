@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Local Agent bridge",
+    "description": "Connects DeepSeek Harness to the local Windows Agent's 128 tools over MCP.",
+    "detail": "docs/DETAIL.md"
+  }
+}

@@ -645,7 +645,7 @@
       if (entry) entry.textContent = '入口：本地 App';
       if (brainEl) {
         brainEl.textContent = brain.mode === 'dsh'
-          ? `大脑：DSH${brain.endpoint ? '（已配置接口）' : '（接口未填）'}`
+          ? '大脑：DSH（命令行已接）'
           : '大脑：本地模型（DSH 接口待接）';
         brainEl.title = brain.note || '';
       }
@@ -653,6 +653,18 @@
     } catch (error) {
       const brainEl = $('#agentProductBrain');
       if (brainEl) brainEl.textContent = '大脑：状态读取失败';
+    }
+  }
+  async function toggleAgentBrain() {
+    try {
+      const data = await api('/api/agent/product');
+      const current = data.product && data.product.brain ? data.product.brain.mode : 'local';
+      const next = current === 'dsh' ? 'local' : 'dsh';
+      await api('/api/agent/brain', { method: 'POST', body: JSON.stringify({ mode: next }) });
+      toast(next === 'dsh' ? '已切到 DSH 大脑' : '已切回本地模型');
+      await loadAgentProduct();
+    } catch (error) {
+      toast('切换失败：' + error.message);
     }
   }
   function renderAgent() {
@@ -961,6 +973,8 @@
     if (run) run.addEventListener('click', () => startAgentTask());
     const productRefresh = $('#agentProductRefresh');
     if (productRefresh) productRefresh.addEventListener('click', loadAgentProduct);
+    const brainToggle = $('#agentBrainToggle');
+    if (brainToggle) brainToggle.addEventListener('click', toggleAgentBrain);
     const scheduleBtn = $('#agentScheduleBtn');
     const scheduleInput = $('#agentScheduleAt');
     if (scheduleBtn && scheduleInput) {

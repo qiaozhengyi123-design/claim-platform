@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "本地 Agent 桥",
+    "description": "通过 MCP 把 DeepSeek Harness 接到本地 Windows Agent 的 128 个工具上。",
+    "detail": "docs/DETAIL.md"
+  }
+}

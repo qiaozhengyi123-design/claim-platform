@@ -1,0 +1,8 @@
+- insert:
+    - id: local-agent-mcp
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        serverName: local_agent
+        transport: streamable-http
+        url: http://127.0.0.1:8772/mcp
+        failOnStartupError: true
