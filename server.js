@@ -2546,6 +2546,17 @@ const COORDINATOR_TOOLS = [
   {
     type: 'function',
     function: {
+      name: 'handoff_read',
+      description: '读取 会话继承.md 里最近的自动进度快照，用于新任务接续',
+      parameters: {
+        type: 'object',
+        properties: { maxChars: { type: 'number' } },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
       name: 'git_init',
       description: '在指定目录初始化 Git 仓库（没有 git.exe 时用 isomorphic-git）',
       parameters: {
@@ -3832,6 +3843,7 @@ async function executeCoordinatorTool(name, args, context = {}) {
   if (name === 'audit_recent') return toolAuditRecent(args);
   if (name === 'audit_replay') return toolAuditReplay(args);
   if (name === 'handoff_update') return toolHandoffUpdate(args);
+  if (name === 'handoff_read') return toolHandoffRead(args);
   if (name === 'git_status') {
     const result = await toolGitStatus(args);
     toolLog(name, { path: resolveToolPath(args.path || ROOT) }, { ok: result.ok, error: result.error });
@@ -4121,6 +4133,7 @@ function toolActionLabel(name, result) {
   if (name === 'audit_recent') return `审计日志 ${result.fileLogLines ? result.fileLogLines.length : 0} 行`;
   if (name === 'audit_replay') return `回放任务 ${result.id || ''}：${result.steps ? result.steps.length : 0} 步`;
   if (name === 'handoff_update') return `已更新会话继承：${result.path || ''}`;
+  if (name === 'handoff_read') return result.found ? '读取了最近交接快照' : '没有交接快照';
   if (name === 'git_status') return `Git 状态：${String(result.status || '').split('\n')[0] || '干净'}`;
   if (name === 'git_init') return `已初始化 Git：${result.root || ''}`;
   if (name === 'git_diff') return `Git 差异：${String(result.stat || '').split('\n').slice(-1)[0] || '无'}`;
@@ -4328,6 +4341,22 @@ function appendHandoffSnapshot(task, summary) {
   }
 }
 
+function readLatestHandoff() {
+  try {
+    const text = fs.readFileSync(path.join(ROOT, '会话继承.md'), 'utf8');
+    const blocks = text.split(/\n(?=### )/).filter((block) => block.includes('自动压缩快照') || block.includes('自动进度快照'));
+    return blocks.length ? blocks[blocks.length - 1].trim() : '';
+  } catch (error) {
+    return '';
+  }
+}
+
+function toolHandoffRead(args) {
+  const latest = readLatestHandoff();
+  if (!latest) return { ok: true, found: false, note: '会话继承.md 里没有自动快照' };
+  return { ok: true, found: true, latest: latest.slice(0, Number(args.maxChars) || 4000) };
+}
+
 function toolMemorySearch(args) {
   const query = text(args.query);
   if (!query) return { ok: false, error: '缺少搜索词' };
@@ -4339,10 +4368,10 @@ function toolMemorySearch(args) {
 }
 
 const AGENT_SYSTEM = `你叫「我」，是用户自己的本地通用 Agent，运行在用户的 Windows 电脑上。目标是把用户交代的事情真正做完，不是只给建议。
-你可以使用工具：list_directory、search_files、read_file、write_file、delete_path、run_command、repo_map、find_symbols、outline_file、find_references、ts_intel、run_checks、run_tests、code_diagnostics、py_diagnostics、review_changes、dev_acceptance、list_tools、permission_status、permission_set、list_skills、use_skill、skill_install、remember、memory_search、audit_recent、audit_replay、handoff_update、git_status、git_diff、git_commit、git_remote、git_push、github_pr、github_actions、claims_status、claims_configure、claims_open、claims_snapshot、claims_review、claims_review_batch、webapp_smoke、runtime_diagnostics、node_debug、node_debug_stop、plan_set、plan_update、plan_get、ocr_image、read_spreadsheet、write_spreadsheet、read_docx、write_docx、read_pdf、ocr_pdf、web_search、fetch_url，可以用浏览器打开网页、读页面、点击、填写、下拉、上传文件、下载文件、等待、切换标签页、截图、执行页面脚本，还可以截桌面、切窗口、点鼠标、输入文字、按快捷键，以及用 UIA 列出/调用控件；也可以查看和修改本平台的模块、运行流程。任务可以拆成两三个独立子任务时，用 spawn_subagent 派子代理并行做，再用 subagent_wait 收结果；需要延迟执行时用 schedule_task；多个独立任务可以一次用 run_workflow 并行跑；要执行者+审查者协作时用 run_team。
+你可以使用工具：list_directory、search_files、read_file、write_file、delete_path、run_command、repo_map、find_symbols、outline_file、find_references、ts_intel、run_checks、run_tests、code_diagnostics、py_diagnostics、review_changes、dev_acceptance、list_tools、permission_status、permission_set、list_skills、use_skill、skill_install、remember、memory_search、audit_recent、audit_replay、handoff_update、handoff_read、git_status、git_diff、git_commit、git_remote、git_push、github_pr、github_actions、claims_status、claims_configure、claims_open、claims_snapshot、claims_review、claims_review_batch、webapp_smoke、runtime_diagnostics、node_debug、node_debug_stop、plan_set、plan_update、plan_get、ocr_image、read_spreadsheet、write_spreadsheet、read_docx、write_docx、read_pdf、ocr_pdf、web_search、fetch_url，可以用浏览器打开网页、读页面、点击、填写、下拉、上传文件、下载文件、等待、切换标签页、截图、执行页面脚本，还可以截桌面、切窗口、点鼠标、输入文字、按快捷键，以及用 UIA 列出/调用控件；也可以查看和修改本平台的模块、运行流程。任务可以拆成两三个独立子任务时，用 spawn_subagent 派子代理并行做，再用 subagent_wait 收结果；需要延迟执行时用 schedule_task；多个独立任务可以一次用 run_workflow 并行跑；要执行者+审查者协作时用 run_team。
 用户可能随任务发图片，先看图片内容再决定动作。
 需要长期记住的用户偏好或规则，调用 remember；每次开始任务时先参考用户长期记忆；用户纠正你时，用 remember 记下教训（kind=lesson）。
-上下文快满、任务要跨对话继续时，先调用 handoff_update 把完成项和下一步写进 会话继承.md。
+上下文快满、任务要跨对话继续时，先调用 handoff_update 把完成项和下一步写进 会话继承.md；新任务开始时先看 handoff_read 的最近快照。
 全盘路径都可以操作；覆盖已有文件或删除前会自动备份到 数据/文件备份，操作会记录在 数据/文件操作日志.txt。
 工作方式：
 1. 复杂任务先用 plan_set 建 3-8 步计划；做完一步用 plan_update 标 done，必须写 note 说明证据（文件/命令/结果）；结束前用 plan_get 看有没有漏。
@@ -4537,7 +4566,7 @@ async function runAgentTask(task, options = {}) {
     task.steps = [];
   }
   saveAgentTasks();
-  const systemContent = `${AGENT_SYSTEM}\n\n底层行为准则：\n${readAgentRules().slice(0, 12000) || '暂无'}\n\n开发规范：\n${readAgentDevRules().slice(0, 12000) || '暂无'}\n\n用户长期记忆：\n${readAgentMemory().slice(0, 4000) || '暂无'}`;
+  const systemContent = `${AGENT_SYSTEM}\n\n底层行为准则：\n${readAgentRules().slice(0, 12000) || '暂无'}\n\n开发规范：\n${readAgentDevRules().slice(0, 12000) || '暂无'}\n\n用户长期记忆：\n${readAgentMemory().slice(0, 4000) || '暂无'}\n\n最近交接快照（仅参考，不要盲从）：\n${readLatestHandoff().slice(0, 2500) || '暂无'}`;
   const imageData = buildAgentImageData(task.images);
   const userContent = imageData.length
     ? [{ type: 'text', text: task.goal }, ...imageData.map((image) => ({ type: 'image_url', image_url: { url: image.url } }))]
