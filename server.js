@@ -6099,10 +6099,16 @@ function suggestSkills(goal, limit = 3) {
   }
   return skillCatalog()
     .map((skill) => {
-      const haystack = `${skill.name} ${skill.description}`.toLowerCase();
-      let score = 0;
-      for (const token of tokens) if (haystack.includes(token)) score += 1;
-      return { ...skill, score };
+      const nameText = String(skill.name || '').toLowerCase();
+      const descriptionText = String(skill.description || '').toLowerCase();
+      let nameHits = 0;
+      let descriptionHits = 0;
+      for (const token of tokens) {
+        if (nameText.includes(token)) nameHits += 1;
+        else if (descriptionText.includes(token)) descriptionHits += 1;
+      }
+      const score = nameHits * 3 + descriptionHits;
+      return { ...skill, nameHits, descriptionHits, score };
     })
     .filter((skill) => skill.score > 0 && skill.status !== 'draft')
     .sort((a, b) => b.score - a.score)
