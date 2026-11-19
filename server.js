@@ -3268,6 +3268,29 @@ const COORDINATOR_TOOLS = [
   {
     type: 'function',
     function: {
+      name: 'run_team',
+      description: '团队协作：多个执行者并行做完，再让审查者检查漏项/假完成',
+      parameters: {
+        type: 'object',
+        properties: {
+          goal: { type: 'string' },
+          tasks: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: { goal: { type: 'string' } },
+              required: ['goal'],
+            },
+          },
+          seconds: { type: 'number' },
+        },
+        required: ['goal', 'tasks'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
       name: 'plan_set',
       description: '给当前任务建立 3-8 步计划；复杂任务先建计划再动手',
       parameters: {
@@ -3556,8 +3579,44 @@ async function toolRunWorkflow(args, context) {
   return { ok: true, count: results.length, results };
 }
 
-function toolPlanSet(args, context) {
-  const task = context && context.task;
+async function toolRunTeam(args, context) {
+  const inputs = Array.isArray(args.tasks) ? args.tasks : [];
+  const goals = inputs
+    .map((item) => typeof item === 'string' ? item : item && item.goal)
+    .map((goal) => text(goal))
+    .filter(Boolean)
+    .slice(0, 4);
+  if (!goals.length) return { ok: false, error: '缺少团队任务目标' };
+  const parent = context && context.task;
+  const workers = goals.map((goal) => createAgentTask(goal, {
+    parentId: parent ? parent.id : null,
+    depth: parent ? (Number(parent.depth) || 0) + 1 : 0,
+  }));
+  const workerResults = [];
+  for (const worker of workers) {
+    workerResults.push(await toolSubagentWait({ id: worker.id, seconds: args.seconds || 90 }));
+  }
+  const reviewGoal = [
+    '你是审查者。下面是一个总目标和几个执行者的结果。',
+    '总目标：' + text(args.goal || '完成团队任务'),
+    '执行结果：',
+    ...workerResults.map((result, index) => `#${index + 1} ${result.answer || result.error || '无结果'}`),
+    '请检查：完成了吗？有没有漏项、错误、假完成？给出通过/需补做和具体补做项。',
+  ].join('\n');
+  const reviewer = createAgentTask(reviewGoal, {
+    parentId: parent ? parent.id : null,
+    depth: parent ? (Number(parent.depth) || 0) + 1 : 0,
+  });
+  const review = await toolSubagentWait({ id: reviewer.id, seconds: args.seconds || 90 });
+  return {
+    ok: true,
+    count: workerResults.length,
+    workers: workerResults.map((result, index) => ({ index: index + 1, goal: goals[index], result })),
+    review,
+  };
+}
+
+function toolPlanSet(args, context) {  const task = context && context.task;
   if (!task) return { ok: false, error: '没有当前任务' };
   const steps = (Array.isArray(args.steps) ? args.steps : [])
     .map((step) => text(step))
@@ -3935,6 +3994,7 @@ async function executeCoordinatorTool(name, args, context = {}) {
   if (name === 'list_subagents') return toolListSubagents(context);
   if (name === 'schedule_task') return toolScheduleTask(args, context);
   if (name === 'run_workflow') return toolRunWorkflow(args, context);
+  if (name === 'run_team') return toolRunTeam(args, context);
   if (name === 'plan_set') return toolPlanSet(args, context);
   if (name === 'plan_update') return toolPlanUpdate(args, context);
   if (name === 'plan_get') return toolPlanGet(args, context);
@@ -4070,6 +4130,7 @@ function toolActionLabel(name, result) {
   if (name === 'list_subagents') return `列出子代理：${result.count || 0} 个`;
   if (name === 'schedule_task') return `已排期：${result.runAt || ''}`;
   if (name === 'run_workflow') return `并行执行了 ${result.count || 0} 个任务`;
+  if (name === 'run_team') return `团队执行了 ${result.count || 0} 个任务并完成审查`;
   if (name === 'plan_set') return `建立了 ${result.plan ? result.plan.length : 0} 步计划`;
   if (name === 'plan_update') return `计划剩余 ${result.pending || 0} 步`;
   if (name === 'plan_get') return `计划 ${result.steps || 0} 步，剩余 ${result.pending || 0} 步`;
@@ -4215,7 +4276,7 @@ function toolMemorySearch(args) {
 }
 
 const AGENT_SYSTEM = `你叫「我」，是用户自己的本地通用 Agent，运行在用户的 Windows 电脑上。目标是把用户交代的事情真正做完，不是只给建议。
-你可以使用工具：list_directory、search_files、read_file、write_file、delete_path、run_command、repo_map、find_symbols、outline_file、find_references、ts_intel、run_checks、run_tests、code_diagnostics、py_diagnostics、review_changes、dev_acceptance、list_tools、permission_status、permission_set、list_skills、use_skill、skill_install、remember、memory_search、audit_recent、audit_replay、handoff_update、git_status、git_diff、git_commit、git_remote、git_push、github_pr、github_actions、claims_status、claims_configure、claims_open、claims_snapshot、claims_review、claims_review_batch、webapp_smoke、runtime_diagnostics、node_debug、node_debug_stop、plan_set、plan_update、plan_get、ocr_image、read_spreadsheet、write_spreadsheet、read_docx、write_docx、read_pdf、ocr_pdf、web_search、fetch_url，可以用浏览器打开网页、读页面、点击、填写、下拉、上传文件、下载文件、等待、切换标签页、截图、执行页面脚本，还可以截桌面、切窗口、点鼠标、输入文字、按快捷键，以及用 UIA 列出/调用控件；也可以查看和修改本平台的模块、运行流程。任务可以拆成两三个独立子任务时，用 spawn_subagent 派子代理并行做，再用 subagent_wait 收结果；需要延迟执行时用 schedule_task；多个独立任务可以一次用 run_workflow 并行跑。
+你可以使用工具：list_directory、search_files、read_file、write_file、delete_path、run_command、repo_map、find_symbols、outline_file、find_references、ts_intel、run_checks、run_tests、code_diagnostics、py_diagnostics、review_changes、dev_acceptance、list_tools、permission_status、permission_set、list_skills、use_skill、skill_install、remember、memory_search、audit_recent、audit_replay、handoff_update、git_status、git_diff、git_commit、git_remote、git_push、github_pr、github_actions、claims_status、claims_configure、claims_open、claims_snapshot、claims_review、claims_review_batch、webapp_smoke、runtime_diagnostics、node_debug、node_debug_stop、plan_set、plan_update、plan_get、ocr_image、read_spreadsheet、write_spreadsheet、read_docx、write_docx、read_pdf、ocr_pdf、web_search、fetch_url，可以用浏览器打开网页、读页面、点击、填写、下拉、上传文件、下载文件、等待、切换标签页、截图、执行页面脚本，还可以截桌面、切窗口、点鼠标、输入文字、按快捷键，以及用 UIA 列出/调用控件；也可以查看和修改本平台的模块、运行流程。任务可以拆成两三个独立子任务时，用 spawn_subagent 派子代理并行做，再用 subagent_wait 收结果；需要延迟执行时用 schedule_task；多个独立任务可以一次用 run_workflow 并行跑；要执行者+审查者协作时用 run_team。
 用户可能随任务发图片，先看图片内容再决定动作。
 需要长期记住的用户偏好或规则，调用 remember；每次开始任务时先参考用户长期记忆；用户纠正你时，用 remember 记下教训（kind=lesson）。
 上下文快满、任务要跨对话继续时，先调用 handoff_update 把完成项和下一步写进 会话继承.md。
