@@ -4742,6 +4742,7 @@ async function runAgentTask(task, options = {}) {
         step.detail = JSON.stringify(result).slice(0, 1200);
         const failureKey = call.function.name + ':' + JSON.stringify(args).slice(0, 500);
         if (result && result.ok === false) {
+          task.noSuccessStreak = (Number(task.noSuccessStreak) || 0) + 1;
           task.failureStreak = task.lastFailureKey === failureKey ? (Number(task.failureStreak) || 0) + 1 : 1;
           task.lastFailureKey = failureKey;
           if (task.failureStreak >= 3) {
@@ -4750,9 +4751,22 @@ async function runAgentTask(task, options = {}) {
             task.pendingStuckPrompt = stuckText;
             task.failureStreak = 0;
           }
+          if (task.noSuccessStreak >= 5 && !task.noSuccessPrompted) {
+            const broadText = `已经连续失败 ${task.noSuccessStreak} 次，而且中间没有一次成功。不要再换着工具瞎试；请直接向用户报告：卡点、试过什么、需要什么。`;
+            task.steps.push({ type: 'thought', text: broadText, time: nowIso() });
+            task.pendingStuckPrompt = broadText;
+            task.noSuccessPrompted = true;
+          }
+          if (task.noSuccessStreak >= 8) {
+            task.status = 'error';
+            task.answer = `连续 ${task.noSuccessStreak} 次工具调用都失败，先停下：需要报告卡点和所需信息，不能继续硬试。`;
+            task.steps.push({ type: 'thought', text: task.answer, time: nowIso() });
+          }
         } else {
           task.failureStreak = 0;
           task.lastFailureKey = '';
+          task.noSuccessStreak = 0;
+          task.noSuccessPrompted = false;
         }
         messages.push({ role: 'tool', tool_call_id: call.id, content: JSON.stringify(compactToolResult(result)) });
         task.updatedAt = nowIso();
@@ -4768,7 +4782,7 @@ async function runAgentTask(task, options = {}) {
         task.pendingStuckPrompt = '';
         saveAgentTasks();
       }
-      if (task.status === 'cancelled') break;
+      if (['cancelled', 'error'].includes(task.status)) break;
     }
     if (task.status === 'running') {
       task.status = 'stopped';
