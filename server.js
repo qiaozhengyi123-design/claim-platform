@@ -1711,6 +1711,24 @@ function toolClaimsDecision(args) {
     fs.writeFileSync(report, lines.join('\n'), 'utf8');
     return { ok: true, report, total: records.length, pending, byDecision, byRisk, file: CLAIMS_DECISION_FILE };
   }
+  if (action === 'schedule') {
+    const casesDir = resolveToolPath(args.path || path.join(ROOT, '案例'));
+    const cases = fs.existsSync(casesDir)
+      ? fs.readdirSync(casesDir).filter((name) => name.toLowerCase().endsWith('.json')).map((name) => path.join(casesDir, name))
+      : [];
+    const pending = [];
+    for (const file of cases) {
+      const review = toolClaimsReview({ path: file });
+      if (!records.some((record) => record.caseNo === review.caseNo)) {
+        pending.push({ file: path.basename(file), caseNo: review.caseNo, insured: review.insured, risk: review.risk });
+      }
+    }
+    if (!pending.length) return { ok: false, error: '没有待处置案件' };
+    const delaySeconds = Math.max(60, Math.min(7 * 24 * 60 * 60, Number(args.delaySeconds) || 3600));
+    const goal = `处理理赔待处置案件：${pending.map((item) => `${item.caseNo}（${item.insured}，${item.risk}风险）`).join('、')}。先 claims_decision preview，确认后再 confirm；只写本地记录，不提交真实系统。`;
+    const scheduled = toolScheduleTask({ goal, delaySeconds });
+    return { ok: true, scheduled: true, taskId: scheduled.id, runAt: scheduled.runAt, pending, goal };
+  }
   if (action === 'preview') {
     const file = resolveToolPath(args.path || '');
     if (!file || !fs.existsSync(file)) return { ok: false, error: '案件文件不存在：' + file };
@@ -3241,8 +3259,9 @@ const COORDINATOR_TOOLS = [
       parameters: {
         type: 'object',
         properties: {
-          action: { type: 'string', enum: ['preview', 'confirm', 'cancel', 'list', 'summary'] },
+          action: { type: 'string', enum: ['preview', 'confirm', 'cancel', 'list', 'summary', 'schedule'] },
           path: { type: 'string' },
+          delaySeconds: { type: 'number' },
           token: { type: 'string' },
           decision: { type: 'string', enum: ['approve', 'reject', 'manual'] },
           note: { type: 'string' },
@@ -4765,6 +4784,7 @@ function toolActionLabel(name, result) {
     if (result.confirmed) return '案件处置已记录（未提交）';
     if (result.canceled) return '已取消案件处置';
     if (result.pending) return `案件处置日报：${result.total || 0} 条记录，${result.pending.length} 件待处置`;
+    if (result.scheduled) return `已排期待处置任务：${result.taskId || ''}`;
     return `案件处置记录：${result.count || 0} 条`;
   }
   if (name === 'webapp_smoke') return `网页测试：${result.title || ''}，控制台错误 ${(result.consoleErrors || []).length} 条`;
