@@ -7033,6 +7033,9 @@ function createAgentTask(goal, options = {}) {
     parentId: options.parentId || null,
     depth: Number(options.depth) || 0,
     runAt: options.runAt || null,
+    autoContinueOnLimit: Boolean(options.autoContinueOnLimit),
+    limitContinueCount: 0,
+    roundLimit: Math.max(1, Math.min(40, Number(options.roundLimit) || 40)),
     createdAt: nowIso(),
     updatedAt: nowIso(),
   };
@@ -7448,7 +7451,9 @@ async function runAgentTask(task, options = {}) {
     saveAgentCheckpoint(task, messages, 0);
   }
   try {
-    for (let round = resumeRound; round < 40; round += 1) {
+    const maxRounds = Math.max(1, Math.min(40, Number(task.roundLimit) || 40));
+    for (let offset = 0; offset < maxRounds; offset += 1) {
+      const round = resumeRound + offset;
       if (task.cancelRequested) {
         task.status = 'cancelled';
         task.answer = '已停止。';
@@ -7593,8 +7598,20 @@ async function runAgentTask(task, options = {}) {
       if (['cancelled', 'error'].includes(task.status)) break;
     }
     if (task.status === 'running') {
+      const reached = resumeRound + Math.max(1, Math.min(40, Number(task.roundLimit) || 40));
+      if (task.autoContinueOnLimit && (Number(task.limitContinueCount) || 0) < 2) {
+        saveAgentCheckpoint(task, messages, reached);
+        task.limitContinueCount = (Number(task.limitContinueCount) || 0) + 1;
+        task.status = 'queued';
+        task.answer = `已经做到第 ${reached} 步，按“长任务自动续跑”再继续一轮（第 ${task.limitContinueCount} 次）。`;
+        task.state = { ...(task.state || {}), phase: 'queued' };
+        task.updatedAt = nowIso();
+        saveAgentTasks();
+        enqueueAgentTask(task, { continueFrom: task.answer, resumeCheckpoint: true });
+        return;
+      }
       task.status = 'stopped';
-      task.answer = '已经做到第 40 步，先停在这里。可以点「继续」接着做，或把目标拆小一点。';
+      task.answer = `已经做到第 ${reached} 步，先停在这里。可以点「继续」接着做，或把目标拆小一点。`;
     }
   } catch (error) {
     task.status = 'error';
@@ -8992,7 +9009,7 @@ const server = http.createServer(async (req, res) => {
         .filter((item) => item && typeof item.url === 'string' && item.url.startsWith('/api/chat-image/'))
         .slice(0, 3)
         .map((item) => ({ url: item.url, name: text(item.name) || path.basename(item.url) }));
-      const task = createAgentTask(goal, { runAt: runAt || null, images });
+      const task = createAgentTask(goal, { runAt: runAt || null, images, autoContinueOnLimit: Boolean(body.autoContinueOnLimit), roundLimit: Number(body.roundLimit) || 40 });
       return sendJson(res, 200, { ok: true, task });
     }
 

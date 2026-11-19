@@ -888,6 +888,8 @@
         }
       }
       const body = { goal, images: uploaded };
+      const longTask = $('#agentLongTask');
+      if (longTask && longTask.checked) body.autoContinueOnLimit = true;
       if (runAt) body.runAt = runAt;
       const data = await api('/api/agent/tasks', { method: 'POST', body: JSON.stringify(body) });
       state.agentTask = data.task;
