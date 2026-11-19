@@ -1266,9 +1266,24 @@ function toolListSkills() {
     const full = path.join(SKILL_DIR, file);
     let content = '';
     try { content = fs.readFileSync(full, 'utf8').slice(0, 8000); } catch (error) { continue; }
-    const title = (content.match(/^#\s+(.+)$/m) || [null, file.replace(/\.md$/i, '')])[1].trim();
-    const first = content.split(/\r?\n/).map((line) => line.trim()).find((line) => line && !line.startsWith('#'));
-    skills.push({ name: path.basename(file, '.md'), title, summary: (first || '').slice(0, 160), path: full });
+    const frontmatter = content.match(/^---\r?\n([\s\S]*?)\r?\n---/);
+    let title = file.replace(/\.md$/i, '');
+    let summary = '';
+    if (frontmatter) {
+      const meta = frontmatter[1];
+      const nameMatch = meta.match(/^name:\s*(.+)$/m);
+      const descMatch = meta.match(/^description:\s*(.+)$/m);
+      if (nameMatch) title = nameMatch[1].trim();
+      if (descMatch) summary = descMatch[1].trim();
+    }
+    if (!summary) {
+      summary = content
+        .replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, '')
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .find((line) => line && !line.startsWith('#') && line !== '---') || '';
+    }
+    skills.push({ name: path.basename(file, '.md'), title, summary: summary.slice(0, 160), path: full });
   }
   return { ok: true, root: SKILL_DIR, count: skills.length, skills };
 }
