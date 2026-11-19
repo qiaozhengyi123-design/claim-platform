@@ -1681,7 +1681,43 @@ function archiveAgentTasks(keep = 100) {
   return { archived: old.length, keep: AGENT_TASKS.size, file };
 }
 
+function readArchivedTasks() {
+  if (!fs.existsSync(TASK_ARCHIVE_DIR)) return [];
+  const files = fs.readdirSync(TASK_ARCHIVE_DIR).filter((name) => name.endsWith('.jsonl')).sort();
+  const rows = [];
+  for (const name of files) {
+    let text = '';
+    try { text = fs.readFileSync(path.join(TASK_ARCHIVE_DIR, name), 'utf8'); } catch (error) { continue; }
+    for (const line of text.split(/\r?\n/)) {
+      if (!line.trim()) continue;
+      try { rows.push({ ...JSON.parse(line), archiveFile: name }); } catch (error) { /* ignore */ }
+    }
+  }
+  return rows;
+}
+
 function toolTaskArchive(args) {
+  const action = text(args.action || 'archive');
+  if (action === 'list') {
+    const query = text(args.query);
+    const rows = readArchivedTasks()
+      .filter((task) => !query || String(task.goal || '').includes(query) || String(task.id || '').includes(query))
+      .slice(-30)
+      .map((task) => ({ id: task.id, goal: task.goal, status: task.status, updatedAt: task.updatedAt, archiveFile: task.archiveFile }));
+    return { ok: true, count: rows.length, tasks: rows, dir: TASK_ARCHIVE_DIR };
+  }
+  if (action === 'restore') {
+    const id = text(args.id);
+    if (!id) return { ok: false, error: '需要 id' };
+    if (AGENT_TASKS.has(id)) return { ok: false, error: '这个任务已经在最近任务里' };
+    const task = readArchivedTasks().find((row) => row.id === id);
+    if (!task) return { ok: false, error: '归档里没有这个任务' };
+    delete task.archiveFile;
+    task.restoredAt = nowIso();
+    AGENT_TASKS.set(task.id, task);
+    saveAgentTasks();
+    return { ok: true, restored: true, id, task };
+  }
   const result = archiveAgentTasks(Number(args.keep) || 100);
   return { ok: true, ...result, note: result.archived ? '旧任务已归档到 数据\\任务归档' : '没有需要归档的任务' };
 }
@@ -3342,10 +3378,15 @@ const COORDINATOR_TOOLS = [
     type: 'function',
     function: {
       name: 'task_archive',
-      description: '把超过保留数的已完成旧任务归档到 数据/任务归档，避免任务文件无限增长',
+      description: '归档、查询或恢复旧任务；归档文件在 数据/任务归档',
       parameters: {
         type: 'object',
-        properties: { keep: { type: 'number' } },
+        properties: {
+          action: { type: 'string', enum: ['archive', 'list', 'restore'] },
+          keep: { type: 'number' },
+          query: { type: 'string' },
+          id: { type: 'string' },
+        },
       },
     },
   },
@@ -4870,7 +4911,11 @@ function toolActionLabel(name, result) {
     return `案件处置记录：${result.count || 0} 条`;
   }
   if (name === 'task_report') return `任务报告：${result.count || 0} 条`;
-  if (name === 'task_archive') return `任务归档：${result.archived || 0} 条`;
+  if (name === 'task_archive') {
+    if (result.restored) return `恢复任务：${result.id || ''}`;
+    if (result.tasks) return `归档任务：${result.count || 0} 条`;
+    return `任务归档：${result.archived || 0} 条`;
+  }
   if (name === 'webapp_smoke') return `网页测试：${result.title || ''}，控制台错误 ${(result.consoleErrors || []).length} 条`;
   if (name === 'runtime_diagnostics') return `运行时诊断：${result.health && result.health.ok ? '服务正常' : '服务异常'}`;
   if (name === 'node_debug') return `调试已启动：pid=${result.pid || ''}`;
