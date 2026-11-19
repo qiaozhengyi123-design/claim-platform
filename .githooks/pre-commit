@@ -1,0 +1,14 @@
+#!/bin/sh
+set -e
+
+ROOT="$(git rev-parse --show-toplevel)"
+NODE="$ROOT/程序/node.exe"
+
+if [ ! -x "$NODE" ]; then
+  echo "pre-commit: bundled node not found: $NODE" >&2
+  exit 1
+fi
+
+"$NODE" --check "$ROOT/server.js"
+"$NODE" --check "$ROOT/页面/app.js"
+echo "pre-commit: syntax ok"
