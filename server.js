@@ -49,6 +49,8 @@ const AGENT_ALERT_ACK_FILE = path.join(DATA, 'Agent告警确认.json');
 const AGENT_ALERT_STATE_FILE = path.join(DATA, 'Agent告警状态.json');
 const AGENT_ALERT_LOG_FILE = path.join(DATA, 'Agent告警日志.jsonl');
 const AGENT_ALERT_FIX_PENDING = path.join(DATA, 'Agent告警修复待确认.json');
+const BRAIN_CONFIG_FILE = path.join(DATA, '大脑配置.json');
+const DEFAULT_BRAIN_CONFIG = { mode: 'local', name: '本地模型', endpoint: '', note: 'DSH 作为大脑的桥接配置；未填 endpoint 时用本地模型' };
 const CLAIMS_PLAN_FILE = path.join(DATA, '理赔演练计划.json');
 const CLAIMS_DRILL_LOG = path.join(DATA, '理赔演练日志.jsonl');
 const SKILL_USAGE_FILE = path.join(DATA, '技能使用.json');
@@ -79,6 +81,9 @@ if (!fs.existsSync(CLAIMS_RULES_FILE)) {
 }
 if (!fs.existsSync(MAINTENANCE_FILE)) {
   try { fs.writeFileSync(MAINTENANCE_FILE, JSON.stringify(DEFAULT_MAINTENANCE, null, 2), 'utf8'); } catch (error) { /* ignore */ }
+}
+if (!fs.existsSync(BRAIN_CONFIG_FILE)) {
+  try { fs.writeFileSync(BRAIN_CONFIG_FILE, JSON.stringify(DEFAULT_BRAIN_CONFIG, null, 2), 'utf8'); } catch (error) { /* ignore */ }
 }
 
 function logCrash(kind, error) {
@@ -6893,6 +6898,25 @@ function buildAgentImageData(images) {
   return result;
 }
 
+function rememberTaskArtifacts(task, result, toolName) {
+  if (!task || !result || typeof result !== 'object') return;
+  const candidates = [result.path, result.report, result.index, result.file].filter((value) => typeof value === 'string' && value.trim());
+  if (!candidates.length) return;
+  task.artifacts = Array.isArray(task.artifacts) ? task.artifacts : [];
+  const known = new Set(task.artifacts.map((item) => item.path));
+  for (const value of candidates) {
+    let file = value;
+    if (!path.isAbsolute(file)) file = path.resolve(ROOT, file);
+    if (known.has(file) || !fs.existsSync(file)) continue;
+    try {
+      if (!fs.statSync(file).isFile()) continue;
+      task.artifacts.push({ path: file, tool: toolName || '', at: nowIso() });
+      known.add(file);
+    } catch (error) { /* ignore */ }
+  }
+  task.artifacts = task.artifacts.slice(-30);
+}
+
 function createAgentTask(goal, options = {}) {
   const task = {
     id: uid('task'),
@@ -7106,6 +7130,7 @@ async function runAgentTask(task, options = {}) {
         step.status = result && result.ok === false ? 'error' : 'done';
         step.label = toolActionLabel(call.function.name, result);
         step.detail = JSON.stringify(result).slice(0, 1200);
+        rememberTaskArtifacts(task, result, call.function.name);
         const failureKey = call.function.name + ':' + JSON.stringify(args).slice(0, 500);
         if (result && result.ok === false) {
           task.noSuccessStreak = (Number(task.noSuccessStreak) || 0) + 1;
@@ -8345,6 +8370,59 @@ const server = http.createServer(async (req, res) => {
         fs.rmSync(AGENT_MEMORY_FILE, { force: true });
         return sendJson(res, 200, { ok: true, text: '' });
       }
+    }
+
+    if (pathname === '/api/agent/brain') {
+      const current = { ...DEFAULT_BRAIN_CONFIG, ...readJson(BRAIN_CONFIG_FILE, {}) };
+      if (req.method === 'GET') return sendJson(res, 200, { ok: true, brain: current, file: BRAIN_CONFIG_FILE });
+      if (req.method === 'PUT' || req.method === 'POST') {
+        const body = await readBody(req);
+        const next = { ...current };
+        if (body.mode !== undefined) next.mode = body.mode === 'dsh' ? 'dsh' : 'local';
+        if (body.name !== undefined) next.name = text(body.name).slice(0, 80) || next.name;
+        if (body.endpoint !== undefined) next.endpoint = text(body.endpoint).slice(0, 500);
+        if (body.note !== undefined) next.note = text(body.note).slice(0, 500);
+        writeJson(BRAIN_CONFIG_FILE, next);
+        return sendJson(res, 200, { ok: true, brain: next, file: BRAIN_CONFIG_FILE });
+      }
+    }
+
+    if (pathname === '/api/agent/tools' && req.method === 'GET') {
+      return sendJson(res, 200, {
+        ok: true,
+        count: COORDINATOR_TOOLS.length,
+        tools: COORDINATOR_TOOLS.map((item) => ({ name: item.function.name, description: item.function.description })),
+      });
+    }
+
+    const toolGatewayMatch = pathname.match(/^\/api\/agent\/tools\/([^/]+)$/);
+    if (toolGatewayMatch && req.method === 'POST') {
+      const name = decodeURIComponent(toolGatewayMatch[1]);
+      const definition = COORDINATOR_TOOLS.find((item) => item.function.name === name);
+      if (!definition) return sendJson(res, 404, { ok: false, error: '没有这个工具：' + name });
+      const body = await readBody(req);
+      const task = body.taskId ? AGENT_TASKS.get(text(body.taskId)) : null;
+      if (body.taskId && !task) return sendJson(res, 404, { ok: false, error: '没有这个任务：' + body.taskId });
+      const result = await executeCoordinatorTool(name, body.args && typeof body.args === 'object' ? body.args : {}, { task });
+      return sendJson(res, 200, { ok: Boolean(result && result.ok !== false), result });
+    }
+
+    if (pathname === '/api/agent/product' && req.method === 'GET') {
+      const tasks = recentAgentTasks();
+      const last = tasks[0] || null;
+      const brain = { ...DEFAULT_BRAIN_CONFIG, ...readJson(BRAIN_CONFIG_FILE, {}) };
+      return sendJson(res, 200, {
+        ok: true,
+        product: {
+          name: '本地通用 Agent',
+          entry: 'local-app',
+          brain,
+          toolCount: COORDINATOR_TOOLS.length,
+          taskCount: tasks.length,
+          lastTask: last ? { id: last.id, goal: last.goal, status: last.status, updatedAt: last.updatedAt } : null,
+          claims: { connected: false, dryRun: true },
+        },
+      });
     }
 
     if (pathname === '/api/agent/tasks' && req.method === 'GET') {

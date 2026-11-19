@@ -634,7 +634,29 @@
   function agentStatusClass(status) {
     return ['queued', 'scheduled', 'running', 'done', 'error', 'cancelled', 'stopped', 'interrupted'].includes(status) ? status : '';
   }
+  async function loadAgentProduct() {
+    try {
+      const data = await api('/api/agent/product');
+      const product = data.product || {};
+      const brain = product.brain || {};
+      const entry = $('#agentProductEntry');
+      const brainEl = $('#agentProductBrain');
+      const tools = $('#agentProductTools');
+      if (entry) entry.textContent = '入口：本地 App';
+      if (brainEl) {
+        brainEl.textContent = brain.mode === 'dsh'
+          ? `大脑：DSH${brain.endpoint ? '（已配置接口）' : '（接口未填）'}`
+          : '大脑：本地模型（DSH 接口待接）';
+        brainEl.title = brain.note || '';
+      }
+      if (tools) tools.textContent = `工具：${product.toolCount || 0} 个 · 任务：${product.taskCount || 0} 个`;
+    } catch (error) {
+      const brainEl = $('#agentProductBrain');
+      if (brainEl) brainEl.textContent = '大脑：状态读取失败';
+    }
+  }
   function renderAgent() {
+    loadAgentProduct();
     renderAgentCurrent();
     loadAgentHistory();
     if (state.agentTask && ['queued', 'running'].includes(state.agentTask.status)) pollAgent(state.agentTask.id);
@@ -687,6 +709,10 @@
     }).join('');
     const canContinue = ['stopped', 'error', 'cancelled', 'interrupted'].includes(task.status);
     const answer = !running && task.answer ? `<div class="agent-answer">${escapeHtml(task.answer)}</div>` : '';
+    const artifacts = Array.isArray(task.artifacts) ? task.artifacts : [];
+    const artifactHtml = artifacts.length
+      ? `<div class="agent-artifacts"><div class="agent-artifacts-title">产物 ${artifacts.length} 个</div>${artifacts.map((item) => `<code class="agent-artifact">${escapeHtml(item.path)}</code>`).join('')}</div>`
+      : '';
     box.innerHTML = `
       <div class="agent-task">
         <div class="agent-task-head">
@@ -695,6 +721,7 @@
         </div>
         <h3 class="agent-goal">${escapeHtml(task.goal)}</h3>
         <div class="agent-steps">${steps || '<div class="agent-step"><span class="step-dot"></span><div class="step-main">准备开始…</div></div>'}</div>
+        ${artifactHtml}
         ${answer}
         <div class="agent-actions">${running ? '<button class="button danger small" id="agentCancelBtn">停止</button>' : ''}${canContinue ? '<button class="button small" id="agentContinueBtn">继续</button>' : ''}${(task.steps || []).length ? '<button class="button small" id="agentReplayBtn">回放</button>' : ''}<button class="button small" id="agentExportBtn">导出</button></div>
       </div>`;
@@ -932,6 +959,8 @@
     if (back) back.addEventListener('click', goHome);
     const run = $('#agentRunBtn');
     if (run) run.addEventListener('click', () => startAgentTask());
+    const productRefresh = $('#agentProductRefresh');
+    if (productRefresh) productRefresh.addEventListener('click', loadAgentProduct);
     const scheduleBtn = $('#agentScheduleBtn');
     const scheduleInput = $('#agentScheduleAt');
     if (scheduleBtn && scheduleInput) {
