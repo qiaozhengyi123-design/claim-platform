@@ -5157,7 +5157,10 @@ function toolActionLabel(name, result) {
     if (result.old) return `记忆备份清理：${result.old.length} 个候选${result.dryRun ? '预览' : '已处理'}`;
     return result.restored ? `记忆已恢复：${result.from || ''}` : `记忆备份：${result.count || 0} 个`;
   }
-  if (name === 'agent_health') return `Agent 体检：${result.passed || 0}/${result.total || 0}（${result.score || 0}%）`;
+  if (name === 'agent_health') {
+    const base = `Agent 体检：${result.passed || 0}/${result.total || 0}（${result.score || 0}%）`;
+    return result.degraded ? `${base}，有退化：${(result.newFailures || []).join('、') || '分数下降'}` : base;
+  }
   if (name === 'recall') return '读取了长期记忆';
   if (name === 'ocr_image') return `识别了 ${result.path || ''} 的文字（${String(result.text || '').length} 字）`;
   if (name === 'browser_open') return `打开了 ${result.url || ''}：${result.title || ''}`;
@@ -5435,7 +5438,12 @@ function toolAgentHealth() {
   } catch (error) { /* ignore */ }
   const previous = history[history.length - 1] || null;
   const delta = previous ? score - Number(previous.score || 0) : 0;
-  const record = { at: nowIso(), score, passed, total: checks.length, failed: checks.filter((check) => !check.ok).map((check) => check.name) };
+  const failedNames = checks.filter((check) => !check.ok).map((check) => check.name);
+  const previousFailed = previous && Array.isArray(previous.failed) ? previous.failed : [];
+  const newFailures = previous ? failedNames.filter((name) => !previousFailed.includes(name)) : [];
+  const recovered = previous ? previousFailed.filter((name) => !failedNames.includes(name)) : [];
+  const degraded = Boolean(previous) && (delta < 0 || newFailures.length > 0);
+  const record = { at: nowIso(), score, passed, total: checks.length, failed: failedNames };
   try {
     fs.mkdirSync(DATA, { recursive: true });
     fs.appendFileSync(AGENT_HEALTH_HISTORY, JSON.stringify(record) + '\n', 'utf8');
@@ -5447,6 +5455,8 @@ function toolAgentHealth() {
     `生成时间：${nowIso()}`,
     `通过：${passed}/${checks.length}（${score}%）`,
     previous ? `较上次：${delta >= 0 ? '+' : ''}${delta} 分` : '较上次：首次记录',
+    ...(degraded ? [`变化提醒：新增异常 ${newFailures.join('、') || '无'}；分数${delta < 0 ? '下降' : '未升'}`] : []),
+    ...(recovered.length ? [`已恢复：${recovered.join('、')}`] : []),
     '',
     '## 明细',
     '',
@@ -5460,7 +5470,7 @@ function toolAgentHealth() {
   ];
   const report = path.join(DATA, 'Agent能力体检.md');
   fs.writeFileSync(report, lines.join('\n'), 'utf8');
-  return { ok: true, report, passed, total: checks.length, score, delta, previous, history: history.slice(-7), checks };
+  return { ok: true, report, passed, total: checks.length, score, delta, previous, degraded, newFailures, recovered, history: history.slice(-7), checks };
 }
 
 function toolMemoryRestore(args) {
