@@ -1575,11 +1575,9 @@ function toolClaimsReport(args) {
     lines.push(`- 风险：${item.risk || '未知'}`);
     lines.push(`- 结论：${item.conclusion || ''}`);
     lines.push(`- 票据合计：${item.totalInvoice || 0}`);
-    if (item.failed) {
-      lines.push('- 需关注：');
-      for (const check of item.checks.filter((row) => !row.ok)) lines.push(`  - ${check.name}：${check.detail}`);
-    } else {
-      lines.push('- 需关注：无');
+    lines.push('- 核对明细：');
+    for (const check of item.checks || []) {
+      lines.push(`  - ${check.ok ? '通过' : '关注'} ${check.name}：${check.detail}；证据：${JSON.stringify(check.evidence || {})}`);
     }
     lines.push('');
   }
@@ -1828,25 +1826,25 @@ function toolClaimsReview(args) {
   if (!payload) return { ok: false, error: '缺少 case 对象或 path' };
   const data = payload.data || payload;
   const checks = [];
-  const add = (name, ok, detail, level = 'medium') => checks.push({ name, ok, detail, level });
+  const add = (name, ok, detail, level = 'medium', evidence = {}) => checks.push({ name, ok, detail, level, evidence });
   const required = ['caseNo', 'insured', 'claimType', 'accidentDate'];
-  for (const field of required) add(`字段 ${field}`, Boolean(data[field]), data[field] ? String(data[field]) : '缺失', 'high');
+  for (const field of required) add(`字段 ${field}`, Boolean(data[field]), data[field] ? String(data[field]) : '缺失', 'high', { field, value: data[field] || '' });
   const policy = data.policy || {};
   if (policy.endDate && data.accidentDate) {
     const expired = String(data.accidentDate) > String(policy.endDate);
-    add('事故日期在保险期间', !expired, `事故 ${data.accidentDate}，保单止期 ${policy.endDate}`, 'high');
+    add('事故日期在保险期间', !expired, `事故 ${data.accidentDate}，保单止期 ${policy.endDate}`, 'high', { accidentDate: data.accidentDate, policyEndDate: policy.endDate });
   }
   const invoices = Array.isArray(data.invoices) ? data.invoices : [];
   const numbers = invoices.map((item) => String(item.no || '')).filter(Boolean);
   const duplicates = numbers.filter((value, index) => numbers.indexOf(value) !== index);
-  add('票据号不重复', duplicates.length === 0, duplicates.length ? '重复：' + [...new Set(duplicates)].join('、') : `${numbers.length} 张票据`, 'high');
+  add('票据号不重复', duplicates.length === 0, duplicates.length ? '重复：' + [...new Set(duplicates)].join('、') : `${numbers.length} 张票据`, 'high', { duplicateNumbers: [...new Set(duplicates)], invoiceNumbers: numbers });
   const total = invoices.reduce((sum, item) => sum + toNumber(item.amount), 0);
-  add('票据金额合计', invoices.length > 0, `${invoices.length} 张，合计 ${money(total)}`, 'medium');
+  add('票据金额合计', invoices.length > 0, `${invoices.length} 张，合计 ${money(total)}`, 'medium', { invoiceCount: invoices.length, total, invoices: invoices.map((item) => ({ no: item.no, amount: item.amount })) });
   if (data.selfPay !== undefined) {
-    add('自费金额不高于票面', total >= toNumber(data.selfPay), `自费 ${money(data.selfPay)} / 票面 ${money(total)}`, 'medium');
+    add('自费金额不高于票面', total >= toNumber(data.selfPay), `自费 ${money(data.selfPay)} / 票面 ${money(total)}`, 'medium', { selfPay: data.selfPay, total });
   }
   const unreadable = Number(data.images && data.images.unreadable || 0);
-  add('影像可读', unreadable === 0, unreadable ? `${unreadable} 张不可读` : `${(data.images && data.images.count) || 0} 张`, 'medium');
+  add('影像可读', unreadable === 0, unreadable ? `${unreadable} 张不可读` : `${(data.images && data.images.count) || 0} 张`, 'medium', { imageCount: (data.images && data.images.count) || 0, unreadable });
   const failed = checks.filter((item) => !item.ok);
   const high = failed.some((item) => item.level === 'high');
   const risk = high ? '高' : failed.length ? '中' : '低';
