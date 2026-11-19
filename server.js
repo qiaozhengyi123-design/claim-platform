@@ -4797,20 +4797,24 @@ async function runAgentTask(task, options = {}) {
           task.noSuccessStreak = (Number(task.noSuccessStreak) || 0) + 1;
           task.failureStreak = task.lastFailureKey === failureKey ? (Number(task.failureStreak) || 0) + 1 : 1;
           task.lastFailureKey = failureKey;
+          task.lastFailureEvidence = String(result.error || result.stderr || result.stdout || '工具调用失败').slice(0, 1000);
           if (task.failureStreak >= 3) {
             const stuckText = `同一操作连续失败 ${task.failureStreak} 次，停下来换方法：先说明卡点，换工具/参数/路径；仍不行就报告卡在哪，不要原样再试。`;
             task.steps.push({ type: 'thought', text: stuckText, time: nowIso() });
             task.pendingStuckPrompt = stuckText;
             task.failureStreak = 0;
           }
-          if (task.noSuccessStreak >= 5 && !task.noSuccessPrompted) {
-            const broadText = `已经连续失败 ${task.noSuccessStreak} 次，而且中间没有一次成功。不要再换着工具瞎试；请直接向用户报告：卡点、试过什么、需要什么。`;
-            task.steps.push({ type: 'thought', text: broadText, time: nowIso() });
-            task.pendingStuckPrompt = broadText;
-            task.noSuccessPrompted = true;
-            recordStuck(task, broadText);
+          if (task.noSuccessStreak >= 5 && !task.noSuccessReported) {
+            task.noSuccessReported = true;
+            task.pendingStuckPrompt = '';
+            toolReportBlocked({
+              reason: `连续 ${task.noSuccessStreak} 次工具调用都失败，中间没有一次成功`,
+              tried: [task.lastFailureKey || '最近一次工具调用'],
+              evidence: task.lastFailureEvidence || '工具连续返回失败',
+              need: '需要用户确认路径、权限、输入格式，或换一个可执行的方案',
+            }, { task });
           }
-          if (task.noSuccessStreak >= 8) {
+          if (task.noSuccessStreak >= 8 && task.status !== 'error') {
             task.status = 'error';
             task.answer = `连续 ${task.noSuccessStreak} 次工具调用都失败，先停下：需要报告卡点和所需信息，不能继续硬试。`;
             recordStuck(task, task.answer);
@@ -4821,6 +4825,7 @@ async function runAgentTask(task, options = {}) {
           task.lastFailureKey = '';
           task.noSuccessStreak = 0;
           task.noSuccessPrompted = false;
+          task.noSuccessReported = false;
         }
         messages.push({ role: 'tool', tool_call_id: call.id, content: JSON.stringify(compactToolResult(result)) });
         task.updatedAt = nowIso();
