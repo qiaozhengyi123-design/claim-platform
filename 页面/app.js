@@ -720,6 +720,12 @@
       return;
     }
     const running = ['queued', 'scheduled', 'running'].includes(task.status);
+    const phaseText = { queued: '排队', scheduled: '待执行', running: '执行中', done: '完成', error: '失败', stopped: '暂停', cancelled: '已停止', interrupted: '中断' }[task.status] || task.status || '未知';
+    const stateInfo = task.state || {};
+    const round = Number(stateInfo.round) || 0;
+    const resumeCount = Number(stateInfo.resumeCount) || 0;
+    const checkpoint = stateInfo.checkpointAt || task.updatedAt;
+    const stateHtml = `<div class="agent-state"><span>状态：${escapeHtml(phaseText)}</span><span>第 ${round + 1} 轮</span><span>恢复 ${resumeCount} 次</span>${checkpoint ? `<span>检查点 ${relTime(checkpoint)}</span>` : ''}</div>`;
     const steps = (task.steps || []).map((step) => {
       if (step.type === 'thought') {
         return `<div class="agent-step thought"><span class="step-dot"></span><div class="step-main">${escapeHtml(step.text || '')}</div></div>`;
@@ -727,13 +733,18 @@
       if (step.type === 'error') {
         return `<div class="agent-step error"><span class="step-dot"></span><div class="step-main">${escapeHtml(step.text || '')}</div></div>`;
       }
-      return `<div class="agent-step tool"><span class="step-dot"></span><div class="step-main">${escapeHtml(step.label || step.name || '调用工具')}</div></div>`;
+      const args = step.args && Object.keys(step.args).length ? JSON.stringify(step.args, null, 2) : '';
+      const detail = step.detail ? String(step.detail) : '';
+      return `<details class="agent-step tool"><summary><span class="step-dot"></span><span class="step-main">${escapeHtml(step.label || step.name || '调用工具')}</span></summary>${args ? `<pre class="agent-step-detail">${escapeHtml(args)}</pre>` : ''}${detail ? `<pre class="agent-step-detail result">${escapeHtml(detail)}</pre>` : ''}</details>`;
     }).join('');
     const canContinue = ['stopped', 'error', 'cancelled', 'interrupted'].includes(task.status);
     const answer = !running && task.answer ? `<div class="agent-answer">${escapeHtml(task.answer)}</div>` : '';
     const artifacts = Array.isArray(task.artifacts) ? task.artifacts : [];
     const artifactHtml = artifacts.length
-      ? `<div class="agent-artifacts"><div class="agent-artifacts-title">产物 ${artifacts.length} 个</div>${artifacts.map((item) => `<code class="agent-artifact">${escapeHtml(item.path)}</code>`).join('')}</div>`
+      ? `<div class="agent-artifacts"><div class="agent-artifacts-title">产物 ${artifacts.length} 个（点路径复制）</div>${artifacts.map((item) => `<button type="button" class="agent-artifact" data-copy-path="${escapeHtml(item.path)}">${escapeHtml(item.path)}</button>`).join('')}</div>`
+      : '';
+    const failureHtml = task.lastFailureEvidence && ['error', 'stopped'].includes(task.status)
+      ? `<div class="agent-error">最近失败：${escapeHtml(String(task.lastFailureEvidence).slice(0, 500))}</div>`
       : '';
     box.innerHTML = `
       <div class="agent-task">
@@ -742,12 +753,24 @@
           <span class="agent-time">${relTime(task.createdAt)}${task.updatedAt ? ' · 更新 ' + relTime(task.updatedAt) : ''}</span>
         </div>
         <h3 class="agent-goal">${escapeHtml(task.goal)}</h3>
+        ${stateHtml}
         <div class="agent-steps">${steps || '<div class="agent-step"><span class="step-dot"></span><div class="step-main">准备开始…</div></div>'}</div>
+        ${failureHtml}
         ${artifactHtml}
         ${answer}
         <div class="agent-actions">${running ? '<button class="button danger small" id="agentCancelBtn">停止</button>' : ''}${canContinue ? '<button class="button small" id="agentContinueBtn">继续</button>' : ''}${(task.steps || []).length ? '<button class="button small" id="agentReplayBtn">回放</button>' : ''}<button class="button small" id="agentExportBtn">导出</button></div>
       </div>`;
     setAgentBusy(running);
+    box.querySelectorAll('[data-copy-path]').forEach((item) => {
+      item.addEventListener('click', async () => {
+        try {
+          await navigator.clipboard.writeText(item.getAttribute('data-copy-path') || '');
+          toast('路径已复制');
+        } catch (error) {
+          toast('复制失败');
+        }
+      });
+    });
     const cancel = $('#agentCancelBtn');
     if (cancel) cancel.addEventListener('click', cancelAgentTask);
     const again = $('#agentContinueBtn');
