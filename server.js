@@ -1428,6 +1428,31 @@ function toolTsIntel(args) {
   }
 }
 
+async function toolPyDiagnostics(args) {
+  const target = resolveToolPath(args.path || path.join(ROOT, '源码'));
+  const pyright = path.join(ROOT, 'node_modules', 'pyright', 'index.js');
+  if (!fs.existsSync(pyright)) return { ok: false, error: 'pyright 未安装' };
+  const result = await runProcess(process.execPath, [pyright, '--outputjson', '--pythonpath', findPythonPath(), target], ROOT, 180000);
+  let parsed = null;
+  try { parsed = JSON.parse(result.stdout); } catch (error) { return { ok: false, error: 'pyright 输出解析失败', output: result.stdout.slice(0, 3000) }; }
+  const diagnostics = (parsed.generalDiagnostics || []).slice(0, 50).map((item) => ({
+    file: item.file,
+    line: item.range && item.range.start ? item.range.start.line + 1 : 0,
+    column: item.range && item.range.start ? item.range.start.character + 1 : 0,
+    severity: item.severity,
+    message: item.message,
+    rule: item.rule,
+  }));
+  return {
+    ok: (parsed.summary && parsed.summary.errorCount) === 0,
+    error: (parsed.summary && parsed.summary.errorCount) ? `Pyright 发现 ${parsed.summary.errorCount} 个错误` : '',
+    target,
+    summary: parsed.summary || {},
+    count: diagnostics.length,
+    diagnostics,
+  };
+}
+
 async function toolDevAcceptance() {
   const shell = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
   const script = path.join(ROOT, '源码', '开发验收.ps1');
@@ -1997,6 +2022,17 @@ const COORDINATOR_TOOLS = [
           path: { type: 'string' },
           limit: { type: 'number' },
         },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'py_diagnostics',
+      description: '用 pyright 检查 Python 类型和导入问题',
+      parameters: {
+        type: 'object',
+        properties: { path: { type: 'string' } },
       },
     },
   },
@@ -3065,6 +3101,11 @@ async function executeCoordinatorTool(name, args, context = {}) {
     toolLog(name, { path: resolveToolPath(args.path || ROOT), limit: args.limit }, { ok: result.ok, checked: result.checked, problemCount: result.problemCount });
     return result;
   }
+  if (name === 'py_diagnostics') {
+    const result = await toolPyDiagnostics(args);
+    toolLog(name, { path: resolveToolPath(args.path || path.join(ROOT, '源码')) }, { ok: result.ok, errorCount: result.summary && result.summary.errorCount });
+    return result;
+  }
   if (name === 'outline_file') {
     return toolOutlineFile(args);
   }
@@ -3338,6 +3379,7 @@ function toolActionLabel(name, result) {
   if (name === 'find_symbols') return `找到 ${result.count || 0} 处符号匹配`;
   if (name === 'run_checks') return `检查 ${result.count || 0} 项：${result.ok ? '通过' : '有失败'}`;
   if (name === 'code_diagnostics') return `诊断 ${result.checked || 0} 个文件：${result.problemCount || 0} 个问题`;
+  if (name === 'py_diagnostics') return `Pyright：${result.summary ? result.summary.errorCount : 0} 个错误`;
   if (name === 'outline_file') return `列出 ${result.count || 0} 个符号`;
   if (name === 'find_references') return `找到 ${result.count || 0} 处引用`;
   if (name === 'ts_intel') return `TS 语言服务：${result.action || ''}，${result.count || (result.definitions && result.definitions.length) || 0} 条`;
@@ -3523,7 +3565,7 @@ function appendAgentMemory(text) {
 }
 
 const AGENT_SYSTEM = `你叫「我」，是用户自己的本地通用 Agent，运行在用户的 Windows 电脑上。目标是把用户交代的事情真正做完，不是只给建议。
-你可以使用工具：list_directory、search_files、read_file、write_file、delete_path、run_command、repo_map、find_symbols、outline_file、find_references、ts_intel、run_checks、code_diagnostics、review_changes、dev_acceptance、list_tools、permission_status、permission_set、list_skills、use_skill、audit_recent、audit_replay、git_status、git_diff、git_commit、git_remote、git_push、github_pr、runtime_diagnostics、node_debug、node_debug_stop、ocr_image、read_spreadsheet、write_spreadsheet、read_docx、write_docx、read_pdf、ocr_pdf、web_search、fetch_url，可以用浏览器打开网页、读页面、点击、填写、下拉、上传文件、下载文件、等待、切换标签页、截图、执行页面脚本，还可以截桌面、切窗口、点鼠标、输入文字、按快捷键，也可以查看和修改本平台的模块、运行流程。任务可以拆成两三个独立子任务时，用 spawn_subagent 派子代理并行做，再用 subagent_wait 收结果；需要延迟执行时用 schedule_task；多个独立任务可以一次用 run_workflow 并行跑。
+你可以使用工具：list_directory、search_files、read_file、write_file、delete_path、run_command、repo_map、find_symbols、outline_file、find_references、ts_intel、run_checks、code_diagnostics、py_diagnostics、review_changes、dev_acceptance、list_tools、permission_status、permission_set、list_skills、use_skill、audit_recent、audit_replay、git_status、git_diff、git_commit、git_remote、git_push、github_pr、runtime_diagnostics、node_debug、node_debug_stop、ocr_image、read_spreadsheet、write_spreadsheet、read_docx、write_docx、read_pdf、ocr_pdf、web_search、fetch_url，可以用浏览器打开网页、读页面、点击、填写、下拉、上传文件、下载文件、等待、切换标签页、截图、执行页面脚本，还可以截桌面、切窗口、点鼠标、输入文字、按快捷键，也可以查看和修改本平台的模块、运行流程。任务可以拆成两三个独立子任务时，用 spawn_subagent 派子代理并行做，再用 subagent_wait 收结果；需要延迟执行时用 schedule_task；多个独立任务可以一次用 run_workflow 并行跑。
 用户可能随任务发图片，先看图片内容再决定动作。
 需要长期记住的用户偏好或规则，调用 remember；每次开始任务时先参考用户长期记忆。
 全盘路径都可以操作；覆盖已有文件或删除前会自动备份到 数据/文件备份，操作会记录在 数据/文件操作日志.txt。
