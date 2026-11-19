@@ -1725,6 +1725,28 @@ function toolTaskArchive(args) {
     saveAgentTasks();
     return { ok: true, restored: true, id, task };
   }
+  if (action === 'cleanup') {
+    const days = Math.max(1, Math.min(3650, Number(args.days) || 30));
+    const cutoff = Date.now() - days * 24 * 60 * 60 * 1000;
+    const files = fs.existsSync(TASK_ARCHIVE_DIR) ? fs.readdirSync(TASK_ARCHIVE_DIR).filter((name) => name.endsWith('.jsonl')) : [];
+    const oldFiles = files.filter((name) => {
+      const match = name.match(/(\d{4}-\d{2}-\d{2})/);
+      const time = match ? new Date(match[1] + 'T00:00:00').getTime() : fs.statSync(path.join(TASK_ARCHIVE_DIR, name)).mtimeMs;
+      return time < cutoff;
+    });
+    const deleted = [];
+    if (args.confirm) {
+      for (const name of oldFiles) {
+        const file = path.join(TASK_ARCHIVE_DIR, name);
+        try {
+          const backup = backupTarget(file);
+          fs.rmSync(file, { force: true });
+          deleted.push({ name, backup });
+        } catch (error) { /* ignore */ }
+      }
+    }
+    return { ok: true, dryRun: !args.confirm, days, oldFiles, deleted, dir: TASK_ARCHIVE_DIR };
+  }
   const result = archiveAgentTasks(Number(args.keep) || 100);
   return { ok: true, ...result, note: result.archived ? '旧任务已归档到 数据\\任务归档' : '没有需要归档的任务' };
 }
@@ -3389,8 +3411,10 @@ const COORDINATOR_TOOLS = [
       parameters: {
         type: 'object',
         properties: {
-          action: { type: 'string', enum: ['archive', 'list', 'restore'] },
+          action: { type: 'string', enum: ['archive', 'list', 'restore', 'cleanup'] },
           keep: { type: 'number' },
+          days: { type: 'number' },
+          confirm: { type: 'boolean' },
           query: { type: 'string' },
           from: { type: 'string' },
           to: { type: 'string' },
@@ -4921,6 +4945,7 @@ function toolActionLabel(name, result) {
   }
   if (name === 'task_report') return `任务报告：${result.count || 0} 条`;
   if (name === 'task_archive') {
+    if (result.oldFiles) return `归档清理：${result.oldFiles.length} 个旧文件${result.dryRun ? '（预览）' : '已处理'}`;
     if (result.restored) return `恢复任务：${result.id || ''}`;
     if (result.tasks) return `归档任务：${result.count || 0} 条`;
     return `任务归档：${result.archived || 0} 条`;
