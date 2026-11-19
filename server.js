@@ -1283,6 +1283,37 @@ function toolUseSkill(args) {
   return { ok: true, name: path.basename(file, '.md'), path: full, content: fs.readFileSync(full, 'utf8').slice(0, 20000) };
 }
 
+async function toolSkillInstall(args) {
+  let source = text(args.url);
+  const repo = text(args.repo);
+  const branch = text(args.branch || 'main');
+  let filePath = text(args.path || 'SKILL.md');
+  if (!source && repo) source = `https://raw.githubusercontent.com/${repo}/${branch}/${filePath}`;
+  if (!source) return { ok: false, error: '需要 url，或 repo + path' };
+  source = source.replace('https://github.com/', 'https://raw.githubusercontent.com/');
+  source = source.replace('/blob/', '/');
+  const token = text(args.token || process.env.GITHUB_TOKEN || '');
+  try {
+    let response = await fetch(source, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
+    if (!response.ok && !source.endsWith('SKILL.md')) {
+      const fallback = source.replace(/\/+$/, '') + '/SKILL.md';
+      response = await fetch(fallback, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
+      if (response.ok) source = fallback;
+    }
+    if (!response.ok) return { ok: false, error: `下载失败：HTTP ${response.status}`, source };
+    const content = await response.text();
+    if (!content.trim()) return { ok: false, error: '下载内容为空', source };
+    if (content.length > 300000) return { ok: false, error: '技能文件过大', source };
+    const name = text(args.name || path.basename(filePath, '.md') || '导入技能').replace(/[\\/:*?"<>|]/g, '_');
+    const destination = path.join(SKILL_DIR, name + '.md');
+    const backup = fs.existsSync(destination) ? backupTarget(destination) : '';
+    fs.writeFileSync(destination, content, 'utf8');
+    return { ok: true, name, source, path: destination, backup, bytes: Buffer.byteLength(content, 'utf8'), skills: toolListSkills().skills };
+  } catch (error) {
+    return { ok: false, error: String(error.message || error), source };
+  }
+}
+
 function toolAuditRecent(args) {
   const limit = Math.max(1, Math.min(200, Number(args.limit) || 60));
   let log = [];
@@ -2361,6 +2392,24 @@ const COORDINATOR_TOOLS = [
         type: 'object',
         properties: { name: { type: 'string' } },
         required: ['name'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'skill_install',
+      description: '从 GitHub raw / 普通 URL 下载 skill 到 数据/技能；支持 SKILL.md 目录回退',
+      parameters: {
+        type: 'object',
+        properties: {
+          url: { type: 'string' },
+          repo: { type: 'string' },
+          path: { type: 'string' },
+          branch: { type: 'string' },
+          name: { type: 'string' },
+          token: { type: 'string' },
+        },
       },
     },
   },
@@ -3470,6 +3519,11 @@ async function executeCoordinatorTool(name, args, context = {}) {
   }
   if (name === 'list_skills') return toolListSkills();
   if (name === 'use_skill') return toolUseSkill(args);
+  if (name === 'skill_install') {
+    const result = await toolSkillInstall(args);
+    toolLog(name, { url: args.url, repo: args.repo, path: args.path }, { ok: result.ok, name: result.name, error: result.error });
+    return result;
+  }
   if (name === 'audit_recent') return toolAuditRecent(args);
   if (name === 'audit_replay') return toolAuditReplay(args);
   if (name === 'handoff_update') return toolHandoffUpdate(args);
@@ -3748,6 +3802,7 @@ function toolActionLabel(name, result) {
   if (name === 'permission_set') return '更新了权限';
   if (name === 'list_skills') return `共 ${result.count || 0} 个技能`;
   if (name === 'use_skill') return `读取技能「${result.name || ''}」`;
+  if (name === 'skill_install') return `安装了技能「${result.name || ''}」`;
   if (name === 'audit_recent') return `审计日志 ${result.fileLogLines ? result.fileLogLines.length : 0} 行`;
   if (name === 'audit_replay') return `回放任务 ${result.id || ''}：${result.steps ? result.steps.length : 0} 步`;
   if (name === 'handoff_update') return `已更新会话继承：${result.path || ''}`;
@@ -3932,7 +3987,7 @@ function appendAgentMemory(text) {
 }
 
 const AGENT_SYSTEM = `你叫「我」，是用户自己的本地通用 Agent，运行在用户的 Windows 电脑上。目标是把用户交代的事情真正做完，不是只给建议。
-你可以使用工具：list_directory、search_files、read_file、write_file、delete_path、run_command、repo_map、find_symbols、outline_file、find_references、ts_intel、run_checks、run_tests、code_diagnostics、py_diagnostics、review_changes、dev_acceptance、list_tools、permission_status、permission_set、list_skills、use_skill、audit_recent、audit_replay、handoff_update、git_status、git_diff、git_commit、git_remote、git_push、github_pr、github_actions、claims_status、claims_configure、claims_open、claims_snapshot、claims_review、claims_review_batch、runtime_diagnostics、node_debug、node_debug_stop、ocr_image、read_spreadsheet、write_spreadsheet、read_docx、write_docx、read_pdf、ocr_pdf、web_search、fetch_url，可以用浏览器打开网页、读页面、点击、填写、下拉、上传文件、下载文件、等待、切换标签页、截图、执行页面脚本，还可以截桌面、切窗口、点鼠标、输入文字、按快捷键，以及用 UIA 列出/调用控件；也可以查看和修改本平台的模块、运行流程。任务可以拆成两三个独立子任务时，用 spawn_subagent 派子代理并行做，再用 subagent_wait 收结果；需要延迟执行时用 schedule_task；多个独立任务可以一次用 run_workflow 并行跑。
+你可以使用工具：list_directory、search_files、read_file、write_file、delete_path、run_command、repo_map、find_symbols、outline_file、find_references、ts_intel、run_checks、run_tests、code_diagnostics、py_diagnostics、review_changes、dev_acceptance、list_tools、permission_status、permission_set、list_skills、use_skill、skill_install、audit_recent、audit_replay、handoff_update、git_status、git_diff、git_commit、git_remote、git_push、github_pr、github_actions、claims_status、claims_configure、claims_open、claims_snapshot、claims_review、claims_review_batch、runtime_diagnostics、node_debug、node_debug_stop、ocr_image、read_spreadsheet、write_spreadsheet、read_docx、write_docx、read_pdf、ocr_pdf、web_search、fetch_url，可以用浏览器打开网页、读页面、点击、填写、下拉、上传文件、下载文件、等待、切换标签页、截图、执行页面脚本，还可以截桌面、切窗口、点鼠标、输入文字、按快捷键，以及用 UIA 列出/调用控件；也可以查看和修改本平台的模块、运行流程。任务可以拆成两三个独立子任务时，用 spawn_subagent 派子代理并行做，再用 subagent_wait 收结果；需要延迟执行时用 schedule_task；多个独立任务可以一次用 run_workflow 并行跑。
 用户可能随任务发图片，先看图片内容再决定动作。
 需要长期记住的用户偏好或规则，调用 remember；每次开始任务时先参考用户长期记忆。
 上下文快满、任务要跨对话继续时，先调用 handoff_update 把完成项和下一步写进 会话继承.md。
