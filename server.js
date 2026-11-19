@@ -5939,7 +5939,7 @@ function toolAgentDashboard() {
     archive = path.join(dir, `Agent总览-${today()}.md`);
     fs.writeFileSync(archive, lines.join('\n'), 'utf8');
   } catch (error) { /* ignore */ }
-  return { ok: true, report, archive, health: { score: health.score, failed: health.failed || [] }, skills: { total: skills.total, cleanupCandidates: skills.cleanupCandidates || [] }, claims: { missing: claims.missing || [], alert: claims.alert, lastDrill }, tasks: { count: tasks.count, counts: tasks.counts || {} }, trend: { alerts: trend.alerts || [], alertItems: trend.alertItems || [] } };
+  return { ok: true, report, archive, health: { score: health.score, failed: health.failed || [] }, skills: { total: skills.total, cleanupCandidates: skills.cleanupCandidates || [] }, claims: { missing: claims.missing || [], alert: claims.alert, lastDrill }, tasks: { count: tasks.count, counts: tasks.counts || {} }, trend: { alerts: trend.alerts || [], alertItems: trend.alertItems || [], highAlerts: trend.highAlerts || [] } };
 }
 
 function toolAgentTrend() {
@@ -5979,12 +5979,17 @@ function toolAgentTrend() {
   writeJson(AGENT_ALERT_STATE_FILE, { raw: rawAlerts, at: nowIso() });
   const acknowledged = new Set(stillAcknowledged);
   const visibleAlerts = rawAlerts.filter((alert) => !acknowledged.has(alert));
-  const visibleItems = alertItems.filter((item) => !acknowledged.has(item.text));
+  const visibleItems = alertItems
+    .filter((item) => !acknowledged.has(item.text))
+    .sort((a, b) => ({ high: 3, medium: 2, low: 1 }[b.severity] || 0) - ({ high: 3, medium: 2, low: 1 }[a.severity] || 0));
+  const highItems = visibleItems.filter((item) => item.severity === 'high');
+  const otherItems = visibleItems.filter((item) => item.severity !== 'high');
   const severityLabel = { high: '高', medium: '中', low: '低' };
   const lines = [
     '# Agent 趋势',
     '',
-    ...(visibleItems.length ? [`> ⚠ ${visibleItems.map((item) => `[${severityLabel[item.severity] || item.severity}] ${item.text}`).join('；')}`, ''] : []),
+    ...(highItems.length ? ['## 高优先级', '', ...highItems.map((item) => `> ⚠ [高] ${item.text}`), ''] : []),
+    ...(otherItems.length ? ['## 其他告警', '', ...otherItems.map((item) => `> [${severityLabel[item.severity] || item.severity}] ${item.text}`), ''] : []),
     `生成时间：${nowIso()}`,
     rows.length ? `记录天数：${rows.length}` : '记录天数：0',
     '',
@@ -6002,7 +6007,7 @@ function toolAgentTrend() {
   ];
   const report = path.join(DATA, 'Agent趋势.md');
   fs.writeFileSync(report, lines.join('\n'), 'utf8');
-  return { ok: true, report, days: rows.length, latest, previous, delta, alerts: visibleAlerts, alertItems: visibleItems, acknowledged: [...acknowledged], autoResolved, rawAlerts, raised, resolved, alertLog: recentAlertLogs(8), rows };
+  return { ok: true, report, days: rows.length, latest, previous, delta, alerts: visibleAlerts, alertItems: visibleItems, highAlerts: highItems, otherAlerts: otherItems, acknowledged: [...acknowledged], autoResolved, rawAlerts, raised, resolved, alertLog: recentAlertLogs(8), rows };
 }
 
 function alertSeverity(text) {
