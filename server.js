@@ -1291,6 +1291,18 @@ function toolAuditReplay(args) {
   };
 }
 
+function toolHandoffUpdate(args) {
+  const file = path.join(ROOT, '会话继承.md');
+  if (!fs.existsSync(file)) return { ok: false, error: '缺少会话继承.md' };
+  const summary = text(args.summary);
+  const next = text(args.next);
+  if (!summary && !next) return { ok: false, error: '至少给 summary 或 next' };
+  const backup = backupTarget(file);
+  const block = `\n### ${nowIso()} 自动进度快照\n\n- 完成：${summary || '见上'}\n- 下一步：${next || '继续当前目标'}\n`;
+  fs.appendFileSync(file, block, 'utf8');
+  return { ok: true, path: file, backup, appended: block.trim(), bytes: Buffer.byteLength(block, 'utf8') };
+}
+
 async function toolCodeDiagnostics(args) {
   const root = resolveToolPath(args.path || ROOT);
   const limit = Math.max(1, Math.min(80, Number(args.limit) || 30));
@@ -2192,6 +2204,20 @@ const COORDINATOR_TOOLS = [
       parameters: {
         type: 'object',
         properties: { taskId: { type: 'string' } },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'handoff_update',
+      description: '把当前进度和下一步追加到 会话继承.md，供上下文满后新对话接续',
+      parameters: {
+        type: 'object',
+        properties: {
+          summary: { type: 'string' },
+          next: { type: 'string' },
+        },
       },
     },
   },
@@ -3174,6 +3200,7 @@ async function executeCoordinatorTool(name, args, context = {}) {
   if (name === 'use_skill') return toolUseSkill(args);
   if (name === 'audit_recent') return toolAuditRecent(args);
   if (name === 'audit_replay') return toolAuditReplay(args);
+  if (name === 'handoff_update') return toolHandoffUpdate(args);
   if (name === 'git_status') {
     const result = await toolGitStatus(args);
     toolLog(name, { path: resolveToolPath(args.path || ROOT) }, { ok: result.ok, error: result.error });
@@ -3435,6 +3462,7 @@ function toolActionLabel(name, result) {
   if (name === 'use_skill') return `读取技能「${result.name || ''}」`;
   if (name === 'audit_recent') return `审计日志 ${result.fileLogLines ? result.fileLogLines.length : 0} 行`;
   if (name === 'audit_replay') return `回放任务 ${result.id || ''}：${result.steps ? result.steps.length : 0} 步`;
+  if (name === 'handoff_update') return `已更新会话继承：${result.path || ''}`;
   if (name === 'git_status') return `Git 状态：${String(result.status || '').split('\n')[0] || '干净'}`;
   if (name === 'git_init') return `已初始化 Git：${result.root || ''}`;
   if (name === 'git_diff') return `Git 差异：${String(result.stat || '').split('\n').slice(-1)[0] || '无'}`;
@@ -3609,9 +3637,10 @@ function appendAgentMemory(text) {
 }
 
 const AGENT_SYSTEM = `你叫「我」，是用户自己的本地通用 Agent，运行在用户的 Windows 电脑上。目标是把用户交代的事情真正做完，不是只给建议。
-你可以使用工具：list_directory、search_files、read_file、write_file、delete_path、run_command、repo_map、find_symbols、outline_file、find_references、ts_intel、run_checks、code_diagnostics、py_diagnostics、review_changes、dev_acceptance、list_tools、permission_status、permission_set、list_skills、use_skill、audit_recent、audit_replay、git_status、git_diff、git_commit、git_remote、git_push、github_pr、runtime_diagnostics、node_debug、node_debug_stop、ocr_image、read_spreadsheet、write_spreadsheet、read_docx、write_docx、read_pdf、ocr_pdf、web_search、fetch_url，可以用浏览器打开网页、读页面、点击、填写、下拉、上传文件、下载文件、等待、切换标签页、截图、执行页面脚本，还可以截桌面、切窗口、点鼠标、输入文字、按快捷键，以及用 UIA 列出/调用控件；也可以查看和修改本平台的模块、运行流程。任务可以拆成两三个独立子任务时，用 spawn_subagent 派子代理并行做，再用 subagent_wait 收结果；需要延迟执行时用 schedule_task；多个独立任务可以一次用 run_workflow 并行跑。
+你可以使用工具：list_directory、search_files、read_file、write_file、delete_path、run_command、repo_map、find_symbols、outline_file、find_references、ts_intel、run_checks、code_diagnostics、py_diagnostics、review_changes、dev_acceptance、list_tools、permission_status、permission_set、list_skills、use_skill、audit_recent、audit_replay、handoff_update、git_status、git_diff、git_commit、git_remote、git_push、github_pr、runtime_diagnostics、node_debug、node_debug_stop、ocr_image、read_spreadsheet、write_spreadsheet、read_docx、write_docx、read_pdf、ocr_pdf、web_search、fetch_url，可以用浏览器打开网页、读页面、点击、填写、下拉、上传文件、下载文件、等待、切换标签页、截图、执行页面脚本，还可以截桌面、切窗口、点鼠标、输入文字、按快捷键，以及用 UIA 列出/调用控件；也可以查看和修改本平台的模块、运行流程。任务可以拆成两三个独立子任务时，用 spawn_subagent 派子代理并行做，再用 subagent_wait 收结果；需要延迟执行时用 schedule_task；多个独立任务可以一次用 run_workflow 并行跑。
 用户可能随任务发图片，先看图片内容再决定动作。
 需要长期记住的用户偏好或规则，调用 remember；每次开始任务时先参考用户长期记忆。
+上下文快满、任务要跨对话继续时，先调用 handoff_update 把完成项和下一步写进 会话继承.md。
 全盘路径都可以操作；覆盖已有文件或删除前会自动备份到 数据/文件备份，操作会记录在 数据/文件操作日志.txt。
 工作方式：
 1. 先判断完成任务需要哪些步骤，再调用工具；
