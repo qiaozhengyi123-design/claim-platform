@@ -744,6 +744,7 @@
           <span>对比</span>
           <select id="compareB">${options}</select>
           <button class="button small" id="compareRunBtn">开始对比</button>
+          <button class="button small" id="compareExportBtn">导出对比</button>
         </div>
         <div id="compareResult"></div>`);
       const selectB = $('#compareB', box);
@@ -760,6 +761,25 @@
           $('#compareResult', box).innerHTML = `<div class="task-compare-grid">${taskCompareCard(left.task)}${taskCompareCard(right.task)}</div>`;
         } catch (error) {
           toast('对比失败：' + error.message);
+        }
+      });
+      $('#compareExportBtn', box).addEventListener('click', async () => {
+        const a = $('#compareA', box).value;
+        const b = $('#compareB', box).value;
+        if (a === b) { toast('选两个不同的任务'); return; }
+        try {
+          const data = await api(`/api/agent/tasks/compare?ids=${encodeURIComponent(a)},${encodeURIComponent(b)}`);
+          const blob = new Blob([data.markdown || ''], { type: 'text/markdown;charset=utf-8' });
+          const url = URL.createObjectURL(blob);
+          const link = document.createElement('a');
+          link.href = url;
+          link.download = 'agent-compare.md';
+          document.body.appendChild(link);
+          link.click();
+          link.remove();
+          setTimeout(() => URL.revokeObjectURL(url), 2000);
+        } catch (error) {
+          toast('导出对比失败：' + error.message);
         }
       });
     } catch (error) {

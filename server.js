@@ -7397,6 +7397,21 @@ function buildTaskDiffMarkdown(task) {
   return lines.join('\n');
 }
 
+function buildTasksCompareMarkdown(tasks) {
+  const lines = ['# 任务对比', '', `生成时间：${nowIso()}`, ''];
+  tasks.forEach((task, index) => {
+    const artifacts = Array.isArray(task.artifacts) ? task.artifacts : [];
+    lines.push(`## ${index + 1}. ${task.goal}`, '');
+    lines.push(`- 任务：${task.id}`);
+    lines.push(`- 状态：${task.status}`);
+    lines.push(`- 步数：${(task.steps || []).length}`);
+    lines.push(`- 恢复：${task.state ? Number(task.state.resumeCount) || 0 : 0} 次`);
+    lines.push(`- 产物：${artifacts.length ? artifacts.map((item) => item.path).join('；') : '无'}`);
+    lines.push('', '### 结果', '', String(task.answer || '（暂无结果）'), '');
+  });
+  return lines.join('\n');
+}
+
 function rememberAnswerHistory(task) {
   if (!task || !task.answer) return;
   task.answerHistory = Array.isArray(task.answerHistory) ? task.answerHistory : [];
@@ -9093,6 +9108,14 @@ const server = http.createServer(async (req, res) => {
         }
       });
       return sendJson(res, 200, { ok: true, markdown: lines.join('\n') });
+    }
+
+    if (pathname === '/api/agent/tasks/compare' && req.method === 'GET') {
+      const ids = text(url.searchParams.get('ids')).split(',').map((item) => item.trim()).filter(Boolean).slice(0, 2);
+      if (ids.length !== 2) return sendJson(res, 400, { ok: false, error: '需要两个任务 id' });
+      const tasks = ids.map((id) => AGENT_TASKS.get(id)).filter(Boolean);
+      if (tasks.length !== 2) return sendJson(res, 404, { ok: false, error: '有任务找不到' });
+      return sendJson(res, 200, { ok: true, markdown: buildTasksCompareMarkdown(tasks) });
     }
 
     if (pathname === '/api/agent/tasks/archive' && req.method === 'GET') {
