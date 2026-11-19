@@ -45,6 +45,7 @@ const TASK_ARCHIVE_DIR = path.join(DATA, '任务归档');
 const MAINTENANCE_FILE = path.join(DATA, '运维配置.json');
 const AGENT_HEALTH_HISTORY = path.join(DATA, 'Agent体检历史.jsonl');
 const AGENT_REPAIR_PENDING = path.join(DATA, 'Agent修复待确认.json');
+const AGENT_ALERT_ACK_FILE = path.join(DATA, 'Agent告警确认.json');
 const CLAIMS_PLAN_FILE = path.join(DATA, '理赔演练计划.json');
 const CLAIMS_DRILL_LOG = path.join(DATA, '理赔演练日志.jsonl');
 const SKILL_USAGE_FILE = path.join(DATA, '技能使用.json');
@@ -4126,6 +4127,20 @@ const COORDINATOR_TOOLS = [
   {
     type: 'function',
     function: {
+      name: 'agent_alert_ack',
+      description: '确认或静音趋势告警；确认后不再重复显示，但保留记录',
+      parameters: {
+        type: 'object',
+        properties: {
+          action: { type: 'string', enum: ['list', 'ack', 'clear'] },
+          text: { type: 'string' },
+        },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
       name: 'recall',
       description: '读取本地长期记忆',
       parameters: { type: 'object', properties: {} },
@@ -5308,6 +5323,7 @@ async function executeCoordinatorTool(name, args, context = {}) {
   if (name === 'agent_selfcheck') return toolAgentSelfcheck(args);
   if (name === 'agent_dashboard') return toolAgentDashboard();
   if (name === 'agent_trend') return toolAgentTrend();
+  if (name === 'agent_alert_ack') return toolAgentAlertAck(args);
   if (name === 'recall') {
     return { ok: true, memory: readAgentMemory().slice(0, 4000) };
   }
@@ -5592,6 +5608,11 @@ function toolActionLabel(name, result) {
   if (name === 'memory_restore') {
     if (result.old) return `记忆备份清理：${result.old.length} 个候选${result.dryRun ? '预览' : '已处理'}`;
     return result.restored ? `记忆已恢复：${result.from || ''}` : `记忆备份：${result.count || 0} 个`;
+  }
+  if (name === 'agent_alert_ack') {
+    if (result.cleared) return '已清空告警确认';
+    if (result.acked) return `已确认告警 ${(result.acked || []).length} 条`;
+    return `已确认告警：${result.count || 0} 条`;
   }
   if (name === 'agent_trend') return `Agent 趋势：${result.days || 0} 天${result.alerts && result.alerts.length ? '，告警 ' + result.alerts.length + ' 条' : result.delta ? '，健康分 ' + (result.delta.score >= 0 ? '+' : '') + result.delta.score : ''}`;
   if (name === 'agent_dashboard') return `Agent 总览：健康 ${result.health ? result.health.score : 0} 分，技能 ${result.skills ? result.skills.total : 0} 项`;
@@ -5938,10 +5959,13 @@ function toolAgentTrend() {
   if (delta && latest.tasks === 0 && previous.tasks > 0) alerts.push('最近任务数归零');
   if (rows.length >= 3 && rows[rows.length - 3].score > rows[rows.length - 2].score && rows[rows.length - 2].score > latest.score) alerts.push('健康分连续下降');
   if (delta && latest.missing && !previous.missing) alerts.push('理赔缺项从无变有');
+  const acknowledged = new Set(readJson(AGENT_ALERT_ACK_FILE, []));
+  const rawAlerts = [...alerts];
+  const visibleAlerts = alerts.filter((alert) => !acknowledged.has(alert));
   const lines = [
     '# Agent 趋势',
     '',
-    ...(alerts.length ? [`> ⚠ ${alerts.join('；')}`, ''] : []),
+    ...(visibleAlerts.length ? [`> ⚠ ${visibleAlerts.join('；')}`, ''] : []),
     `生成时间：${nowIso()}`,
     rows.length ? `记录天数：${rows.length}` : '记录天数：0',
     '',
@@ -5955,7 +5979,26 @@ function toolAgentTrend() {
   ];
   const report = path.join(DATA, 'Agent趋势.md');
   fs.writeFileSync(report, lines.join('\n'), 'utf8');
-  return { ok: true, report, days: rows.length, latest, previous, delta, alerts, rows };
+  return { ok: true, report, days: rows.length, latest, previous, delta, alerts: visibleAlerts, acknowledged: [...acknowledged], rawAlerts, rows };
+}
+
+function toolAgentAlertAck(args) {
+  const action = text(args.action || 'list');
+  const acknowledged = readJson(AGENT_ALERT_ACK_FILE, []);
+  if (action === 'list') return { ok: true, count: acknowledged.length, acknowledged };
+  if (action === 'clear') {
+    writeJson(AGENT_ALERT_ACK_FILE, []);
+    return { ok: true, cleared: true };
+  }
+  if (action === 'ack') {
+    const trend = toolAgentTrend();
+    const requested = text(args.text);
+    const targets = requested ? [requested] : (trend.alerts || []);
+    const next = [...new Set([...acknowledged, ...targets])];
+    writeJson(AGENT_ALERT_ACK_FILE, next);
+    return { ok: true, acked: targets, total: next.length };
+  }
+  return { ok: false, error: 'action 支持 list/ack/clear' };
 }
 
 function toolAgentHealth() {
@@ -6601,7 +6644,7 @@ function toolMemorySearch(args) {
 }
 
 const AGENT_SYSTEM = `你叫「我」，是用户自己的本地通用 Agent，运行在用户的 Windows 电脑上。目标是把用户交代的事情真正做完，不是只给建议。
-你可以使用工具：list_directory、search_files、read_file、write_file、delete_path、run_command、repo_map、find_symbols、outline_file、find_references、ts_intel、run_checks、run_tests、code_diagnostics、py_diagnostics、review_changes、dev_acceptance、list_tools、permission_status、permission_set、list_skills、use_skill、skill_suggest、skill_stats、skill_panel、skill_prune、skill_install、skill_run、skill_create、skill_validate、remember、memory_search、memory_maintain、memory_conflicts、memory_edit、memory_restore、agent_health、agent_repair、agent_selfcheck、agent_dashboard、agent_trend、audit_recent、audit_replay、handoff_update、handoff_read、handoff_resume、git_status、git_diff、git_commit、git_remote、git_push、github_pr、github_actions、claims_status、claims_rules、claims_configure、claims_open、claims_snapshot、claims_review、claims_review_batch、claims_report、claims_index、claims_drill、claims_schedule、claims_compare、claims_decision、task_report、task_archive、maintenance、backup_audit、webapp_smoke、runtime_diagnostics、node_debug、node_debug_stop、plan_set、plan_update、plan_get、plan_revise、report_blocked、ocr_image、read_spreadsheet、write_spreadsheet、read_docx、write_docx、read_pdf、ocr_pdf、web_search、fetch_url，可以用浏览器打开网页、读页面、点击、填写、下拉、上传文件、下载文件、等待、切换标签页、截图、执行页面脚本，还可以截桌面、切窗口、点鼠标、输入文字、按快捷键，以及用 UIA 列出/调用控件；也可以查看和修改本平台的模块、运行流程。任务可以拆成两三个独立子任务时，用 spawn_subagent 派子代理并行做，再用 subagent_wait 收结果；需要延迟执行时用 schedule_task；多个独立任务可以一次用 run_workflow 并行跑；要执行者+审查者协作时用 run_team。skill_run 缺依赖时先看 nativeAlternatives，优先用平台已有工具，不够再安装。
+你可以使用工具：list_directory、search_files、read_file、write_file、delete_path、run_command、repo_map、find_symbols、outline_file、find_references、ts_intel、run_checks、run_tests、code_diagnostics、py_diagnostics、review_changes、dev_acceptance、list_tools、permission_status、permission_set、list_skills、use_skill、skill_suggest、skill_stats、skill_panel、skill_prune、skill_install、skill_run、skill_create、skill_validate、remember、memory_search、memory_maintain、memory_conflicts、memory_edit、memory_restore、agent_health、agent_repair、agent_selfcheck、agent_dashboard、agent_trend、agent_alert_ack、audit_recent、audit_replay、handoff_update、handoff_read、handoff_resume、git_status、git_diff、git_commit、git_remote、git_push、github_pr、github_actions、claims_status、claims_rules、claims_configure、claims_open、claims_snapshot、claims_review、claims_review_batch、claims_report、claims_index、claims_drill、claims_schedule、claims_compare、claims_decision、task_report、task_archive、maintenance、backup_audit、webapp_smoke、runtime_diagnostics、node_debug、node_debug_stop、plan_set、plan_update、plan_get、plan_revise、report_blocked、ocr_image、read_spreadsheet、write_spreadsheet、read_docx、write_docx、read_pdf、ocr_pdf、web_search、fetch_url，可以用浏览器打开网页、读页面、点击、填写、下拉、上传文件、下载文件、等待、切换标签页、截图、执行页面脚本，还可以截桌面、切窗口、点鼠标、输入文字、按快捷键，以及用 UIA 列出/调用控件；也可以查看和修改本平台的模块、运行流程。任务可以拆成两三个独立子任务时，用 spawn_subagent 派子代理并行做，再用 subagent_wait 收结果；需要延迟执行时用 schedule_task；多个独立任务可以一次用 run_workflow 并行跑；要执行者+审查者协作时用 run_team。skill_run 缺依赖时先看 nativeAlternatives，优先用平台已有工具，不够再安装。
 用户可能随任务发图片，先看图片内容再决定动作。
 需要长期记住的用户偏好或规则，调用 remember；硬偏好/硬规则用 priority=P1，一般经验 P2，临时进度 P3；每次开始任务时先参考用户长期记忆；用户纠正你时，用 remember 记下教训（kind=lesson）。
 上下文快满、任务要跨对话继续时，先调用 handoff_update 把完成项和下一步写进 会话继承.md；新任务开始时先看 handoff_read 的最近快照；用户说“继续上次任务”时用 handoff_resume 创建续做任务，但恢复出的任务不要再次调用它。
