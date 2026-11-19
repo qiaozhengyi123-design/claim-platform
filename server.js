@@ -6112,8 +6112,10 @@ function suggestSkills(goal, limit = 3) {
     ['测试', '验收', '用例', '复现'],
     ['评审', 'review', '代码审查', '代码评审'],
   ];
+  let synonymApplied = false;
   for (const group of synonymGroups) {
     if (group.some((word) => text.includes(word.toLowerCase()))) {
+      synonymApplied = true;
       for (const word of group) tokens.add(word.toLowerCase());
     }
   }
@@ -6139,7 +6141,12 @@ function suggestSkills(goal, limit = 3) {
       }
       feedback = Math.round(feedback * 100) / 100;
       const score = Math.round(baseScore * feedback * 10) / 10;
-      return { ...skill, nameHits, descriptionHits, baseScore, feedback, suggested, used, score };
+      const reasons = [];
+      if (nameHits) reasons.push(`名字命中 ${nameHits} 处`);
+      if (descriptionHits) reasons.push(`描述命中 ${descriptionHits} 处`);
+      if (synonymApplied) reasons.push('同义词扩展');
+      if (feedback !== 1) reasons.push(`历史反馈 ×${feedback}`);
+      return { ...skill, nameHits, descriptionHits, baseScore, feedback, suggested, used, score, reasons };
     })
     .filter((skill) => skill.score > 0 && skill.status !== 'draft')
     .sort((a, b) => b.score - a.score)
