@@ -43,7 +43,7 @@ const RUNS_FILE = path.join(DATA, '运行记录.json');
 const AGENT_TASKS_FILE = path.join(DATA, 'agent任务.json');
 const TASK_ARCHIVE_DIR = path.join(DATA, '任务归档');
 const MAINTENANCE_FILE = path.join(DATA, '运维配置.json');
-const DEFAULT_MAINTENANCE = { taskKeep: 100, archiveKeepDays: 30, backupKeepDays: 30, backupMaxMB: 200 };
+const DEFAULT_MAINTENANCE = { taskKeep: 100, archiveKeepDays: 30, backupKeepDays: 30, backupMaxMB: 200, memoryBackupKeep: 10 };
 const AGENT_MEMORY_FILE = path.join(DATA, 'agent记忆.md');
 const AGENT_RULES_FILE = path.join(DATA, 'agent行为准则.md');
 const AGENT_RULES_SOURCE = path.join(ROOT, '源码', 'Agent行为准则.md');
@@ -1751,6 +1751,7 @@ function toolMaintenance(args) {
     if (args.archiveKeepDays !== undefined) next.archiveKeepDays = Math.max(1, Math.min(3650, Number(args.archiveKeepDays) || 30));
     if (args.backupKeepDays !== undefined) next.backupKeepDays = Math.max(1, Math.min(3650, Number(args.backupKeepDays) || 30));
     if (args.backupMaxMB !== undefined) next.backupMaxMB = Math.max(1, Math.min(1024 * 1024, Number(args.backupMaxMB) || 200));
+    if (args.memoryBackupKeep !== undefined) next.memoryBackupKeep = Math.max(1, Math.min(1000, Number(args.memoryBackupKeep) || 10));
     writeJson(MAINTENANCE_FILE, next);
     return { ok: true, config: next, file: MAINTENANCE_FILE };
   }
@@ -3527,6 +3528,7 @@ const COORDINATOR_TOOLS = [
           archiveKeepDays: { type: 'number' },
           backupKeepDays: { type: 'number' },
           backupMaxMB: { type: 'number' },
+          memoryBackupKeep: { type: 'number' },
           days: { type: 'number' },
           maxMB: { type: 'number' },
           protectNewest: { type: 'boolean' },
@@ -5120,7 +5122,7 @@ function toolActionLabel(name, result) {
   }
   if (name === 'maintenance') {
     if (result.oldFiles) return `备份清理：${result.candidates.length} 个候选（${result.totalMB || 0}/${result.maxMB || 0}MB）${result.overLimitAfter ? '，清理后仍超限' : ''}${result.dryRun ? '预览' : '已处理'}`;
-    return `运维配置：保留 ${result.config ? result.config.taskKeep : 0} 条，归档 ${result.config ? result.config.archiveKeepDays : 0} 天，备份 ${result.config ? result.config.backupKeepDays : 0} 天 / ${result.config ? result.config.backupMaxMB : 0}MB`;
+    return `运维配置：保留 ${result.config ? result.config.taskKeep : 0} 条，归档 ${result.config ? result.config.archiveKeepDays : 0} 天，备份 ${result.config ? result.config.backupKeepDays : 0} 天 / ${result.config ? result.config.backupMaxMB : 0}MB / 记忆 ${result.config ? result.config.memoryBackupKeep : 0} 份`;
   }
   if (name === 'task_report') return `任务报告：${result.count || 0} 条`;
   if (name === 'task_archive') {
@@ -5388,7 +5390,7 @@ function toolMemoryRestore(args) {
   const action = text(args.action || 'list');
   const backups = memoryBackups();
   if (action === 'cleanup') {
-    const keep = Math.max(1, Math.min(1000, Number(args.keep) || 10));
+    const keep = Math.max(1, Math.min(1000, Number(args.keep) || Number(readMaintenance().memoryBackupKeep) || 10));
     const old = backups.slice(0, Math.max(0, backups.length - keep));
     const deleted = [];
     if (args.confirm) {
