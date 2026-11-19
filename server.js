@@ -1299,7 +1299,7 @@ function parseSkillMeta(content, fallbackName) {
       .map((line) => line.trim())
       .find((line) => line && !line.startsWith('#') && line !== '---') || '';
   }
-  return { title, summary: summary.slice(0, 160) };
+  return { name: title, description: summary.slice(0, 160), title, summary: summary.slice(0, 160) };
 }
 
 function toolListSkills() {
