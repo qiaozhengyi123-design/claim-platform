@@ -66,6 +66,8 @@
     chatPendingModuleId: null,
     chatPendingLabel: '',
     agentTasks: [],
+    agentHistoryQuery: '',
+    agentHistoryStatus: '',
     agentTask: null,
     agentPolling: null,
     agentImages: [],
@@ -699,8 +701,15 @@
   function renderAgentHistory() {
     const box = $('#agentHistory');
     if (!box) return;
-    const tasks = state.agentTasks || [];
-    $('#agentHistoryCount').textContent = tasks.length ? `${tasks.length} 个` : '';
+    const all = state.agentTasks || [];
+    const query = String(state.agentHistoryQuery || '').trim().toLowerCase();
+    const status = String(state.agentHistoryStatus || '');
+    const tasks = all.filter((task) => {
+      if (status && task.status !== status) return false;
+      if (!query) return true;
+      return [task.goal, task.id, task.answer].some((value) => String(value || '').toLowerCase().includes(query));
+    });
+    $('#agentHistoryCount').textContent = all.length ? `${tasks.length}/${all.length} 个` : '';
     box.innerHTML = tasks.length ? tasks.map((task) => `
       <button class="agent-history-row" data-agent-id="${escapeHtml(task.id)}">
         <span class="agent-status ${agentStatusClass(task.status)}">${escapeHtml(agentStatusText(task.status))}</span>
@@ -708,7 +717,7 @@
         ${task.resumeAvailable ? '<span class="agent-child-badge">断点</span>' : ''}
         <span class="agent-history-goal">${escapeHtml(task.goal)}</span>
         <span class="agent-history-meta">${task.stepCount || 0} 步 · ${relTime(task.createdAt)}</span>
-      </button>`).join('') : '<div class="agent-empty">还没有任务。上面写一个目标，点「开始执行」。</div>';
+      </button>`).join('') : `<div class="agent-empty">${all.length ? '没有匹配的任务。' : '还没有任务。上面写一个目标，点「开始执行」。'}</div>`;
   }
   function renderAgentCurrent() {
     const box = $('#agentCurrent');
@@ -1010,6 +1019,16 @@
     if (brainToggle) brainToggle.addEventListener('click', toggleAgentBrain);
     const brainReset = $('#agentBrainReset');
     if (brainReset) brainReset.addEventListener('click', resetAgentBrainSession);
+    const historySearch = $('#agentHistorySearch');
+    if (historySearch) historySearch.addEventListener('input', () => {
+      state.agentHistoryQuery = historySearch.value;
+      renderAgentHistory();
+    });
+    const historyStatus = $('#agentHistoryStatus');
+    if (historyStatus) historyStatus.addEventListener('change', () => {
+      state.agentHistoryStatus = historyStatus.value;
+      renderAgentHistory();
+    });
     const scheduleBtn = $('#agentScheduleBtn');
     const scheduleInput = $('#agentScheduleAt');
     if (scheduleBtn && scheduleInput) {

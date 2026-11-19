@@ -605,6 +605,9 @@ body { font-family: "Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI", sans-se
 .agent-history-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
 .agent-history-head h2 { margin: 0; font-size: 16px; }
 .agent-history-head span { color: var(--muted); font-size: 11px; }
+.agent-history-tools { display: flex; gap: 8px; margin-bottom: 10px; }
+.agent-history-tools input, .agent-history-tools select { min-width: 0; padding: 7px 9px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: var(--text); font-size: 11px; }
+.agent-history-tools input { flex: 1; }
 .agent-history-row {
   display: flex;
   align-items: center;

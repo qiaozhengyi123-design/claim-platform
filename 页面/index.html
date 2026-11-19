@@ -126,6 +126,18 @@
             <h2>最近任务</h2>
             <span id="agentHistoryCount"></span>
           </div>
+          <div class="agent-history-tools">
+            <input id="agentHistorySearch" type="search" placeholder="搜任务目标或编号" />
+            <select id="agentHistoryStatus">
+              <option value="">全部状态</option>
+              <option value="running">执行中</option>
+              <option value="done">完成</option>
+              <option value="error">失败</option>
+              <option value="interrupted">中断</option>
+              <option value="stopped">暂停</option>
+              <option value="cancelled">已停止</option>
+            </select>
+          </div>
           <div id="agentHistory"></div>
         </section>
       </div>
