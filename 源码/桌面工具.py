@@ -132,11 +132,22 @@ def main():
         import pygetwindow as gw
 
         titles = []
-        for title in gw.getAllTitles():
-            value = str(title or "").strip()
-            if value:
-                titles.append(value)
-        print(json.dumps({"ok": True, "titles": titles[:80]}, ensure_ascii=False))
+        details = []
+        for window in gw.getAllWindows():
+            value = str(window.title or "").strip()
+            if not value:
+                continue
+            titles.append(value)
+            details.append({
+                "title": value,
+                "handle": int(window._hWnd),
+                "left": int(window.left),
+                "top": int(window.top),
+                "width": int(window.width),
+                "height": int(window.height),
+                "active": bool(window.isActive),
+            })
+        print(json.dumps({"ok": True, "titles": titles[:80], "details": details[:80]}, ensure_ascii=False))
         return
 
     if action == "activate":

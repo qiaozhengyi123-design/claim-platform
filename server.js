@@ -1456,11 +1456,13 @@ async function toolPyDiagnostics(args) {
 async function toolUiaAction(args) {
   const windowTitle = text(args.window || args.title);
   const action = text(args.action || 'list');
-  if (!windowTitle) return { ok: false, error: '缺少窗口标题' };
+  const handle = Number(args.hwnd || args.handle || 0);
+  if (!windowTitle && !handle) return { ok: false, error: '缺少窗口标题或句柄' };
   const script = path.join(ROOT, '源码', 'UIA工具.ps1');
   if (!fs.existsSync(script)) return { ok: false, error: '缺少 UIA 工具脚本' };
   const shell = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
-  const parameters = [shell, '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script, '-WindowTitle', windowTitle, '-Action', action];
+  const parameters = [shell, '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script, '-WindowTitle', windowTitle || '', '-Action', action];
+  if (handle) parameters.push('-WindowHandle', String(handle));
   if (args.automationId) parameters.push('-AutomationId', text(args.automationId));
   if (args.name) parameters.push('-Name', text(args.name));
   if (args.value !== undefined) parameters.push('-Value', text(args.value));
@@ -2891,12 +2893,13 @@ const COORDINATOR_TOOLS = [
         type: 'object',
         properties: {
           window: { type: 'string' },
+          hwnd: { type: 'number' },
           action: { type: 'string', enum: ['list', 'invoke', 'get', 'set'] },
           automationId: { type: 'string' },
           name: { type: 'string' },
           value: { type: 'string' },
         },
-        required: ['window', 'action'],
+        required: ['action'],
       },
     },
   },

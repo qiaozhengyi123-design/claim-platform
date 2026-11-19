@@ -3,7 +3,8 @@ param(
     [string]$Action = 'list',
     [string]$AutomationId,
     [string]$Name,
-    [string]$Value
+    [string]$Value,
+    [long]$WindowHandle = 0
 )
 
 $ErrorActionPreference = 'Stop'
@@ -16,11 +17,26 @@ function Write-Result($data) {
 
 try {
     $root = [System.Windows.Automation.AutomationElement]::RootElement
-    $windowCondition = New-Object System.Windows.Automation.PropertyCondition(
-        [System.Windows.Automation.AutomationElement]::NameProperty,
-        $WindowTitle
-    )
-    $window = $root.FindFirst([System.Windows.Automation.TreeScope]::Children, $windowCondition)
+    $window = $null
+    if ($WindowHandle -gt 0) {
+        $window = [System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]$WindowHandle)
+    } else {
+        $windowCondition = New-Object System.Windows.Automation.PropertyCondition(
+            [System.Windows.Automation.AutomationElement]::NameProperty,
+            $WindowTitle
+        )
+        $matches = $root.FindAll([System.Windows.Automation.TreeScope]::Children, $windowCondition)
+        $best = $null
+        $bestCount = -1
+        foreach ($candidate in $matches) {
+            $candidateCount = $candidate.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition).Count
+            if ($candidateCount -gt $bestCount) {
+                $best = $candidate
+                $bestCount = $candidateCount
+            }
+        }
+        $window = $best
+    }
     if (-not $window) {
         Write-Result @{ ok = $false; error = "window not found: $WindowTitle" }
         exit 1
