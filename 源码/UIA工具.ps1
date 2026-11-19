@@ -18,8 +18,18 @@ function Write-Result($data) {
 try {
     $root = [System.Windows.Automation.AutomationElement]::RootElement
     $window = $null
+    $windowProcessId = 0
+    $windowClassName = ''
     if ($WindowHandle -gt 0) {
         $window = [System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]$WindowHandle)
+        if ($window) {
+            $windowProcessId = $window.Current.ProcessId
+            $windowClassName = $window.Current.ClassName
+            if (-not (Get-Process -Id $windowProcessId -ErrorAction SilentlyContinue)) {
+                Write-Result @{ ok = $false; error = "window process is not running: $windowProcessId" }
+                exit 1
+            }
+        }
     } else {
         $windowCondition = New-Object System.Windows.Automation.PropertyCondition(
             [System.Windows.Automation.AutomationElement]::NameProperty,
@@ -29,10 +39,14 @@ try {
         $best = $null
         $bestCount = -1
         foreach ($candidate in $matches) {
+            $candidatePid = $candidate.Current.ProcessId
+            if (-not (Get-Process -Id $candidatePid -ErrorAction SilentlyContinue)) { continue }
             $candidateCount = $candidate.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition).Count
             if ($candidateCount -gt $bestCount) {
                 $best = $candidate
                 $bestCount = $candidateCount
+                $windowProcessId = $candidatePid
+                $windowClassName = $candidate.Current.ClassName
             }
         }
         $window = $best
@@ -59,7 +73,7 @@ try {
             }
             if ($items.Count -ge 120) { break }
         }
-        Write-Result @{ ok = $true; action = 'list'; count = $items.Count; items = $items }
+        Write-Result @{ ok = $true; action = 'list'; count = $items.Count; processId = $windowProcessId; className = $windowClassName; items = $items }
         exit 0
     }
 
@@ -104,7 +118,7 @@ try {
                 } catch { }
             }
         }
-        Write-Result @{ ok = $invoked; action = 'invoke'; name = $element.Current.Name; automationId = $element.Current.AutomationId }
+        Write-Result @{ ok = $invoked; action = 'invoke'; name = $element.Current.Name; automationId = $element.Current.AutomationId; processId = $windowProcessId; className = $windowClassName }
         if (-not $invoked) { exit 1 }
         exit 0
     }
@@ -115,14 +129,14 @@ try {
             $valuePattern = $element.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
             $text = $valuePattern.Current.Value
         } catch { }
-        Write-Result @{ ok = $true; action = 'get'; name = $element.Current.Name; automationId = $element.Current.AutomationId; value = $text }
+        Write-Result @{ ok = $true; action = 'get'; name = $element.Current.Name; automationId = $element.Current.AutomationId; value = $text; processId = $windowProcessId; className = $windowClassName }
         exit 0
     }
 
     if ($Action -eq 'set') {
         $valuePattern = $element.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
         $valuePattern.SetValue($Value)
-        Write-Result @{ ok = $true; action = 'set'; name = $element.Current.Name; automationId = $element.Current.AutomationId; value = $Value }
+        Write-Result @{ ok = $true; action = 'set'; name = $element.Current.Name; automationId = $element.Current.AutomationId; value = $Value; processId = $windowProcessId; className = $windowClassName }
         exit 0
     }
 
@@ -132,5 +146,6 @@ try {
     Write-Result @{ ok = $false; error = $_.Exception.Message }
     exit 1
 }
+
 
 
