@@ -1700,11 +1700,18 @@ function toolTaskArchive(args) {
   const action = text(args.action || 'archive');
   if (action === 'list') {
     const query = text(args.query);
+    const from = text(args.from);
+    const to = text(args.to);
     const rows = readArchivedTasks()
-      .filter((task) => !query || String(task.goal || '').includes(query) || String(task.id || '').includes(query))
+      .filter((task) => {
+        const day = String(task.createdAt || task.updatedAt || '').slice(0, 10);
+        return (!query || String(task.goal || '').includes(query) || String(task.id || '').includes(query))
+          && (!from || day >= from)
+          && (!to || day <= to);
+      })
       .slice(-30)
-      .map((task) => ({ id: task.id, goal: task.goal, status: task.status, updatedAt: task.updatedAt, archiveFile: task.archiveFile }));
-    return { ok: true, count: rows.length, tasks: rows, dir: TASK_ARCHIVE_DIR };
+      .map((task) => ({ id: task.id, goal: task.goal, status: task.status, createdAt: task.createdAt, updatedAt: task.updatedAt, archiveFile: task.archiveFile }));
+    return { ok: true, count: rows.length, tasks: rows, from, to, dir: TASK_ARCHIVE_DIR };
   }
   if (action === 'restore') {
     const id = text(args.id);
@@ -3385,6 +3392,8 @@ const COORDINATOR_TOOLS = [
           action: { type: 'string', enum: ['archive', 'list', 'restore'] },
           keep: { type: 'number' },
           query: { type: 'string' },
+          from: { type: 'string' },
+          to: { type: 'string' },
           id: { type: 'string' },
         },
       },
