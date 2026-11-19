@@ -4422,11 +4422,15 @@ function appendAgentMemory(text, kind = '') {
 function appendHandoffSnapshot(task, summary) {
   try {
     const file = path.join(ROOT, '会话继承.md');
+    const planText = Array.isArray(task.plan) && task.plan.length
+      ? task.plan.map((step) => `${step.index}. [${step.status}] ${step.text}`).join('；')
+      : '';
     const block = [
       '',
       `### ${nowIso()} 自动压缩快照`,
       '',
       `- 任务：${String(task.goal || '').slice(0, 300)}`,
+      ...(planText ? [`- 计划：${planText.slice(0, 2000)}`] : []),
       '- 进度摘要：',
       String(summary || '').trim().slice(0, 3000),
       '- 下一步：继续当前目标；先读本文件再动手。',
@@ -4482,20 +4486,26 @@ function toolHandoffResume(args, context) {
   const stuck = /卡住：/.test(latest);
   const actionBlock = (latest.match(/下一步动作：([\s\S]*)/) || [])[1] || '';
   const firstAction = actionBlock.split(/\r?\n/).map((line) => line.replace(/^-\s*/, '').trim()).filter(Boolean)[0] || '';
+  const planLine = (latest.match(/^- 计划：(.+)$/m) || [])[1] || '';
+  const oldSteps = planLine.split('；').map((item) => {
+    const match = item.trim().match(/^(\d+)\.\s*\[([^\]]+)\]\s*(.+)$/);
+    return match ? { index: Number(match[1]), status: match[2], text: match[3].trim() } : null;
+  }).filter(Boolean);
+  const remainingSteps = oldSteps.filter((step) => step.status !== 'done' && step.status !== 'skipped');
   const baseSteps = stuck
     ? [
         `处理上次卡点：${firstAction || '确认卡点所需信息，换方法'}`,
         '核对上次“已完成”项是否真实（文件/命令/结果）',
-        '继续未完成项，并记录证据',
+        ...remainingSteps.map((step) => `继续：${step.text}`),
         '自检并汇报完成项、未完成项和证据',
       ]
     : [
         '读取交接快照，逐项核对“已完成”是否真实（文件/命令/结果）',
         '找出未完成项、风险和不能重复做的事',
-        '按下一步继续执行，并记录证据',
+        ...(remainingSteps.length ? remainingSteps.map((step) => `继续：${step.text}`) : ['按下一步继续执行，并记录证据']),
         '自检并汇报完成项、未完成项和证据',
       ];
-  task.plan = baseSteps.map((step, index) => ({ index: index + 1, text: step, status: 'pending' }));
+  task.plan = [...new Set(baseSteps)].map((step, index) => ({ index: index + 1, text: step, status: 'pending' }));
   saveAgentTasks();
   return { ok: true, taskId: task.id, status: task.status, plan: task.plan, goal: goal.slice(0, 600) };
 }
