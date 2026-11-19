@@ -26,6 +26,7 @@ const CRASH_LOG = path.join(DATA, '崩溃日志.txt');
 const SKILL_DIR = path.join(DATA, '技能');
 const PERMISSIONS_FILE = path.join(DATA, '权限.json');
 const DEFAULT_PERMISSIONS = { write: true, shell: true, desktop: true, gitCommit: true };
+const CLAIMS_CONFIG_FILE = path.join(DATA, '系统接入.json');
 const WORKSPACE_ROOT = path.join(ROOT, '..', '..');
 const PORT = 8772;
 
@@ -50,6 +51,9 @@ if (!fs.existsSync(DEV_RULES_FILE) && fs.existsSync(DEV_RULES_SOURCE)) {
 }
 if (!fs.existsSync(PERMISSIONS_FILE)) {
   try { fs.writeFileSync(PERMISSIONS_FILE, JSON.stringify(DEFAULT_PERMISSIONS, null, 2), 'utf8'); } catch (error) { /* ignore */ }
+}
+if (!fs.existsSync(CLAIMS_CONFIG_FILE)) {
+  try { fs.writeFileSync(CLAIMS_CONFIG_FILE, JSON.stringify({ name: '理赔系统', baseUrl: '', loginUrl: '', username: '', password: '', dryRun: true, selectors: {} }, null, 2), 'utf8'); } catch (error) { /* ignore */ }
 }
 
 function logCrash(kind, error) {
@@ -1515,6 +1519,54 @@ async function toolUiaAction(args) {
   return parsed;
 }
 
+function readClaimsConfig() {
+  return { name: '理赔系统', baseUrl: '', loginUrl: '', username: '', password: '', dryRun: true, selectors: {}, ...readJson(CLAIMS_CONFIG_FILE, {}) };
+}
+
+function toolClaimsStatus() {
+  const config = readClaimsConfig();
+  return {
+    ok: true,
+    configured: Boolean(config.loginUrl || config.baseUrl),
+    name: config.name,
+    loginUrl: config.loginUrl,
+    baseUrl: config.baseUrl,
+    dryRun: config.dryRun !== false,
+    hasCredentials: Boolean(config.username && config.password),
+    file: CLAIMS_CONFIG_FILE,
+  };
+}
+
+function toolClaimsConfigure(args) {
+  const config = readClaimsConfig();
+  for (const key of ['name', 'baseUrl', 'loginUrl', 'username', 'password']) {
+    if (args[key] !== undefined) config[key] = text(args[key]);
+  }
+  if (args.dryRun !== undefined) config.dryRun = Boolean(args.dryRun);
+  if (args.selectors && typeof args.selectors === 'object') config.selectors = args.selectors;
+  writeJson(CLAIMS_CONFIG_FILE, config);
+  return toolClaimsStatus();
+}
+
+async function toolClaimsOpen() {
+  const config = readClaimsConfig();
+  if (!config.loginUrl) return { ok: false, error: '还没有配置登录地址，先 claims_configure 设置 loginUrl' };
+  const page = await ensureBrowserPage(false);
+  await page.goto(config.loginUrl, { waitUntil: 'domcontentloaded', timeout: 30000 });
+  await page.waitForTimeout(800);
+  return {
+    ok: true,
+    loginUrl: config.loginUrl,
+    note: '已打开登录页；请人工登录，登录态会保存在独立浏览器配置里。',
+    snapshot: await browserSnapshot(page, 3000),
+  };
+}
+
+async function toolClaimsSnapshot(args) {
+  if (!BROWSER.page || BROWSER.page.isClosed()) return { ok: false, error: '浏览器还没打开' };
+  return { ok: true, url: BROWSER.page.url(), snapshot: await browserSnapshot(BROWSER.page, args.maxChars || 5000) };
+}
+
 async function toolDevAcceptance() {
   const shell = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
   const script = path.join(ROOT, '源码', '开发验收.ps1');
@@ -2366,6 +2418,52 @@ const COORDINATOR_TOOLS = [
           apiBase: { type: 'string' },
         },
         required: ['repo'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'claims_status',
+      description: '查看理赔系统接入配置状态；不返回密码',
+      parameters: { type: 'object', properties: {} },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'claims_configure',
+      description: '配置理赔系统登录地址、账号、是否演练；密码只写本地 数据/系统接入.json，不打印',
+      parameters: {
+        type: 'object',
+        properties: {
+          name: { type: 'string' },
+          baseUrl: { type: 'string' },
+          loginUrl: { type: 'string' },
+          username: { type: 'string' },
+          password: { type: 'string' },
+          dryRun: { type: 'boolean' },
+          selectors: { type: 'object' },
+        },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'claims_open',
+      description: '打开配置的理赔系统登录页，保留登录态；不自动提交',
+      parameters: { type: 'object', properties: {} },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'claims_snapshot',
+      description: '读取当前浏览器页面，用于确认理赔系统登录/页面状态',
+      parameters: {
+        type: 'object',
+        properties: { maxChars: { type: 'number' } },
       },
     },
   },
@@ -3289,6 +3387,14 @@ async function executeCoordinatorTool(name, args, context = {}) {
     toolLog(name, { repo: args.repo }, { ok: result.ok, count: result.runs && result.runs.length, error: result.error });
     return result;
   }
+  if (name === 'claims_status') return toolClaimsStatus();
+  if (name === 'claims_configure') {
+    const result = toolClaimsConfigure(args);
+    toolLog(name, { loginUrl: args.loginUrl, dryRun: args.dryRun }, result);
+    return result;
+  }
+  if (name === 'claims_open') return toolClaimsOpen();
+  if (name === 'claims_snapshot') return toolClaimsSnapshot(args);
   if (name === 'runtime_diagnostics') return toolRuntimeDiagnostics();
   if (name === 'node_debug') {
     const result = await toolNodeDebug(args);
@@ -3524,6 +3630,10 @@ function toolActionLabel(name, result) {
   if (name === 'git_push') return result.ok ? '已推送 Git' : 'Git 推送失败';
   if (name === 'github_pr') return result.ok ? `已创建 PR：${result.url || ''}` : 'PR 创建失败';
   if (name === 'github_actions') return `CI 运行：${result.runs ? result.runs.length : 0} 条`;
+  if (name === 'claims_status') return `理赔系统：${result.configured ? '已配置' : '未配置'}`;
+  if (name === 'claims_configure') return '已保存理赔系统接入配置';
+  if (name === 'claims_open') return `打开理赔系统：${result.loginUrl || ''}`;
+  if (name === 'claims_snapshot') return `读取理赔页面：${result.url || ''}`;
   if (name === 'runtime_diagnostics') return `运行时诊断：${result.health && result.health.ok ? '服务正常' : '服务异常'}`;
   if (name === 'node_debug') return `调试已启动：pid=${result.pid || ''}`;
   if (name === 'node_debug_stop') return `已结束调试进程：${result.pid || ''}`;
@@ -3691,7 +3801,7 @@ function appendAgentMemory(text) {
 }
 
 const AGENT_SYSTEM = `你叫「我」，是用户自己的本地通用 Agent，运行在用户的 Windows 电脑上。目标是把用户交代的事情真正做完，不是只给建议。
-你可以使用工具：list_directory、search_files、read_file、write_file、delete_path、run_command、repo_map、find_symbols、outline_file、find_references、ts_intel、run_checks、code_diagnostics、py_diagnostics、review_changes、dev_acceptance、list_tools、permission_status、permission_set、list_skills、use_skill、audit_recent、audit_replay、handoff_update、git_status、git_diff、git_commit、git_remote、git_push、github_pr、github_actions、runtime_diagnostics、node_debug、node_debug_stop、ocr_image、read_spreadsheet、write_spreadsheet、read_docx、write_docx、read_pdf、ocr_pdf、web_search、fetch_url，可以用浏览器打开网页、读页面、点击、填写、下拉、上传文件、下载文件、等待、切换标签页、截图、执行页面脚本，还可以截桌面、切窗口、点鼠标、输入文字、按快捷键，以及用 UIA 列出/调用控件；也可以查看和修改本平台的模块、运行流程。任务可以拆成两三个独立子任务时，用 spawn_subagent 派子代理并行做，再用 subagent_wait 收结果；需要延迟执行时用 schedule_task；多个独立任务可以一次用 run_workflow 并行跑。
+你可以使用工具：list_directory、search_files、read_file、write_file、delete_path、run_command、repo_map、find_symbols、outline_file、find_references、ts_intel、run_checks、code_diagnostics、py_diagnostics、review_changes、dev_acceptance、list_tools、permission_status、permission_set、list_skills、use_skill、audit_recent、audit_replay、handoff_update、git_status、git_diff、git_commit、git_remote、git_push、github_pr、github_actions、claims_status、claims_configure、claims_open、claims_snapshot、runtime_diagnostics、node_debug、node_debug_stop、ocr_image、read_spreadsheet、write_spreadsheet、read_docx、write_docx、read_pdf、ocr_pdf、web_search、fetch_url，可以用浏览器打开网页、读页面、点击、填写、下拉、上传文件、下载文件、等待、切换标签页、截图、执行页面脚本，还可以截桌面、切窗口、点鼠标、输入文字、按快捷键，以及用 UIA 列出/调用控件；也可以查看和修改本平台的模块、运行流程。任务可以拆成两三个独立子任务时，用 spawn_subagent 派子代理并行做，再用 subagent_wait 收结果；需要延迟执行时用 schedule_task；多个独立任务可以一次用 run_workflow 并行跑。
 用户可能随任务发图片，先看图片内容再决定动作。
 需要长期记住的用户偏好或规则，调用 remember；每次开始任务时先参考用户长期记忆。
 上下文快满、任务要跨对话继续时，先调用 handoff_update 把完成项和下一步写进 会话继承.md。
