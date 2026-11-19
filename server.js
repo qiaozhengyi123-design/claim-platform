@@ -1353,8 +1353,33 @@ async function downloadGithubTree(repo, sourcePath, branch, token, destination) 
   return { files, bytes };
 }
 
-async function toolSkillInstall(args) {
-  const repo = text(args.repo);
+async function toolSkillRun(args) {
+  const name = text(args.name);
+  const script = text(args.script);
+  if (!name || !script) return { ok: false, error: '需要 name 和 script' };
+  const skillDir = path.join(SKILL_DIR, name);
+  if (!fs.existsSync(skillDir) || !fs.statSync(skillDir).isDirectory()) return { ok: false, error: '没有这个整包 skill：' + name };
+  const full = path.resolve(skillDir, script);
+  if (!full.startsWith(path.resolve(skillDir))) return { ok: false, error: '脚本路径越界' };
+  if (!fs.existsSync(full)) return { ok: false, error: '脚本不存在：' + full };
+  const ext = path.extname(full).toLowerCase();
+  let file = '';
+  if (ext === '.py') file = findPythonPath();
+  else if (['.js', '.mjs', '.cjs'].includes(ext)) file = process.execPath;
+  else return { ok: false, error: '只支持 .py/.js/.mjs/.cjs 脚本' };
+  const extra = Array.isArray(args.args) ? args.args.map(String) : [];
+  const result = await runProcess(file, [full, ...extra], skillDir, 180000);
+  return {
+    ok: result.ok,
+    error: result.ok ? '' : (result.stderr || result.error || `脚本退出码 ${result.code}`).slice(0, 3000),
+    skill: name,
+    script: path.relative(skillDir, full),
+    exitCode: result.code,
+    output: (result.stdout + '\n' + result.stderr).trim().slice(0, 12000),
+  };
+}
+
+async function toolSkillInstall(args) {  const repo = text(args.repo);
   const branch = text(args.branch || 'main');
   let filePath = text(args.path || 'SKILL.md');
   if (args.bundle && repo) {
@@ -2504,6 +2529,22 @@ const COORDINATOR_TOOLS = [
           token: { type: 'string' },
           bundle: { type: 'boolean', description: 'true 时按 GitHub 目录整包下载 SKILL.md 和脚本/资料' },
         },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'skill_run',
+      description: '运行整包 skill 里的 Python/Node 脚本，参数用数组传，不经过命令行拼接',
+      parameters: {
+        type: 'object',
+        properties: {
+          name: { type: 'string' },
+          script: { type: 'string' },
+          args: { type: 'array', items: { type: 'string' } },
+        },
+        required: ['name', 'script'],
       },
     },
   },
@@ -3932,6 +3973,7 @@ async function executeCoordinatorTool(name, args, context = {}) {
     toolLog(name, { url: args.url, repo: args.repo, path: args.path }, { ok: result.ok, name: result.name, error: result.error });
     return result;
   }
+  if (name === 'skill_run') return toolSkillRun(args);
   if (name === 'audit_recent') return toolAuditRecent(args);
   if (name === 'audit_replay') return toolAuditReplay(args);
   if (name === 'handoff_update') return toolHandoffUpdate(args);
@@ -4225,6 +4267,7 @@ function toolActionLabel(name, result) {
   if (name === 'list_skills') return `共 ${result.count || 0} 个技能`;
   if (name === 'use_skill') return `读取技能「${result.name || ''}」`;
   if (name === 'skill_install') return `安装了技能「${result.name || ''}」`;
+  if (name === 'skill_run') return `运行技能脚本：${result.skill || ''}/${result.script || ''}`;
   if (name === 'audit_recent') return `审计日志 ${result.fileLogLines ? result.fileLogLines.length : 0} 行`;
   if (name === 'audit_replay') return `回放任务 ${result.id || ''}：${result.steps ? result.steps.length : 0} 步`;
   if (name === 'handoff_update') return `已更新会话继承：${result.path || ''}`;
@@ -4521,7 +4564,7 @@ function toolMemorySearch(args) {
 }
 
 const AGENT_SYSTEM = `你叫「我」，是用户自己的本地通用 Agent，运行在用户的 Windows 电脑上。目标是把用户交代的事情真正做完，不是只给建议。
-你可以使用工具：list_directory、search_files、read_file、write_file、delete_path、run_command、repo_map、find_symbols、outline_file、find_references、ts_intel、run_checks、run_tests、code_diagnostics、py_diagnostics、review_changes、dev_acceptance、list_tools、permission_status、permission_set、list_skills、use_skill、skill_install、remember、memory_search、audit_recent、audit_replay、handoff_update、handoff_read、handoff_resume、git_status、git_diff、git_commit、git_remote、git_push、github_pr、github_actions、claims_status、claims_configure、claims_open、claims_snapshot、claims_review、claims_review_batch、webapp_smoke、runtime_diagnostics、node_debug、node_debug_stop、plan_set、plan_update、plan_get、plan_revise、report_blocked、ocr_image、read_spreadsheet、write_spreadsheet、read_docx、write_docx、read_pdf、ocr_pdf、web_search、fetch_url，可以用浏览器打开网页、读页面、点击、填写、下拉、上传文件、下载文件、等待、切换标签页、截图、执行页面脚本，还可以截桌面、切窗口、点鼠标、输入文字、按快捷键，以及用 UIA 列出/调用控件；也可以查看和修改本平台的模块、运行流程。任务可以拆成两三个独立子任务时，用 spawn_subagent 派子代理并行做，再用 subagent_wait 收结果；需要延迟执行时用 schedule_task；多个独立任务可以一次用 run_workflow 并行跑；要执行者+审查者协作时用 run_team。
+你可以使用工具：list_directory、search_files、read_file、write_file、delete_path、run_command、repo_map、find_symbols、outline_file、find_references、ts_intel、run_checks、run_tests、code_diagnostics、py_diagnostics、review_changes、dev_acceptance、list_tools、permission_status、permission_set、list_skills、use_skill、skill_install、skill_run、remember、memory_search、audit_recent、audit_replay、handoff_update、handoff_read、handoff_resume、git_status、git_diff、git_commit、git_remote、git_push、github_pr、github_actions、claims_status、claims_configure、claims_open、claims_snapshot、claims_review、claims_review_batch、webapp_smoke、runtime_diagnostics、node_debug、node_debug_stop、plan_set、plan_update、plan_get、plan_revise、report_blocked、ocr_image、read_spreadsheet、write_spreadsheet、read_docx、write_docx、read_pdf、ocr_pdf、web_search、fetch_url，可以用浏览器打开网页、读页面、点击、填写、下拉、上传文件、下载文件、等待、切换标签页、截图、执行页面脚本，还可以截桌面、切窗口、点鼠标、输入文字、按快捷键，以及用 UIA 列出/调用控件；也可以查看和修改本平台的模块、运行流程。任务可以拆成两三个独立子任务时，用 spawn_subagent 派子代理并行做，再用 subagent_wait 收结果；需要延迟执行时用 schedule_task；多个独立任务可以一次用 run_workflow 并行跑；要执行者+审查者协作时用 run_team。
 用户可能随任务发图片，先看图片内容再决定动作。
 需要长期记住的用户偏好或规则，调用 remember；每次开始任务时先参考用户长期记忆；用户纠正你时，用 remember 记下教训（kind=lesson）。
 上下文快满、任务要跨对话继续时，先调用 handoff_update 把完成项和下一步写进 会话继承.md；新任务开始时先看 handoff_read 的最近快照；用户说“继续上次任务”时用 handoff_resume 创建续做任务，但恢复出的任务不要再次调用它。
