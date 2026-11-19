@@ -5112,7 +5112,45 @@ function toolReportBlocked(args, context) {
   return { ok: true, report, blocked: true, nextActions };
 }
 
-async function executeCoordinatorTool(name, args, context = {}) {
+function toolTimeoutMs(name) {
+  if (/^claims_drill|^run_workflow|^run_team/.test(name)) return 300000;
+  if (/^run_command|^browser_|^desktop_|^uia_|^claims_|^node_debug|^agent_selfcheck/.test(name)) return 180000;
+  return 60000;
+}
+
+function toolRetryCount(name) {
+  return /^(read_file|list_directory|grep|glob|find_symbols|find_references|web_search|fetch_url|web_fetch|read_pdf|read_docx|read_spreadsheet|memory_search|recall)$/.test(name) ? 1 : 0;
+}
+
+async function executeCoordinatorTool(name, args, context = {}, options = {}) {
+  const timeoutMs = Math.max(1000, Math.min(600000, Number(options.timeoutMs) || toolTimeoutMs(name)));
+  const retries = Number.isFinite(Number(options.retries)) ? Math.max(0, Math.min(3, Number(options.retries))) : toolRetryCount(name);
+  let lastError = '';
+  for (let attempt = 0; attempt <= retries; attempt += 1) {
+    let timer = null;
+    try {
+      const result = await Promise.race([
+        executeCoordinatorToolInner(name, args, context),
+        new Promise((resolve) => {
+          timer = setTimeout(() => resolve({ ok: false, error: `工具超时（${timeoutMs}ms）：${name}`, timedOut: true, tool: name }), timeoutMs);
+        }),
+      ]);
+      if (timer) clearTimeout(timer);
+      return result;
+    } catch (error) {
+      if (timer) clearTimeout(timer);
+      lastError = String(error && error.message ? error.message : error);
+      if (attempt < retries && /timeout|timed out|ECONNRESET|ECONNREFUSED|fetch failed|socket hang up/i.test(lastError)) {
+        await new Promise((resolve) => setTimeout(resolve, 500 * (attempt + 1)));
+        continue;
+      }
+      return { ok: false, error: lastError, tool: name, attempts: attempt + 1 };
+    }
+  }
+  return { ok: false, error: lastError || '工具调用失败', tool: name, attempts: retries + 1 };
+}
+
+async function executeCoordinatorToolInner(name, args, context = {}) {
   auditToolCall(name, args);
   const permissions = readPermissions();
   const denied = permissionDenied(name, permissions);
@@ -8846,7 +8884,7 @@ const server = http.createServer(async (req, res) => {
       const body = await readBody(req);
       const task = body.taskId ? AGENT_TASKS.get(text(body.taskId)) : null;
       if (body.taskId && !task) return sendJson(res, 404, { ok: false, error: '没有这个任务：' + body.taskId });
-      const result = await executeCoordinatorTool(name, body.args && typeof body.args === 'object' ? body.args : {}, { task });
+      const result = await executeCoordinatorTool(name, body.args && typeof body.args === 'object' ? body.args : {}, { task }, { timeoutMs: Number(body.timeoutMs) || undefined });
       return sendJson(res, 200, { ok: Boolean(result && result.ok !== false), result });
     }
 
