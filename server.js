@@ -5633,7 +5633,7 @@ function toolActionLabel(name, result) {
     return result.restored ? `记忆已恢复：${result.from || ''}` : `记忆备份：${result.count || 0} 个`;
   }
   if (name === 'agent_alert_fix') {
-    if (result.confirmed) return `告警修复：执行 ${(result.done || []).length} 项，剩余告警 ${(result.after || []).length}`;
+    if (result.confirmed) return `告警修复：执行 ${(result.done || []).length} 项，剩余告警 ${(result.after || []).length}${result.writtenTask ? '，已写回演练任务' : ''}`;
     if (result.canceled) return '已取消告警修复';
     return `告警修复预览：${(result.actions || []).length} 项`;
   }
@@ -6107,7 +6107,19 @@ function toolAgentAlertFix(args) {
     }
     try { fs.rmSync(AGENT_ALERT_FIX_PENDING, { force: true }); } catch (error) { /* ignore */ }
     const after = toolAgentTrend();
-    return { ok: true, confirmed: true, done, before: before.alerts, after: after.alerts, afterHigh: after.highAlerts || [] };
+    let writtenTask = '';
+    const drillTask = Array.from(AGENT_TASKS.values())
+      .filter((task) => String(task.goal || '').startsWith('每日理赔演练'))
+      .sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')))[0];
+    if (drillTask) {
+      drillTask.answer = `${drillTask.answer || ''}\n\n告警修复：执行 ${done.length} 项；剩余告警 ${(after.alerts || []).length} 条。`;
+      drillTask.steps = drillTask.steps || [];
+      drillTask.steps.push({ type: 'thought', text: `告警修复完成：${done.join('；') || '无动作'}`, time: nowIso() });
+      drillTask.updatedAt = nowIso();
+      saveAgentTasks();
+      writtenTask = drillTask.id;
+    }
+    return { ok: true, confirmed: true, done, before: before.alerts, after: after.alerts, afterHigh: after.highAlerts || [], writtenTask };
   }
   const trend = toolAgentTrend();
   const actions = [];
