@@ -1680,6 +1680,10 @@ function runClaimsDrillNow(trigger = 'manual') {
   let errorMessage = '';
   try {
     result = toolClaimsDrill({ confirmDecision: false });
+    const trendBefore = toolAgentTrend();
+    const highAlerts = trendBefore.highAlerts || [];
+    let alertFix = null;
+    if (highAlerts.length) alertFix = toolAgentAlertFix({ action: 'preview' });
     const dashboard = toolAgentDashboard();
     text = [
       `理赔演练完成（${trigger}）`,
@@ -1688,6 +1692,7 @@ function runClaimsDrillNow(trigger = 'manual') {
       `- 总索引：${result.index}`,
       `- Agent总览：${dashboard.report}`,
       `- 汇总：${result.summary.total} 件，高风险 ${result.summary.high} 件；规则对比变化 ${result.summary.changed} 件，金额差 ${result.summary.amountDiff}`,
+      ...(highAlerts.length ? [`- 高优先级告警：${highAlerts.length} 条；修复动作 ${alertFix && alertFix.actions ? alertFix.actions.length : 0} 项；确认码：${alertFix && alertFix.token ? alertFix.token : '无'}`] : ['- 高优先级告警：无']),
       '- 处置只预览，未确认；不连接真实系统，不提交。',
     ].join('\n');
   } catch (error) {
