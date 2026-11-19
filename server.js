@@ -43,6 +43,7 @@ const RUNS_FILE = path.join(DATA, '运行记录.json');
 const AGENT_TASKS_FILE = path.join(DATA, 'agent任务.json');
 const TASK_ARCHIVE_DIR = path.join(DATA, '任务归档');
 const MAINTENANCE_FILE = path.join(DATA, '运维配置.json');
+const AGENT_HEALTH_HISTORY = path.join(DATA, 'Agent体检历史.jsonl');
 const DEFAULT_MAINTENANCE = { taskKeep: 100, archiveKeepDays: 30, backupKeepDays: 30, backupMaxMB: 200, memoryBackupKeep: 10 };
 const AGENT_MEMORY_FILE = path.join(DATA, 'agent记忆.md');
 const AGENT_RULES_FILE = path.join(DATA, 'agent行为准则.md');
@@ -5424,21 +5425,42 @@ function toolAgentHealth() {
   }
   const passed = checks.filter((check) => check.ok).length;
   const score = Math.round(passed / checks.length * 100);
+  const history = [];
+  try {
+    const rawHistory = fs.readFileSync(AGENT_HEALTH_HISTORY, 'utf8');
+    for (const line of rawHistory.split(/\r?\n/)) {
+      if (!line.trim()) continue;
+      try { history.push(JSON.parse(line)); } catch (error) { /* ignore */ }
+    }
+  } catch (error) { /* ignore */ }
+  const previous = history[history.length - 1] || null;
+  const delta = previous ? score - Number(previous.score || 0) : 0;
+  const record = { at: nowIso(), score, passed, total: checks.length, failed: checks.filter((check) => !check.ok).map((check) => check.name) };
+  try {
+    fs.mkdirSync(DATA, { recursive: true });
+    fs.appendFileSync(AGENT_HEALTH_HISTORY, JSON.stringify(record) + '\n', 'utf8');
+  } catch (error) { /* ignore */ }
+  history.push(record);
   const lines = [
     '# Agent 能力体检',
     '',
     `生成时间：${nowIso()}`,
     `通过：${passed}/${checks.length}（${score}%）`,
+    previous ? `较上次：${delta >= 0 ? '+' : ''}${delta} 分` : '较上次：首次记录',
     '',
     '## 明细',
     '',
     ...checks.map((check) => `- ${check.ok ? '通过' : '异常'} ${check.name}：${check.detail}`),
     '',
+    '## 最近记录',
+    '',
+    ...history.slice(-7).map((item) => `- ${item.at}：${item.score} 分（${item.passed}/${item.total}）`),
+    '',
     '> 只检查本机运行环境和关键文件，不连接真实理赔系统。',
   ];
   const report = path.join(DATA, 'Agent能力体检.md');
   fs.writeFileSync(report, lines.join('\n'), 'utf8');
-  return { ok: true, report, passed, total: checks.length, score, checks };
+  return { ok: true, report, passed, total: checks.length, score, delta, previous, history: history.slice(-7), checks };
 }
 
 function toolMemoryRestore(args) {
