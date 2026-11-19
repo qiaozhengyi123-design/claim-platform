@@ -43,7 +43,7 @@ const RUNS_FILE = path.join(DATA, '运行记录.json');
 const AGENT_TASKS_FILE = path.join(DATA, 'agent任务.json');
 const TASK_ARCHIVE_DIR = path.join(DATA, '任务归档');
 const MAINTENANCE_FILE = path.join(DATA, '运维配置.json');
-const DEFAULT_MAINTENANCE = { taskKeep: 100, archiveKeepDays: 30 };
+const DEFAULT_MAINTENANCE = { taskKeep: 100, archiveKeepDays: 30, backupKeepDays: 30 };
 const AGENT_MEMORY_FILE = path.join(DATA, 'agent记忆.md');
 const AGENT_RULES_FILE = path.join(DATA, 'agent行为准则.md');
 const AGENT_RULES_SOURCE = path.join(ROOT, '源码', 'Agent行为准则.md');
@@ -1676,14 +1676,34 @@ function readMaintenance() {
 }
 
 function toolMaintenance(args) {
-  if (text(args.action || 'get') === 'set') {
-    const next = { ...readMaintenance() };
+  const action = text(args.action || 'get');
+  const config = readMaintenance();
+  if (action === 'cleanup') {
+    const days = Math.max(1, Math.min(3650, Number(args.days) || Number(config.backupKeepDays) || 30));
+    const cutoff = Date.now() - days * 24 * 60 * 60 * 1000;
+    const entries = fs.existsSync(BACKUP_DIR) ? fs.readdirSync(BACKUP_DIR) : [];
+    const oldFiles = entries.filter((name) => {
+      const match = name.match(/(\d{4}-\d{2}-\d{2})/);
+      const time = match ? new Date(match[1] + 'T00:00:00').getTime() : fs.statSync(path.join(BACKUP_DIR, name)).mtimeMs;
+      return time < cutoff;
+    });
+    const deleted = [];
+    if (args.confirm) {
+      for (const name of oldFiles) {
+        try { fs.rmSync(path.join(BACKUP_DIR, name), { recursive: true, force: true }); deleted.push(name); } catch (error) { /* ignore */ }
+      }
+    }
+    return { ok: true, dryRun: !args.confirm, days, oldFiles, deleted, dir: BACKUP_DIR };
+  }
+  if (action === 'set') {
+    const next = { ...config };
     if (args.taskKeep !== undefined) next.taskKeep = Math.max(1, Math.min(1000, Number(args.taskKeep) || 100));
     if (args.archiveKeepDays !== undefined) next.archiveKeepDays = Math.max(1, Math.min(3650, Number(args.archiveKeepDays) || 30));
+    if (args.backupKeepDays !== undefined) next.backupKeepDays = Math.max(1, Math.min(3650, Number(args.backupKeepDays) || 30));
     writeJson(MAINTENANCE_FILE, next);
     return { ok: true, config: next, file: MAINTENANCE_FILE };
   }
-  return { ok: true, config: readMaintenance(), file: MAINTENANCE_FILE };
+  return { ok: true, config, file: MAINTENANCE_FILE };
 }
 
 function archiveAgentTasks(keep = 100) {
@@ -3451,9 +3471,12 @@ const COORDINATOR_TOOLS = [
       parameters: {
         type: 'object',
         properties: {
-          action: { type: 'string', enum: ['get', 'set'] },
+          action: { type: 'string', enum: ['get', 'set', 'cleanup'] },
           taskKeep: { type: 'number' },
           archiveKeepDays: { type: 'number' },
+          backupKeepDays: { type: 'number' },
+          days: { type: 'number' },
+          confirm: { type: 'boolean' },
         },
       },
     },
@@ -4979,7 +5002,10 @@ function toolActionLabel(name, result) {
     if (result.scheduled) return `已排期待处置任务：${result.taskId || ''}`;
     return `案件处置记录：${result.count || 0} 条`;
   }
-  if (name === 'maintenance') return `运维配置：保留 ${result.config ? result.config.taskKeep : 0} 条，归档 ${result.config ? result.config.archiveKeepDays : 0} 天`;
+  if (name === 'maintenance') {
+    if (result.oldFiles) return `备份清理：${result.oldFiles.length} 个旧备份${result.dryRun ? '（预览）' : '已处理'}`;
+    return `运维配置：保留 ${result.config ? result.config.taskKeep : 0} 条，归档 ${result.config ? result.config.archiveKeepDays : 0} 天，备份 ${result.config ? result.config.backupKeepDays : 0} 天`;
+  }
   if (name === 'task_report') return `任务报告：${result.count || 0} 条`;
   if (name === 'task_archive') {
     if (result.oldFiles) return `归档清理：${result.oldFiles.length} 个旧文件${result.dryRun ? '（预览）' : '已处理'}`;
