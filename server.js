@@ -5892,7 +5892,14 @@ function toolAgentDashboard() {
   ];
   const report = path.join(DATA, 'Agent总览.md');
   fs.writeFileSync(report, lines.join('\n'), 'utf8');
-  return { ok: true, report, health: { score: health.score, failed: health.failed || [] }, skills: { total: skills.total, cleanupCandidates: skills.cleanupCandidates || [] }, claims: { missing: claims.missing || [], alert: claims.alert, lastDrill }, tasks: { count: tasks.count, counts: tasks.counts || {} } };
+  let archive = '';
+  try {
+    const dir = path.join(DATA, 'Agent总览归档');
+    fs.mkdirSync(dir, { recursive: true });
+    archive = path.join(dir, `Agent总览-${today()}.md`);
+    fs.writeFileSync(archive, lines.join('\n'), 'utf8');
+  } catch (error) { /* ignore */ }
+  return { ok: true, report, archive, health: { score: health.score, failed: health.failed || [] }, skills: { total: skills.total, cleanupCandidates: skills.cleanupCandidates || [] }, claims: { missing: claims.missing || [], alert: claims.alert, lastDrill }, tasks: { count: tasks.count, counts: tasks.counts || {} } };
 }
 
 function toolAgentHealth() {
