@@ -3701,6 +3701,8 @@ function toolPlanSet(args, context) {  const task = context && context.task;
     .slice(0, 20);
   if (!steps.length) return { ok: false, error: '缺少计划步骤' };
   task.plan = steps.map((step, index) => ({ index: index + 1, text: step, status: 'pending' }));
+  task.autoStuck = 0;
+  task.lastAutoPending = steps.length;
   saveAgentTasks();
   return { ok: true, taskId: task.id, plan: task.plan };
 }
@@ -3714,6 +3716,8 @@ function toolPlanUpdate(args, context) {
   if (status === 'done' && !note) return { ok: false, error: '标 done 必须写 note，说明证据（文件/命令/结果）' };
   task.plan[index - 1].status = status;
   if (note) task.plan[index - 1].note = note.slice(0, 500);
+  task.autoStuck = 0;
+  task.lastAutoPending = task.plan.filter((item) => item.status !== 'done' && item.status !== 'skipped').length;
   saveAgentTasks();
   return { ok: true, taskId: task.id, plan: task.plan, pending: task.plan.filter((item) => item.status !== 'done' && item.status !== 'skipped').length };
 }
@@ -3740,6 +3744,8 @@ function toolPlanRevise(args, context) {
   if (!steps.length) return { ok: false, error: '修正计划缺少新步骤' };
   task.plan = steps.map((step, index) => ({ index: index + 1, text: step, status: 'pending' }));
   task.planRevision = { reason: reason.slice(0, 500), at: nowIso() };
+  task.autoStuck = 0;
+  task.lastAutoPending = steps.length;
   saveAgentTasks();
   return { ok: true, taskId: task.id, reason: task.planRevision.reason, plan: task.plan };
 }
@@ -4683,6 +4689,15 @@ async function runAgentTask(task, options = {}) {
           : [];
         const autoCount = Number(task.autoContinueCount) || 0;
         if (pendingSteps.length && autoCount < 8 && !task.cancelRequested) {
+          task.autoStuck = Number(task.lastAutoPending) === pendingSteps.length ? (Number(task.autoStuck) || 0) + 1 : 0;
+          task.lastAutoPending = pendingSteps.length;
+          if (task.autoStuck >= 3) {
+            task.status = 'error';
+            task.answer = `连续 3 次自动催办仍没有进展，卡在：${pendingSteps.map((step) => step.text).join('；')}。需要换方法或补充信息。`;
+            task.steps.push({ type: 'thought', text: task.answer, time: nowIso() });
+            saveAgentTasks();
+            break;
+          }
           task.autoContinueCount = autoCount + 1;
           task.steps.push({
             type: 'thought',
@@ -4696,6 +4711,11 @@ async function runAgentTask(task, options = {}) {
           });
           saveAgentTasks();
           continue;
+        }
+        if (pendingSteps.length) {
+          task.status = 'error';
+          task.answer = `任务还没完成，计划还剩 ${pendingSteps.length} 步：${pendingSteps.map((step) => step.text).join('；')}。`;
+          break;
         }
         task.status = 'done';
         task.answer = cleanModelText(content || message.reasoning_content || '任务完成。');
