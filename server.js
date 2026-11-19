@@ -1085,6 +1085,60 @@ async function toolGitPush(args) {
   }
 }
 
+async function toolGithubPr(args) {
+  const repo = text(args.repo);
+  const title = text(args.title);
+  const head = text(args.head);
+  const base = text(args.base || 'main');
+  const token = text(args.token || process.env.GITHUB_TOKEN || '');
+  if (!repo || !title || !head) return { ok: false, error: '缺少 repo/title/head' };
+  if (!token) return { ok: false, error: '创建 PR 需要 token；传 token 或设置 GITHUB_TOKEN' };
+  try {
+    const response = await fetch(`https://api.github.com/repos/${repo}/pulls`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        Accept: 'application/vnd.github+json',
+        'Content-Type': 'application/json',
+        'User-Agent': 'local-agent',
+      },
+      body: JSON.stringify({ title, head, base, body: text(args.body) }),
+    });
+    const data = await response.json().catch(() => ({}));
+    return { ok: response.ok, status: response.status, url: data.html_url || '', message: data.message || '' };
+  } catch (error) {
+    return { ok: false, error: String(error.message || error) };
+  }
+}
+
+async function toolRuntimeDiagnostics() {
+  const result = {
+    ok: true,
+    node: process.version,
+    pid: process.pid,
+    port: PORT,
+    root: ROOT,
+    python: findPythonPath(),
+    appProcess: null,
+    health: null,
+    crashTail: [],
+    startupTail: [],
+  };
+  try {
+    const response = await fetch(`http://127.0.0.1:${PORT}/api/health`);
+    result.health = await response.json();
+  } catch (error) { result.health = { ok: false, error: String(error.message || error) }; }
+  try {
+    const textLog = fs.readFileSync(path.join(DATA, '启动日志.txt'), 'utf8');
+    result.startupTail = textLog.split(/\r?\n/).filter(Boolean).slice(-8);
+  } catch (error) { /* ignore */ }
+  try {
+    const crash = fs.readFileSync(CRASH_LOG, 'utf8');
+    result.crashTail = crash.split(/\r?\n/).filter(Boolean).slice(-12);
+  } catch (error) { /* ignore */ }
+  return result;
+}
+
 function toolListTools() {
   return {
     ok: true,
@@ -1926,6 +1980,33 @@ const COORDINATOR_TOOLS = [
   {
     type: 'function',
     function: {
+      name: 'github_pr',
+      description: '用 GitHub API 创建 Pull Request；需要 repo/title/head/token',
+      parameters: {
+        type: 'object',
+        properties: {
+          repo: { type: 'string' },
+          title: { type: 'string' },
+          head: { type: 'string' },
+          base: { type: 'string' },
+          body: { type: 'string' },
+          token: { type: 'string' },
+        },
+        required: ['repo', 'title', 'head'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'runtime_diagnostics',
+      description: '检查本地服务健康、端口、启动日志和崩溃日志，用于调试',
+      parameters: { type: 'object', properties: {} },
+    },
+  },
+  {
+    type: 'function',
+    function: {
       name: 'write_file',
       description: '写入或追加本机文件，自动创建目录；覆盖已有文件前会备份到 数据/文件备份',
       parameters: {
@@ -2738,6 +2819,12 @@ async function executeCoordinatorTool(name, args, context = {}) {
     toolLog(name, { path: resolveToolPath(args.path || ROOT), remote: args.remote, ref: args.ref }, { ok: result.ok, error: result.error });
     return result;
   }
+  if (name === 'github_pr') {
+    const result = await toolGithubPr(args);
+    toolLog(name, { repo: args.repo, head: args.head, base: args.base }, { ok: result.ok, status: result.status, error: result.error });
+    return result;
+  }
+  if (name === 'runtime_diagnostics') return toolRuntimeDiagnostics();
   if (name === 'write_file') {
     const result = toolWriteFile(args);
     toolLog(name, { path: resolveToolPath(args.path), bytes: result.bytes, mode: args.mode || 'overwrite' }, result);
@@ -2944,6 +3031,8 @@ function toolActionLabel(name, result) {
   if (name === 'git_commit') return result.ok ? '已提交 Git' : 'Git 提交失败';
   if (name === 'git_remote') return `Git 远端：${(result.remotes || []).length} 个`;
   if (name === 'git_push') return result.ok ? '已推送 Git' : 'Git 推送失败';
+  if (name === 'github_pr') return result.ok ? `已创建 PR：${result.url || ''}` : 'PR 创建失败';
+  if (name === 'runtime_diagnostics') return `运行时诊断：${result.health && result.health.ok ? '服务正常' : '服务异常'}`;
   if (name === 'write_file') return `写入了 ${result.path || ''}`;
   if (name === 'delete_path') return `删除并备份了 ${result.path || ''}`;
   if (name === 'run_command') return `执行了命令：${String(result.command || '').slice(0, 60)}`;
@@ -3105,7 +3194,7 @@ function appendAgentMemory(text) {
 }
 
 const AGENT_SYSTEM = `你叫「我」，是用户自己的本地通用 Agent，运行在用户的 Windows 电脑上。目标是把用户交代的事情真正做完，不是只给建议。
-你可以使用工具：list_directory、search_files、read_file、write_file、delete_path、run_command、repo_map、find_symbols、outline_file、find_references、run_checks、code_diagnostics、review_changes、list_tools、permission_status、permission_set、list_skills、use_skill、audit_recent、git_status、git_diff、git_commit、git_remote、git_push、ocr_image、read_spreadsheet、write_spreadsheet、read_docx、write_docx、read_pdf、ocr_pdf、web_search、fetch_url，可以用浏览器打开网页、读页面、点击、填写、下拉、上传文件、下载文件、等待、切换标签页、截图、执行页面脚本，还可以截桌面、切窗口、点鼠标、输入文字、按快捷键，也可以查看和修改本平台的模块、运行流程。任务可以拆成两三个独立子任务时，用 spawn_subagent 派子代理并行做，再用 subagent_wait 收结果；需要延迟执行时用 schedule_task；多个独立任务可以一次用 run_workflow 并行跑。
+你可以使用工具：list_directory、search_files、read_file、write_file、delete_path、run_command、repo_map、find_symbols、outline_file、find_references、run_checks、code_diagnostics、review_changes、list_tools、permission_status、permission_set、list_skills、use_skill、audit_recent、git_status、git_diff、git_commit、git_remote、git_push、github_pr、runtime_diagnostics、ocr_image、read_spreadsheet、write_spreadsheet、read_docx、write_docx、read_pdf、ocr_pdf、web_search、fetch_url，可以用浏览器打开网页、读页面、点击、填写、下拉、上传文件、下载文件、等待、切换标签页、截图、执行页面脚本，还可以截桌面、切窗口、点鼠标、输入文字、按快捷键，也可以查看和修改本平台的模块、运行流程。任务可以拆成两三个独立子任务时，用 spawn_subagent 派子代理并行做，再用 subagent_wait 收结果；需要延迟执行时用 schedule_task；多个独立任务可以一次用 run_workflow 并行跑。
 用户可能随任务发图片，先看图片内容再决定动作。
 需要长期记住的用户偏好或规则，调用 remember；每次开始任务时先参考用户长期记忆。
 全盘路径都可以操作；覆盖已有文件或删除前会自动备份到 数据/文件备份，操作会记录在 数据/文件操作日志.txt。
