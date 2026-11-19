@@ -3392,6 +3392,17 @@ const COORDINATOR_TOOLS = [
   {
     type: 'function',
     function: {
+      name: 'skill_panel',
+      description: '生成技能面板：状态、推荐次数、使用率、本次推荐分和理由',
+      parameters: {
+        type: 'object',
+        properties: { goal: { type: 'string' } },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
       name: 'skill_prune',
       description: '列出从未使用的 skill，确认后备份并删除；默认只预览',
       parameters: {
@@ -5166,6 +5177,7 @@ async function executeCoordinatorTool(name, args, context = {}) {
   if (name === 'skill_validate') return toolSkillValidate(args);
   if (name === 'skill_suggest') return toolSkillSuggest(args);
   if (name === 'skill_stats') return toolSkillStats();
+  if (name === 'skill_panel') return toolSkillPanel(args);
   if (name === 'skill_prune') return toolSkillPrune(args, context);
   if (name === 'audit_recent') return toolAuditRecent(args);
   if (name === 'audit_replay') return toolAuditReplay(args);
@@ -5483,6 +5495,7 @@ function toolActionLabel(name, result) {
   if (name === 'skill_validate') return `skill 验证：${result.name || ''}，${result.steps || 0} 步`;
   if (name === 'skill_suggest') return `推荐技能：${(result.suggestions || []).map((item) => item.name).join('、') || '无'}`;
   if (name === 'skill_stats') return `技能使用：${result.total || 0} 项，${(result.unused || []).length} 项未用`;
+  if (name === 'skill_panel') return `技能面板：${result.total || 0} 项`;
   if (name === 'skill_prune') {
     if (result.confirmed) return `已清理 skill：${(result.removed || []).length} 项${result.blocked && result.blocked.length ? '，跳过 ' + result.blocked.length + ' 项被引用' : ''}`;
     if (result.canceled) return '已取消 skill 清理';
@@ -6273,6 +6286,36 @@ function toolSkillValidate(args) {
   return { ok: true, name, file, status: 'validated', steps: steps.length };
 }
 
+function toolSkillPanel(args) {
+  const stats = toolSkillStats();
+  const goal = text(args.goal);
+  const suggestions = goal ? suggestSkills(goal, 5) : [];
+  const rows = (stats.rows || []).map((row) => {
+    const suggested = suggestions.find((item) => item.name === row.name);
+    return {
+      ...row,
+      status: suggested ? suggested.status : 'validated',
+      recommendScore: suggested ? suggested.score : null,
+      reasons: suggested ? suggested.reasons : [],
+    };
+  });
+  const lines = [
+    '# 技能面板',
+    '',
+    `生成时间：${nowIso()}`,
+    ...(goal ? [`目标：${goal}`] : []),
+    '',
+    '| 技能 | 状态 | 推荐次数 | 使用次数 | 使用率 | 本次推荐分 | 理由 |',
+    '| --- | --- | --- | --- | --- | --- | --- |',
+    ...rows.map((row) => `| ${row.name} | ${row.status} | ${row.suggested} | ${row.uses} | ${row.useRate === null ? '-' : row.useRate + '%'} | ${row.recommendScore === null ? '-' : row.recommendScore} | ${(row.reasons || []).join('；') || '-'} |`),
+    '',
+    '> 推荐分仅在给出目标时计算；使用率来自本地 use_skill / skill_run。',
+  ];
+  const report = path.join(DATA, '技能面板.md');
+  fs.writeFileSync(report, lines.join('\n'), 'utf8');
+  return { ok: true, report, goal, total: rows.length, rows };
+}
+
 function toolSkillStats() {
   const skills = skillCatalog();
   const usage = readJson(SKILL_USAGE_FILE, []);
@@ -6440,7 +6483,7 @@ function toolMemorySearch(args) {
 }
 
 const AGENT_SYSTEM = `你叫「我」，是用户自己的本地通用 Agent，运行在用户的 Windows 电脑上。目标是把用户交代的事情真正做完，不是只给建议。
-你可以使用工具：list_directory、search_files、read_file、write_file、delete_path、run_command、repo_map、find_symbols、outline_file、find_references、ts_intel、run_checks、run_tests、code_diagnostics、py_diagnostics、review_changes、dev_acceptance、list_tools、permission_status、permission_set、list_skills、use_skill、skill_suggest、skill_stats、skill_prune、skill_install、skill_run、skill_create、skill_validate、remember、memory_search、memory_maintain、memory_conflicts、memory_edit、memory_restore、agent_health、agent_repair、agent_selfcheck、audit_recent、audit_replay、handoff_update、handoff_read、handoff_resume、git_status、git_diff、git_commit、git_remote、git_push、github_pr、github_actions、claims_status、claims_rules、claims_configure、claims_open、claims_snapshot、claims_review、claims_review_batch、claims_report、claims_index、claims_drill、claims_schedule、claims_compare、claims_decision、task_report、task_archive、maintenance、backup_audit、webapp_smoke、runtime_diagnostics、node_debug、node_debug_stop、plan_set、plan_update、plan_get、plan_revise、report_blocked、ocr_image、read_spreadsheet、write_spreadsheet、read_docx、write_docx、read_pdf、ocr_pdf、web_search、fetch_url，可以用浏览器打开网页、读页面、点击、填写、下拉、上传文件、下载文件、等待、切换标签页、截图、执行页面脚本，还可以截桌面、切窗口、点鼠标、输入文字、按快捷键，以及用 UIA 列出/调用控件；也可以查看和修改本平台的模块、运行流程。任务可以拆成两三个独立子任务时，用 spawn_subagent 派子代理并行做，再用 subagent_wait 收结果；需要延迟执行时用 schedule_task；多个独立任务可以一次用 run_workflow 并行跑；要执行者+审查者协作时用 run_team。skill_run 缺依赖时先看 nativeAlternatives，优先用平台已有工具，不够再安装。
+你可以使用工具：list_directory、search_files、read_file、write_file、delete_path、run_command、repo_map、find_symbols、outline_file、find_references、ts_intel、run_checks、run_tests、code_diagnostics、py_diagnostics、review_changes、dev_acceptance、list_tools、permission_status、permission_set、list_skills、use_skill、skill_suggest、skill_stats、skill_panel、skill_prune、skill_install、skill_run、skill_create、skill_validate、remember、memory_search、memory_maintain、memory_conflicts、memory_edit、memory_restore、agent_health、agent_repair、agent_selfcheck、audit_recent、audit_replay、handoff_update、handoff_read、handoff_resume、git_status、git_diff、git_commit、git_remote、git_push、github_pr、github_actions、claims_status、claims_rules、claims_configure、claims_open、claims_snapshot、claims_review、claims_review_batch、claims_report、claims_index、claims_drill、claims_schedule、claims_compare、claims_decision、task_report、task_archive、maintenance、backup_audit、webapp_smoke、runtime_diagnostics、node_debug、node_debug_stop、plan_set、plan_update、plan_get、plan_revise、report_blocked、ocr_image、read_spreadsheet、write_spreadsheet、read_docx、write_docx、read_pdf、ocr_pdf、web_search、fetch_url，可以用浏览器打开网页、读页面、点击、填写、下拉、上传文件、下载文件、等待、切换标签页、截图、执行页面脚本，还可以截桌面、切窗口、点鼠标、输入文字、按快捷键，以及用 UIA 列出/调用控件；也可以查看和修改本平台的模块、运行流程。任务可以拆成两三个独立子任务时，用 spawn_subagent 派子代理并行做，再用 subagent_wait 收结果；需要延迟执行时用 schedule_task；多个独立任务可以一次用 run_workflow 并行跑；要执行者+审查者协作时用 run_team。skill_run 缺依赖时先看 nativeAlternatives，优先用平台已有工具，不够再安装。
 用户可能随任务发图片，先看图片内容再决定动作。
 需要长期记住的用户偏好或规则，调用 remember；硬偏好/硬规则用 priority=P1，一般经验 P2，临时进度 P3；每次开始任务时先参考用户长期记忆；用户纠正你时，用 remember 记下教训（kind=lesson）。
 上下文快满、任务要跨对话继续时，先调用 handoff_update 把完成项和下一步写进 会话继承.md；新任务开始时先看 handoff_read 的最近快照；用户说“继续上次任务”时用 handoff_resume 创建续做任务，但恢复出的任务不要再次调用它。
