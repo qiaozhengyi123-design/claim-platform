@@ -1537,6 +1537,58 @@ function toolHandoffUpdate(args) {
   return { ok: true, path: file, backup, appended: block.trim(), bytes: Buffer.byteLength(block, 'utf8') };
 }
 
+function toolClaimsReport(args) {
+  const dir = resolveToolPath(args.path || path.join(ROOT, '案例'));
+  if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) return { ok: false, error: '目录不存在：' + dir };
+  const files = fs.readdirSync(dir).filter((name) => name.toLowerCase().endsWith('.json')).sort();
+  const results = files.map((name) => {
+    const result = toolClaimsReview({ path: path.join(dir, name) });
+    return { file: name, ...result };
+  });
+  const summary = {
+    total: results.length,
+    high: results.filter((item) => item.risk === '高').length,
+    medium: results.filter((item) => item.risk === '中').length,
+    low: results.filter((item) => item.risk === '低').length,
+  };
+  const lines = [
+    '# 理赔初审演练报告',
+    '',
+    `生成时间：${nowIso()}`,
+    `案件目录：${dir}`,
+    '',
+    '## 汇总',
+    '',
+    `- 总件数：${summary.total}`,
+    `- 高风险：${summary.high}`,
+    `- 中风险：${summary.medium}`,
+    `- 低风险：${summary.low}`,
+    '',
+    '## 逐案意见',
+    '',
+  ];
+  for (const item of results) {
+    lines.push(`### ${item.file}`);
+    lines.push('');
+    lines.push(`- 案件号：${item.caseNo || '未知'}`);
+    lines.push(`- 被保险人：${item.insured || '未知'}`);
+    lines.push(`- 风险：${item.risk || '未知'}`);
+    lines.push(`- 结论：${item.conclusion || ''}`);
+    lines.push(`- 票据合计：${item.totalInvoice || 0}`);
+    if (item.failed) {
+      lines.push('- 需关注：');
+      for (const check of item.checks.filter((row) => !row.ok)) lines.push(`  - ${check.name}：${check.detail}`);
+    } else {
+      lines.push('- 需关注：无');
+    }
+    lines.push('');
+  }
+  lines.push('> 本报告是本地演练结果，不连接真实理赔系统，也不自动提交。');
+  const report = path.join(DATA, '案件初审报告.md');
+  fs.writeFileSync(report, lines.join('\n'), 'utf8');
+  return { ok: true, dir, report, summary, results };
+}
+
 async function toolCodeDiagnostics(args) {
   const root = resolveToolPath(args.path || ROOT);
   const limit = Math.max(1, Math.min(80, Number(args.limit) || 30));
@@ -1813,8 +1865,7 @@ function toolClaimsReview(args) {
   };
 }
 
-function toolClaimsReviewBatch(args) {
-  const dir = resolveToolPath(args.path || path.join(ROOT, '案例'));
+function toolClaimsReviewBatch(args) {  const dir = resolveToolPath(args.path || path.join(ROOT, '案例'));
   if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) return { ok: false, error: '目录不存在：' + dir };
   const files = fs.readdirSync(dir).filter((name) => name.toLowerCase().endsWith('.json'));
   const results = files.map((name) => {
@@ -2847,6 +2898,17 @@ const COORDINATOR_TOOLS = [
     function: {
       name: 'claims_review_batch',
       description: '批量审核 案例 目录下所有 JSON，汇总风险并写 数据/案件审核报告.json',
+      parameters: {
+        type: 'object',
+        properties: { path: { type: 'string' } },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'claims_report',
+      description: '把 案例 目录批量审成一份 Markdown 初审意见，写到 数据/案件初审报告.md',
       parameters: {
         type: 'object',
         properties: { path: { type: 'string' } },
@@ -4091,6 +4153,7 @@ async function executeCoordinatorTool(name, args, context = {}) {
   if (name === 'claims_snapshot') return toolClaimsSnapshot(args);
   if (name === 'claims_review') return toolClaimsReview(args);
   if (name === 'claims_review_batch') return toolClaimsReviewBatch(args);
+  if (name === 'claims_report') return toolClaimsReport(args);
   if (name === 'webapp_smoke') {
     const result = await toolWebappSmoke(args);
     toolLog(name, { url: args.url }, { ok: result.ok, title: result.title, errors: result.consoleErrors && result.consoleErrors.length });
@@ -4349,6 +4412,7 @@ function toolActionLabel(name, result) {
   if (name === 'claims_snapshot') return `读取理赔页面：${result.url || ''}`;
   if (name === 'claims_review') return `案件审核：风险${result.risk || ''}`;
   if (name === 'claims_review_batch') return `批量审核：${result.summary ? result.summary.total : 0} 件`;
+  if (name === 'claims_report') return `初审报告：${result.report || ''}`;
   if (name === 'webapp_smoke') return `网页测试：${result.title || ''}，控制台错误 ${(result.consoleErrors || []).length} 条`;
   if (name === 'runtime_diagnostics') return `运行时诊断：${result.health && result.health.ok ? '服务正常' : '服务异常'}`;
   if (name === 'node_debug') return `调试已启动：pid=${result.pid || ''}`;
@@ -4626,7 +4690,7 @@ function toolMemorySearch(args) {
 }
 
 const AGENT_SYSTEM = `你叫「我」，是用户自己的本地通用 Agent，运行在用户的 Windows 电脑上。目标是把用户交代的事情真正做完，不是只给建议。
-你可以使用工具：list_directory、search_files、read_file、write_file、delete_path、run_command、repo_map、find_symbols、outline_file、find_references、ts_intel、run_checks、run_tests、code_diagnostics、py_diagnostics、review_changes、dev_acceptance、list_tools、permission_status、permission_set、list_skills、use_skill、skill_install、skill_run、remember、memory_search、audit_recent、audit_replay、handoff_update、handoff_read、handoff_resume、git_status、git_diff、git_commit、git_remote、git_push、github_pr、github_actions、claims_status、claims_configure、claims_open、claims_snapshot、claims_review、claims_review_batch、webapp_smoke、runtime_diagnostics、node_debug、node_debug_stop、plan_set、plan_update、plan_get、plan_revise、report_blocked、ocr_image、read_spreadsheet、write_spreadsheet、read_docx、write_docx、read_pdf、ocr_pdf、web_search、fetch_url，可以用浏览器打开网页、读页面、点击、填写、下拉、上传文件、下载文件、等待、切换标签页、截图、执行页面脚本，还可以截桌面、切窗口、点鼠标、输入文字、按快捷键，以及用 UIA 列出/调用控件；也可以查看和修改本平台的模块、运行流程。任务可以拆成两三个独立子任务时，用 spawn_subagent 派子代理并行做，再用 subagent_wait 收结果；需要延迟执行时用 schedule_task；多个独立任务可以一次用 run_workflow 并行跑；要执行者+审查者协作时用 run_team。skill_run 缺依赖时先看 nativeAlternatives，优先用平台已有工具，不够再安装。
+你可以使用工具：list_directory、search_files、read_file、write_file、delete_path、run_command、repo_map、find_symbols、outline_file、find_references、ts_intel、run_checks、run_tests、code_diagnostics、py_diagnostics、review_changes、dev_acceptance、list_tools、permission_status、permission_set、list_skills、use_skill、skill_install、skill_run、remember、memory_search、audit_recent、audit_replay、handoff_update、handoff_read、handoff_resume、git_status、git_diff、git_commit、git_remote、git_push、github_pr、github_actions、claims_status、claims_configure、claims_open、claims_snapshot、claims_review、claims_review_batch、claims_report、webapp_smoke、runtime_diagnostics、node_debug、node_debug_stop、plan_set、plan_update、plan_get、plan_revise、report_blocked、ocr_image、read_spreadsheet、write_spreadsheet、read_docx、write_docx、read_pdf、ocr_pdf、web_search、fetch_url，可以用浏览器打开网页、读页面、点击、填写、下拉、上传文件、下载文件、等待、切换标签页、截图、执行页面脚本，还可以截桌面、切窗口、点鼠标、输入文字、按快捷键，以及用 UIA 列出/调用控件；也可以查看和修改本平台的模块、运行流程。任务可以拆成两三个独立子任务时，用 spawn_subagent 派子代理并行做，再用 subagent_wait 收结果；需要延迟执行时用 schedule_task；多个独立任务可以一次用 run_workflow 并行跑；要执行者+审查者协作时用 run_team。skill_run 缺依赖时先看 nativeAlternatives，优先用平台已有工具，不够再安装。
 用户可能随任务发图片，先看图片内容再决定动作。
 需要长期记住的用户偏好或规则，调用 remember；每次开始任务时先参考用户长期记忆；用户纠正你时，用 remember 记下教训（kind=lesson）。
 上下文快满、任务要跨对话继续时，先调用 handoff_update 把完成项和下一步写进 会话继承.md；新任务开始时先看 handoff_read 的最近快照；用户说“继续上次任务”时用 handoff_resume 创建续做任务，但恢复出的任务不要再次调用它。
