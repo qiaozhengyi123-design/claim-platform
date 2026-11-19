@@ -5121,7 +5121,7 @@ async function executeCoordinatorTool(name, args, context = {}) {
   }
   if (name === 'skill_suggest') return toolSkillSuggest(args);
   if (name === 'skill_stats') return toolSkillStats();
-  if (name === 'skill_prune') return toolSkillPrune(args);
+  if (name === 'skill_prune') return toolSkillPrune(args, context);
   if (name === 'audit_recent') return toolAuditRecent(args);
   if (name === 'audit_replay') return toolAuditReplay(args);
   if (name === 'handoff_update') return toolHandoffUpdate(args);
@@ -5436,9 +5436,9 @@ function toolActionLabel(name, result) {
   if (name === 'skill_suggest') return `推荐技能：${(result.suggestions || []).map((item) => item.name).join('、') || '无'}`;
   if (name === 'skill_stats') return `技能使用：${result.total || 0} 项，${(result.unused || []).length} 项未用`;
   if (name === 'skill_prune') {
-    if (result.confirmed) return `已清理 skill：${(result.removed || []).length} 项`;
+    if (result.confirmed) return `已清理 skill：${(result.removed || []).length} 项${result.blocked && result.blocked.length ? '，跳过 ' + result.blocked.length + ' 项被引用' : ''}`;
     if (result.canceled) return '已取消 skill 清理';
-    return `未使用 skill：${(result.unused || []).length} 项，待确认`;
+    return `未使用 skill：${(result.unused || []).length} 项待确认${result.protected && result.protected.length ? '，' + result.protected.length + ' 项被引用保护' : ''}`;
   }
   if (name === 'audit_recent') return `审计日志 ${result.fileLogLines ? result.fileLogLines.length : 0} 行`;
   if (name === 'audit_replay') return `回放任务 ${result.id || ''}：${result.steps ? result.steps.length : 0} 步`;
@@ -6042,7 +6042,18 @@ function recordSkillUse(name, action = 'use') {
   writeJson(SKILL_USAGE_FILE, rows.slice(-1000));
 }
 
-function toolSkillPrune(args) {
+function skillReferences(name, excludeId = '') {
+  const needle = String(name || '');
+  if (!needle) return [];
+  return Array.from(AGENT_TASKS.values())
+    .filter((task) => task.id !== excludeId)
+    .filter((task) => ['running', 'queued', 'scheduled'].includes(task.status))
+    .filter((task) => String(task.goal || '').includes(needle) || (task.steps || []).some((step) => String(step.text || step.label || '').includes(needle)))
+    .map((task) => ({ id: task.id, status: task.status, goal: String(task.goal || '').slice(0, 160) }));
+}
+
+function toolSkillPrune(args, context) {
+  const currentId = context && context.task ? context.task.id : '';
   const action = text(args.action || 'preview');
   if (action === 'cancel') {
     try { fs.rmSync(SKILL_PRUNE_PENDING, { force: true }); } catch (error) { /* ignore */ }
@@ -6053,11 +6064,14 @@ function toolSkillPrune(args) {
     if (!pending) return { ok: false, error: '没有待确认的 skill 清理' };
     if (text(args.token) !== pending.token) return { ok: false, error: '确认 token 不匹配' };
     const removed = [];
+    const blocked = [];
     const pendingItems = Array.isArray(pending.items)
       ? pending.items
       : (pending.names || []).map((name) => ({ name, file: '' }));
     for (const item of pendingItems) {
       const name = item.name;
+      const refs = skillReferences(name, currentId);
+      if (refs.length) { blocked.push({ name, refs }); continue; }
       let target = item.file && fs.existsSync(item.file)
         ? (path.basename(item.file).toLowerCase() === 'skill.md' ? path.dirname(item.file) : item.file)
         : path.join(SKILL_DIR, name);
@@ -6069,21 +6083,26 @@ function toolSkillPrune(args) {
       } catch (error) { /* ignore */ }
     }
     try { fs.rmSync(SKILL_PRUNE_PENDING, { force: true }); } catch (error) { /* ignore */ }
-    return { ok: true, confirmed: true, removed, file: SKILL_PRUNE_PENDING };
+    return { ok: true, confirmed: true, removed, blocked, file: SKILL_PRUNE_PENDING };
   }
   const stats = toolSkillStats();
   const requested = Array.isArray(args.names) ? args.names.map(text).filter(Boolean) : [];
   const unusedRows = (stats.rows || []).filter((row) => row.uses === 0 && (!requested.length || requested.includes(row.name)));
-  const unused = unusedRows.map((row) => row.name);
-  if (!unused.length) return { ok: true, preview: true, unused: [], note: '没有从未使用的 skill' };
+  const items = unusedRows.map((row) => ({ name: row.name, file: row.file || '', refs: skillReferences(row.name, currentId) }));
+  const deletable = items.filter((item) => !item.refs.length);
+  const protectedItems = items.filter((item) => item.refs.length);
+  if (!deletable.length) {
+    return { ok: false, error: '没有可安全清理的 skill', protected: protectedItems, note: '被运行中/排队/定时任务引用的 skill 不能删。' };
+  }
   const token = crypto.randomBytes(4).toString('hex');
-  writeJson(SKILL_PRUNE_PENDING, { token, at: nowIso(), names: unused, items: unusedRows.map((row) => ({ name: row.name, file: row.file || '' })) });
+  writeJson(SKILL_PRUNE_PENDING, { token, at: nowIso(), names: deletable.map((item) => item.name), items: deletable });
   return {
     ok: true,
     preview: true,
     token,
-    unused,
-    note: '确认后用 action=confirm + token 删除；删除前会备份到 数据/文件备份。',
+    unused: deletable.map((item) => item.name),
+    protected: protectedItems,
+    note: '确认后用 action=confirm + token 删除；被活动任务引用的会跳过。',
   };
 }
 
