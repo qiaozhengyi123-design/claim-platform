@@ -3372,6 +3372,7 @@ const COORDINATOR_TOOLS = [
           tried: { type: 'array', items: { type: 'string' } },
           evidence: { type: 'string' },
           need: { type: 'string' },
+          nextActions: { type: 'array', items: { type: 'string' } },
         },
         required: ['reason', 'evidence'],
       },
@@ -3775,19 +3776,28 @@ function toolReportBlocked(args, context) {
   if (!reason || !evidence) return { ok: false, error: '报告卡点必须写 reason 和 evidence' };
   const tried = Array.isArray(args.tried) ? args.tried.map(text).filter(Boolean) : [text(args.tried)].filter(Boolean);
   const need = text(args.need) || '需要用户补充信息或换一个可执行的路径';
+  const nextActions = Array.isArray(args.nextActions)
+    ? args.nextActions.map(text).filter(Boolean).slice(0, 5)
+    : [
+        `向用户确认：${need}`,
+        '用 list_directory / search_files 重新定位可用路径或输入',
+        '换工具或参数重试，完成后用 plan_get / dev_acceptance 自检',
+      ];
   const report = [
     `卡住：${reason}`,
     `试过：${tried.length ? tried.join('；') : '暂无'}`,
     `证据：${evidence}`,
     `需要：${need}`,
+    `下一步动作：${nextActions.join('；')}`,
   ].join('\n');
   task.status = 'error';
   task.answer = report;
   task.blockedReported = true;
+  task.followup = nextActions;
   task.steps.push({ type: 'thought', text: report, time: nowIso() });
-  recordStuck(task, report);
+  recordStuck(task, report, nextActions);
   saveAgentTasks();
-  return { ok: true, report, blocked: true };
+  return { ok: true, report, blocked: true, nextActions };
 }
 
 async function executeCoordinatorTool(name, args, context = {}) {
@@ -4439,11 +4449,13 @@ function readLatestHandoff() {
   }
 }
 
-function recordStuck(task, reason) {
+function recordStuck(task, reason, nextActions = []) {
   if (!task || task.stuckRecorded) return;
   task.stuckRecorded = true;
+  const actions = Array.isArray(nextActions) ? nextActions.filter(Boolean).slice(0, 5) : [];
+  const nextText = actions.length ? `下一步动作：\n${actions.map((item) => '- ' + item).join('\n')}` : '下一步：先补信息或换方法，再继续。';
   try { appendAgentMemory(`任务「${String(task.goal || '').slice(0, 120)}」卡住：${String(reason).slice(0, 500)}`, 'lesson'); } catch (error) { /* ignore */ }
-  try { appendHandoffSnapshot(task, `卡住：${String(reason).slice(0, 800)}\n下一步：先补信息或换方法，再继续。`); } catch (error) { /* ignore */ }
+  try { appendHandoffSnapshot(task, `卡住：${String(reason).slice(0, 800)}\n${nextText}`); } catch (error) { /* ignore */ }
 }
 
 function toolHandoffRead(args) {
