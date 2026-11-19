@@ -3268,6 +3268,44 @@ const COORDINATOR_TOOLS = [
   {
     type: 'function',
     function: {
+      name: 'plan_set',
+      description: '给当前任务建立 3-8 步计划；复杂任务先建计划再动手',
+      parameters: {
+        type: 'object',
+        properties: {
+          steps: { type: 'array', items: { type: 'string' } },
+        },
+        required: ['steps'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'plan_update',
+      description: '更新计划中的一步：pending/doing/done/skipped',
+      parameters: {
+        type: 'object',
+        properties: {
+          index: { type: 'number' },
+          status: { type: 'string', enum: ['pending', 'doing', 'done', 'skipped'] },
+          note: { type: 'string' },
+        },
+        required: ['index', 'status'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'plan_get',
+      description: '查看当前任务计划和剩余步骤',
+      parameters: { type: 'object', properties: {} },
+    },
+  },
+  {
+    type: 'function',
+    function: {
       name: 'desktop_screenshot',
       description: '截取当前 Windows 桌面，保存到本机',
       parameters: {
@@ -3516,6 +3554,45 @@ async function toolRunWorkflow(args, context) {
     results.push(await toolSubagentWait({ id: child.id, seconds: args.seconds || 60 }));
   }
   return { ok: true, count: results.length, results };
+}
+
+function toolPlanSet(args, context) {
+  const task = context && context.task;
+  if (!task) return { ok: false, error: '没有当前任务' };
+  const steps = (Array.isArray(args.steps) ? args.steps : [])
+    .map((step) => text(step))
+    .filter(Boolean)
+    .slice(0, 20);
+  if (!steps.length) return { ok: false, error: '缺少计划步骤' };
+  task.plan = steps.map((step, index) => ({ index: index + 1, text: step, status: 'pending' }));
+  saveAgentTasks();
+  return { ok: true, taskId: task.id, plan: task.plan };
+}
+
+function toolPlanUpdate(args, context) {
+  const task = context && context.task;
+  if (!task || !Array.isArray(task.plan) || !task.plan.length) return { ok: false, error: '还没有计划' };
+  const index = Math.max(1, Math.min(task.plan.length, Number(args.index) || 0));
+  const status = ['pending', 'doing', 'done', 'skipped'].includes(String(args.status)) ? String(args.status) : 'done';
+  const note = text(args.note);
+  if (status === 'done' && !note) return { ok: false, error: '标 done 必须写 note，说明证据（文件/命令/结果）' };
+  task.plan[index - 1].status = status;
+  if (note) task.plan[index - 1].note = note.slice(0, 500);
+  saveAgentTasks();
+  return { ok: true, taskId: task.id, plan: task.plan, pending: task.plan.filter((item) => item.status !== 'done' && item.status !== 'skipped').length };
+}
+
+function toolPlanGet(args, context) {
+  const task = context && context.task;
+  if (!task) return { ok: false, error: '没有当前任务' };
+  const plan = Array.isArray(task.plan) ? task.plan : [];
+  return {
+    ok: true,
+    taskId: task.id,
+    plan,
+    pending: plan.filter((item) => item.status !== 'done' && item.status !== 'skipped').length,
+    steps: plan.length,
+  };
 }
 
 async function executeCoordinatorTool(name, args, context = {}) {
@@ -3858,6 +3935,9 @@ async function executeCoordinatorTool(name, args, context = {}) {
   if (name === 'list_subagents') return toolListSubagents(context);
   if (name === 'schedule_task') return toolScheduleTask(args, context);
   if (name === 'run_workflow') return toolRunWorkflow(args, context);
+  if (name === 'plan_set') return toolPlanSet(args, context);
+  if (name === 'plan_update') return toolPlanUpdate(args, context);
+  if (name === 'plan_get') return toolPlanGet(args, context);
   if (name === 'desktop_screenshot') {
     const result = await toolDesktop('screenshot', args);
     toolLog(name, {}, result);
@@ -3990,6 +4070,9 @@ function toolActionLabel(name, result) {
   if (name === 'list_subagents') return `列出子代理：${result.count || 0} 个`;
   if (name === 'schedule_task') return `已排期：${result.runAt || ''}`;
   if (name === 'run_workflow') return `并行执行了 ${result.count || 0} 个任务`;
+  if (name === 'plan_set') return `建立了 ${result.plan ? result.plan.length : 0} 步计划`;
+  if (name === 'plan_update') return `计划剩余 ${result.pending || 0} 步`;
+  if (name === 'plan_get') return `计划 ${result.steps || 0} 步，剩余 ${result.pending || 0} 步`;
   if (name === 'desktop_screenshot') return `截屏保存到 ${result.path || ''}`;
   if (name === 'desktop_windows') return `列出 ${result.titles ? result.titles.length : 0} 个窗口`;
   if (name === 'desktop_activate') return `切换窗口：${result.title || ''}`;
@@ -4132,17 +4215,18 @@ function toolMemorySearch(args) {
 }
 
 const AGENT_SYSTEM = `你叫「我」，是用户自己的本地通用 Agent，运行在用户的 Windows 电脑上。目标是把用户交代的事情真正做完，不是只给建议。
-你可以使用工具：list_directory、search_files、read_file、write_file、delete_path、run_command、repo_map、find_symbols、outline_file、find_references、ts_intel、run_checks、run_tests、code_diagnostics、py_diagnostics、review_changes、dev_acceptance、list_tools、permission_status、permission_set、list_skills、use_skill、skill_install、remember、memory_search、audit_recent、audit_replay、handoff_update、git_status、git_diff、git_commit、git_remote、git_push、github_pr、github_actions、claims_status、claims_configure、claims_open、claims_snapshot、claims_review、claims_review_batch、webapp_smoke、runtime_diagnostics、node_debug、node_debug_stop、ocr_image、read_spreadsheet、write_spreadsheet、read_docx、write_docx、read_pdf、ocr_pdf、web_search、fetch_url，可以用浏览器打开网页、读页面、点击、填写、下拉、上传文件、下载文件、等待、切换标签页、截图、执行页面脚本，还可以截桌面、切窗口、点鼠标、输入文字、按快捷键，以及用 UIA 列出/调用控件；也可以查看和修改本平台的模块、运行流程。任务可以拆成两三个独立子任务时，用 spawn_subagent 派子代理并行做，再用 subagent_wait 收结果；需要延迟执行时用 schedule_task；多个独立任务可以一次用 run_workflow 并行跑。
+你可以使用工具：list_directory、search_files、read_file、write_file、delete_path、run_command、repo_map、find_symbols、outline_file、find_references、ts_intel、run_checks、run_tests、code_diagnostics、py_diagnostics、review_changes、dev_acceptance、list_tools、permission_status、permission_set、list_skills、use_skill、skill_install、remember、memory_search、audit_recent、audit_replay、handoff_update、git_status、git_diff、git_commit、git_remote、git_push、github_pr、github_actions、claims_status、claims_configure、claims_open、claims_snapshot、claims_review、claims_review_batch、webapp_smoke、runtime_diagnostics、node_debug、node_debug_stop、plan_set、plan_update、plan_get、ocr_image、read_spreadsheet、write_spreadsheet、read_docx、write_docx、read_pdf、ocr_pdf、web_search、fetch_url，可以用浏览器打开网页、读页面、点击、填写、下拉、上传文件、下载文件、等待、切换标签页、截图、执行页面脚本，还可以截桌面、切窗口、点鼠标、输入文字、按快捷键，以及用 UIA 列出/调用控件；也可以查看和修改本平台的模块、运行流程。任务可以拆成两三个独立子任务时，用 spawn_subagent 派子代理并行做，再用 subagent_wait 收结果；需要延迟执行时用 schedule_task；多个独立任务可以一次用 run_workflow 并行跑。
 用户可能随任务发图片，先看图片内容再决定动作。
 需要长期记住的用户偏好或规则，调用 remember；每次开始任务时先参考用户长期记忆；用户纠正你时，用 remember 记下教训（kind=lesson）。
 上下文快满、任务要跨对话继续时，先调用 handoff_update 把完成项和下一步写进 会话继承.md。
 全盘路径都可以操作；覆盖已有文件或删除前会自动备份到 数据/文件备份，操作会记录在 数据/文件操作日志.txt。
 工作方式：
-1. 先判断完成任务需要哪些步骤，再调用工具；
-2. 需要资料就查，不要编造；工具失败就换方法；
-3. 写文件、删文件、批量命令前先用一句话说明要做什么，然后执行；
-4. 不要执行明显会毁掉系统的命令；
-5. 完成后用简短中文说明：做了什么、结果如何、还有什么需要用户确认。不要写 Markdown 标题，不要长篇解释。
+1. 复杂任务先用 plan_set 建 3-8 步计划；做完一步用 plan_update 标 done，必须写 note 说明证据（文件/命令/结果）；结束前用 plan_get 看有没有漏。
+2. 先判断完成任务需要哪些步骤，再调用工具；
+3. 需要资料就查，不要编造；工具失败就换方法；
+4. 写文件、删文件、批量命令前先用一句话说明要做什么，然后执行；
+5. 不要执行明显会毁掉系统的命令；
+6. 完成后用简短中文说明：做了什么、结果如何、还有什么需要用户确认。不要写 Markdown 标题，不要长篇解释。
 最多执行 40 步。`;
 
 const AGENT_CONTEXT_LIMIT = Math.max(20000, Number(process.env.AGENT_CONTEXT_LIMIT) || 300000);
