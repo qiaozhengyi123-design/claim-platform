@@ -4308,6 +4308,26 @@ function appendAgentMemory(text, kind = '') {
   try { fs.appendFileSync(AGENT_MEMORY_FILE, line + '\n', 'utf8'); } catch (error) { /* ignore */ }
 }
 
+function appendHandoffSnapshot(task, summary) {
+  try {
+    const file = path.join(ROOT, '会话继承.md');
+    const block = [
+      '',
+      `### ${nowIso()} 自动压缩快照`,
+      '',
+      `- 任务：${String(task.goal || '').slice(0, 300)}`,
+      '- 进度摘要：',
+      String(summary || '').trim().slice(0, 3000),
+      '- 下一步：继续当前目标；先读本文件再动手。',
+      '',
+    ].join('\n');
+    fs.appendFileSync(file, block, 'utf8');
+    return true;
+  } catch (error) {
+    return false;
+  }
+}
+
 function toolMemorySearch(args) {
   const query = text(args.query);
   if (!query) return { ok: false, error: '缺少搜索词' };
@@ -4543,7 +4563,13 @@ async function runAgentTask(task, options = {}) {
         try {
           const summary = await summarizeAgentContext(settings, messages);
           if (summary) {
-            task.steps.push({ type: 'thought', text: '上下文已压缩，保留目标、关键结果和下一步。', time: nowIso() });
+            const wroteHandoff = !task.handoffWritten && appendHandoffSnapshot(task, summary);
+            if (wroteHandoff) task.handoffWritten = true;
+            task.steps.push({
+              type: 'thought',
+              text: wroteHandoff ? '上下文已压缩，进度已写入 会话继承.md。' : '上下文已压缩，保留目标、关键结果和下一步。',
+              time: nowIso(),
+            });
             messages.length = 0;
             messages.push({ role: 'system', content: systemContent });
             messages.push({ role: 'user', content: `目标：${task.goal}\n\n之前进度摘要：\n${summary}` });
