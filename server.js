@@ -5149,7 +5149,7 @@ async function executeCoordinatorTool(name, args, context = {}) {
   if (name === 'list_skills') return toolListSkills();
   if (name === 'use_skill') {
     const result = toolUseSkill(args);
-    if (result.ok) recordSkillUse(result.name || args.name, 'use');
+    if (result.ok) recordSkillUse(result.name || args.name, 'use', context && context.task ? context.task.id : '');
     return result;
   }
   if (name === 'skill_install') {
@@ -5159,7 +5159,7 @@ async function executeCoordinatorTool(name, args, context = {}) {
   }
   if (name === 'skill_run') {
     const result = await toolSkillRun(args);
-    if (result.ok) recordSkillUse(result.skill || args.name, 'run');
+    if (result.ok) recordSkillUse(result.skill || args.name, 'run', context && context.task ? context.task.id : '');
     return result;
   }
   if (name === 'skill_create') return toolSkillCreate(args);
@@ -6128,11 +6128,11 @@ function suggestSkills(goal, limit = 3) {
     .slice(0, limit);
 }
 
-function recordSkillUse(name, action = 'use') {
+function recordSkillUse(name, action = 'use', taskId = '') {
   const skill = text(name);
   if (!skill) return;
   const rows = readJson(SKILL_USAGE_FILE, []);
-  rows.push({ name: skill, action, at: nowIso() });
+  rows.push({ name: skill, action, taskId: text(taskId), at: nowIso() });
   writeJson(SKILL_USAGE_FILE, rows.slice(-1000));
 }
 
@@ -6253,11 +6253,26 @@ function toolSkillStats() {
   const usage = readJson(SKILL_USAGE_FILE, []);
   const counts = {};
   const lastUsed = {};
+  const suggested = {};
+  const used = {};
   for (const item of usage) {
-    counts[item.name] = (counts[item.name] || 0) + 1;
-    lastUsed[item.name] = item.at;
+    if (item.action === 'suggest') suggested[item.name] = (suggested[item.name] || 0) + 1;
+    else {
+      counts[item.name] = (counts[item.name] || 0) + 1;
+      lastUsed[item.name] = item.at;
+      used[item.name] = (used[item.name] || 0) + 1;
+    }
   }
-  const rows = skills.map((skill) => ({ name: skill.name, description: skill.description, file: skill.file || '', uses: counts[skill.name] || 0, lastUsed: lastUsed[skill.name] || '' }));
+  const rows = skills.map((skill) => ({
+    name: skill.name,
+    description: skill.description,
+    file: skill.file || '',
+    uses: counts[skill.name] || 0,
+    suggested: suggested[skill.name] || 0,
+    used: used[skill.name] || 0,
+    useRate: suggested[skill.name] ? Math.round((used[skill.name] || 0) / suggested[skill.name] * 100) : null,
+    lastUsed: lastUsed[skill.name] || '',
+  }));
   const unused = rows.filter((row) => row.uses === 0).map((row) => row.name);
   const lines = [
     '# 技能使用报告',
@@ -6265,9 +6280,9 @@ function toolSkillStats() {
     `生成时间：${nowIso()}`,
     `已安装：${rows.length} 项；从未使用：${unused.length} 项`,
     '',
-    '| 技能 | 使用次数 | 最近使用 |',
-    '| --- | --- | --- |',
-    ...rows.map((row) => `| ${row.name} | ${row.uses} | ${row.lastUsed || '-'} |`),
+    '| 技能 | 推荐次数 | 使用次数 | 使用率 | 最近使用 |',
+    '| --- | --- | --- | --- | --- |',
+    ...rows.map((row) => `| ${row.name} | ${row.suggested} | ${row.uses} | ${row.useRate === null ? '-' : row.useRate + '%'} | ${row.lastUsed || '-'} |`),
     '',
     ...(unused.length ? [`从未使用：${unused.join('、')}`, ''] : []),
     '> 只统计本地 use_skill / skill_run 调用。',
@@ -6602,6 +6617,7 @@ async function runAgentTask(task, options = {}) {
   }
   saveAgentTasks();
   const relevantSkills = suggestSkills(task.goal, 3);
+  for (const skill of relevantSkills) recordSkillUse(skill.name, 'suggest', task.id);
   const systemContent = `${AGENT_SYSTEM}\n\n底层行为准则：\n${readAgentRules().slice(0, 12000) || '暂无'}\n\n开发规范：\n${readAgentDevRules().slice(0, 12000) || '暂无'}\n\n用户长期记忆（P1 优先）：\n${readAgentMemoryForPrompt(5000) || '暂无'}\n\n最近交接快照（仅参考，不要盲从）：\n${readLatestHandoff().slice(0, 2500) || '暂无'}${relevantSkills.length ? `\n\n可能相关的 skill（需要时 use_skill 读全文）：${relevantSkills.map((item) => `${item.name}（${item.description.slice(0, 80)}）`).join('；')}` : ''}`;
   const imageData = buildAgentImageData(task.images);
   const userContent = imageData.length
