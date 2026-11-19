@@ -7397,6 +7397,28 @@ function buildTaskDiffMarkdown(task) {
   return lines.join('\n');
 }
 
+function agentMetrics() {
+  const tasks = Array.from(AGENT_TASKS.values());
+  const counts = {};
+  for (const task of tasks) counts[task.status] = (counts[task.status] || 0) + 1;
+  const finished = counts.done || 0;
+  const failed = (counts.error || 0) + (counts.stopped || 0) + (counts.cancelled || 0);
+  const durations = tasks
+    .filter((task) => task.createdAt && task.updatedAt)
+    .map((task) => Math.max(0, (new Date(task.updatedAt).getTime() - new Date(task.createdAt).getTime()) / 1000))
+    .filter((seconds) => Number.isFinite(seconds) && seconds < 24 * 60 * 60);
+  return {
+    total: tasks.length,
+    counts,
+    successRate: finished + failed ? Math.round((finished / (finished + failed)) * 100) : 0,
+    avgSeconds: durations.length ? Math.round(durations.reduce((sum, value) => sum + value, 0) / durations.length) : 0,
+    avgSteps: tasks.length ? Math.round(tasks.reduce((sum, task) => sum + (task.steps || []).length, 0) / tasks.length) : 0,
+    toolErrors: tasks.reduce((sum, task) => sum + (task.steps || []).filter((step) => step.status === 'error').length, 0),
+    resumes: tasks.reduce((sum, task) => sum + (task.state ? Number(task.state.resumeCount) || 0 : 0), 0),
+    artifacts: tasks.reduce((sum, task) => sum + (task.artifacts || []).length, 0),
+  };
+}
+
 function buildTasksCompareMarkdown(tasks) {
   const lines = ['# 任务对比', '', `生成时间：${nowIso()}`, ''];
   tasks.forEach((task, index) => {
@@ -9049,6 +9071,7 @@ const server = http.createServer(async (req, res) => {
           toolCount: COORDINATOR_TOOLS.length,
           taskCount: tasks.length,
           capabilities: { count: CAPABILITY_ROUTES.length, counts: capabilityCounts },
+          metrics: agentMetrics(),
           lastTask: last ? { id: last.id, goal: last.goal, status: last.status, updatedAt: last.updatedAt } : null,
           claims: { connected: false, dryRun: true },
         },
@@ -9108,6 +9131,10 @@ const server = http.createServer(async (req, res) => {
         }
       });
       return sendJson(res, 200, { ok: true, markdown: lines.join('\n') });
+    }
+
+    if (pathname === '/api/agent/metrics' && req.method === 'GET') {
+      return sendJson(res, 200, { ok: true, metrics: agentMetrics() });
     }
 
     if (pathname === '/api/agent/tasks/compare' && req.method === 'GET') {

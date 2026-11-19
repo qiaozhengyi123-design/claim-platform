@@ -652,6 +652,12 @@
         brainEl.title = brain.note || '';
       }
       if (tools) tools.textContent = `工具：${product.toolCount || 0} 个 · 能力路由：${product.capabilities ? product.capabilities.count || 0 : 0} 条 · 任务：${product.taskCount || 0} 个`;
+      const statsEl = $('#agentStatsBar');
+      if (statsEl) {
+        const metrics = product.metrics || {};
+        const counts = metrics.counts || {};
+        statsEl.textContent = `任务 ${metrics.total || 0} · 完成 ${counts.done || 0} · 失败 ${counts.error || 0} · 成功率 ${metrics.successRate || 0}% · 平均 ${metrics.avgSeconds || 0} 秒 · 工具错误 ${metrics.toolErrors || 0} · 产物 ${metrics.artifacts || 0}`;
+      }
     } catch (error) {
       const brainEl = $('#agentProductBrain');
       if (brainEl) brainEl.textContent = '大脑：状态读取失败';

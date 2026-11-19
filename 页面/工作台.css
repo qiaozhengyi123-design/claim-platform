@@ -524,6 +524,7 @@ body { font-family: "Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI", sans-se
 .agent-product-bar span + span { padding-left: 10px; border-left: 1px solid var(--line); }
 .agent-product-bar button { margin-left: 0; }
 .agent-product-bar #agentProductRefresh { margin-left: auto; }
+.agent-stats { margin: -6px 0 14px; color: var(--muted); font-size: 11px; line-height: 1.7; }
 .agent-artifacts { margin: 14px 0; padding: 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface-2, #f7f7fb); }
 .agent-artifacts-title { margin-bottom: 8px; color: var(--muted); font-size: 12px; }
 .agent-artifact { display: block; width: 100%; text-align: left; margin: 4px 0; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface, #fff); color: var(--text); font-family: inherit; font-size: 11px; cursor: pointer; overflow-wrap: anywhere; }
