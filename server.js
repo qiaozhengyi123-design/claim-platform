@@ -29,6 +29,7 @@ const DEFAULT_PERMISSIONS = { write: true, shell: true, desktop: true, gitCommit
 const CLAIMS_CONFIG_FILE = path.join(DATA, '系统接入.json');
 const CLAIMS_RULES_FILE = path.join(DATA, '理赔规则.json');
 const CLAIMS_RULES_HISTORY_FILE = path.join(DATA, '理赔规则历史.json');
+const CLAIMS_PENDING_FILE = path.join(DATA, '规则待确认.json');
 const DEFAULT_CLAIMS_RULES = { dedupeInvoices: false, selfPayCompare: 'raw', requirePolicyActive: true, requireImagesReadable: true };
 const WORKSPACE_ROOT = path.join(ROOT, '..', '..');
 const PORT = 8772;
@@ -1855,6 +1856,28 @@ function claimsRulesHash(rules) {
   return crypto.createHash('sha1').update(JSON.stringify(rules || {})).digest('hex').slice(0, 10);
 }
 
+function buildNextClaimsRules(args, before) {
+  const next = { ...before };
+  for (const key of ['dedupeInvoices', 'requirePolicyActive', 'requireImagesReadable']) {
+    if (args[key] !== undefined) next[key] = Boolean(args[key]);
+  }
+  if (args.selfPayCompare !== undefined) {
+    next.selfPayCompare = args.selfPayCompare === 'deduped' ? 'deduped' : 'raw';
+  }
+  return next;
+}
+
+function writeClaimsRulesChange(before, next, source) {
+  const history = readJson(CLAIMS_RULES_HISTORY_FILE, []);
+  const changed = Object.keys(DEFAULT_CLAIMS_RULES).filter((key) => JSON.stringify(before[key]) !== JSON.stringify(next[key]));
+  if (changed.length) {
+    history.push({ at: nowIso(), before, after: next, source, changed });
+    writeJson(CLAIMS_RULES_HISTORY_FILE, history.slice(-100));
+    writeJson(CLAIMS_RULES_FILE, next);
+  }
+  return changed;
+}
+
 function toolClaimsRules(args) {
   const action = text(args.action || 'get');
   const history = readJson(CLAIMS_RULES_HISTORY_FILE, []);
@@ -1873,21 +1896,45 @@ function toolClaimsRules(args) {
     writeJson(CLAIMS_RULES_HISTORY_FILE, history.slice(-100));
     return { ok: true, rules: next, rolledBackTo: entry.at, file: CLAIMS_RULES_FILE };
   }
+  if (action === 'preview') {
+    const before = readClaimsRules();
+    const next = buildNextClaimsRules(args, before);
+    const changed = Object.keys(DEFAULT_CLAIMS_RULES).filter((key) => JSON.stringify(before[key]) !== JSON.stringify(next[key]));
+    if (!changed.length) return { ok: false, error: '没有要改的规则' };
+    const impact = toolClaimsCompare({
+      path: args.path || path.join(ROOT, '案例'),
+      altDedupe: next.dedupeInvoices,
+      altSelfPay: next.selfPayCompare,
+    });
+    const token = crypto.randomBytes(4).toString('hex');
+    const pending = {
+      token,
+      at: nowIso(),
+      before,
+      next,
+      changed,
+      impact: { changed: impact.changed, amountDiff: impact.amountDiff, rows: impact.rows },
+    };
+    writeJson(CLAIMS_PENDING_FILE, pending);
+    return { ok: true, preview: true, token, before, next, changed, impact, report: impact.report, note: '确认后用 action=apply + token 生效，15分钟内有效' };
+  }
+  if (action === 'apply') {
+    const pending = readJson(CLAIMS_PENDING_FILE, null);
+    if (!pending) return { ok: false, error: '没有待确认的规则修改' };
+    if (text(args.token) !== pending.token) return { ok: false, error: '确认 token 不匹配' };
+    if (Date.now() - new Date(pending.at).getTime() > 15 * 60 * 1000) return { ok: false, error: '确认已过期，请重新 preview' };
+    const changed = writeClaimsRulesChange(pending.before, pending.next, 'claims_rules_preview');
+    try { fs.rmSync(CLAIMS_PENDING_FILE, { force: true }); } catch (error) { /* ignore */ }
+    return { ok: true, rules: pending.next, changed, applied: true, file: CLAIMS_RULES_FILE };
+  }
+  if (action === 'cancel') {
+    try { fs.rmSync(CLAIMS_PENDING_FILE, { force: true }); } catch (error) { /* ignore */ }
+    return { ok: true, canceled: true };
+  }
   if (action === 'set') {
     const before = readClaimsRules();
-    const next = { ...before };
-    for (const key of ['dedupeInvoices', 'requirePolicyActive', 'requireImagesReadable']) {
-      if (args[key] !== undefined) next[key] = Boolean(args[key]);
-    }
-    if (args.selfPayCompare !== undefined) {
-      next.selfPayCompare = args.selfPayCompare === 'deduped' ? 'deduped' : 'raw';
-    }
-    const changed = Object.keys(DEFAULT_CLAIMS_RULES).filter((key) => JSON.stringify(before[key]) !== JSON.stringify(next[key]));
-    if (changed.length) {
-      history.push({ at: nowIso(), before, after: next, source: 'claims_rules', changed });
-      writeJson(CLAIMS_RULES_HISTORY_FILE, history.slice(-100));
-      writeJson(CLAIMS_RULES_FILE, next);
-    }
+    const next = buildNextClaimsRules(args, before);
+    const changed = writeClaimsRulesChange(before, next, 'claims_rules');
     return { ok: true, rules: next, changed, historyCount: history.length, file: CLAIMS_RULES_FILE };
   }
   return { ok: true, rules: readClaimsRules(), file: CLAIMS_RULES_FILE };
@@ -2991,7 +3038,8 @@ const COORDINATOR_TOOLS = [
       parameters: {
         type: 'object',
         properties: {
-          action: { type: 'string', enum: ['get', 'set', 'history', 'rollback'] },
+          action: { type: 'string', enum: ['get', 'set', 'preview', 'apply', 'cancel', 'history', 'rollback'] },
+          token: { type: 'string' },
           index: { type: 'number' },
           dedupeInvoices: { type: 'boolean' },
           selfPayCompare: { type: 'string', enum: ['raw', 'deduped'] },
@@ -4586,6 +4634,9 @@ function toolActionLabel(name, result) {
   if (name === 'claims_status') return `理赔系统：${result.configured ? '已配置' : '未配置'}`;
   if (name === 'claims_rules') {
     if (result.history) return `规则历史：${result.count || 0} 条`;
+    if (result.preview) return `规则预览：${result.changed ? result.changed.join('、') : ''}，待确认`;
+    if (result.applied) return '规则修改已生效';
+    if (result.canceled) return '已取消待确认规则';
     if (result.rolledBackTo) return `规则已回退到 ${result.rolledBackTo}`;
     return `理赔规则：${result.rules && result.rules.dedupeInvoices ? '重复票去重' : '票面不去重'}`;
   }
@@ -4886,6 +4937,7 @@ const AGENT_SYSTEM = `你叫「我」，是用户自己的本地通用 Agent，�
 5. 不要执行明显会毁掉系统的命令；
 6. 确实做不下去时，用 report_blocked 写清卡点、试过什么、证据、需要什么；不要空口说做不到。
 7. 完成后用简短中文说明：做了什么、结果如何、还有什么需要用户确认。不要写 Markdown 标题，不要长篇解释。
+8. 改理赔规则先 claims_rules preview 看影响，拿 token 再 apply；不要直接改生产口径。
 最多执行 40 步。`;
 
 const AGENT_CONTEXT_LIMIT = Math.max(20000, Number(process.env.AGENT_CONTEXT_LIMIT) || 300000);
