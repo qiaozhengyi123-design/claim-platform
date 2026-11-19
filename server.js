@@ -4678,6 +4678,25 @@ async function runAgentTask(task, options = {}) {
         task.steps.push({ type: 'thought', text: content.slice(0, 1200), time: nowIso() });
       }
       if (!calls.length) {
+        const pendingSteps = Array.isArray(task.plan)
+          ? task.plan.filter((step) => step.status !== 'done' && step.status !== 'skipped')
+          : [];
+        const autoCount = Number(task.autoContinueCount) || 0;
+        if (pendingSteps.length && autoCount < 8 && !task.cancelRequested) {
+          task.autoContinueCount = autoCount + 1;
+          task.steps.push({
+            type: 'thought',
+            text: `计划还有 ${pendingSteps.length} 步，自动继续。`,
+            time: nowIso(),
+          });
+          messages.push({ role: 'assistant', content: content || '' });
+          messages.push({
+            role: 'user',
+            content: `计划还有 ${pendingSteps.length} 步没完成：${pendingSteps.map((step) => step.text).join('；')}。请直接继续执行，不要问用户；完成一步用 plan_update 写证据，全部完成后用 plan_get 检查。`,
+          });
+          saveAgentTasks();
+          continue;
+        }
         task.status = 'done';
         task.answer = cleanModelText(content || message.reasoning_content || '任务完成。');
         break;
