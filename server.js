@@ -1260,30 +1260,47 @@ function toolPermissionSet(args) {
   return { ok: true, permissions, file: PERMISSIONS_FILE };
 }
 
+function parseSkillMeta(content, fallbackName) {
+  const frontmatter = content.match(/^---\r?\n([\s\S]*?)\r?\n---/);
+  let title = fallbackName;
+  let summary = '';
+  if (frontmatter) {
+    const meta = frontmatter[1];
+    const nameMatch = meta.match(/^name:\s*(.+)$/m);
+    const descMatch = meta.match(/^description:\s*(.+)$/m);
+    if (nameMatch) title = nameMatch[1].trim();
+    if (descMatch) summary = descMatch[1].trim();
+  }
+  if (!summary) {
+    summary = content
+      .replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, '')
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .find((line) => line && !line.startsWith('#') && line !== '---') || '';
+  }
+  return { title, summary: summary.slice(0, 160) };
+}
+
 function toolListSkills() {
   const skills = [];
-  for (const file of fs.readdirSync(SKILL_DIR).filter((name) => name.toLowerCase().endsWith('.md'))) {
-    const full = path.join(SKILL_DIR, file);
+  for (const entry of fs.readdirSync(SKILL_DIR, { withFileTypes: true })) {
+    let name = '';
+    let full = '';
     let content = '';
+    if (entry.isFile() && entry.name.toLowerCase().endsWith('.md')) {
+      name = path.basename(entry.name, '.md');
+      full = path.join(SKILL_DIR, entry.name);
+    } else if (entry.isDirectory()) {
+      const candidate = path.join(SKILL_DIR, entry.name, 'SKILL.md');
+      if (!fs.existsSync(candidate)) continue;
+      name = entry.name;
+      full = candidate;
+    } else {
+      continue;
+    }
     try { content = fs.readFileSync(full, 'utf8').slice(0, 8000); } catch (error) { continue; }
-    const frontmatter = content.match(/^---\r?\n([\s\S]*?)\r?\n---/);
-    let title = file.replace(/\.md$/i, '');
-    let summary = '';
-    if (frontmatter) {
-      const meta = frontmatter[1];
-      const nameMatch = meta.match(/^name:\s*(.+)$/m);
-      const descMatch = meta.match(/^description:\s*(.+)$/m);
-      if (nameMatch) title = nameMatch[1].trim();
-      if (descMatch) summary = descMatch[1].trim();
-    }
-    if (!summary) {
-      summary = content
-        .replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, '')
-        .split(/\r?\n/)
-        .map((line) => line.trim())
-        .find((line) => line && !line.startsWith('#') && line !== '---') || '';
-    }
-    skills.push({ name: path.basename(file, '.md'), title, summary: summary.slice(0, 160), path: full });
+    const meta = parseSkillMeta(content, name);
+    skills.push({ name, title: meta.title, summary: meta.summary, path: full });
   }
   return { ok: true, root: SKILL_DIR, count: skills.length, skills };
 }
@@ -1291,18 +1308,68 @@ function toolListSkills() {
 function toolUseSkill(args) {
   const name = text(args.name);
   if (!name) return { ok: false, error: '缺少技能名称' };
-  const candidates = fs.readdirSync(SKILL_DIR).filter((file) => file.toLowerCase().endsWith('.md'));
-  const file = candidates.find((item) => item.toLowerCase() === name.toLowerCase() || item.toLowerCase() === (name + '.md').toLowerCase());
-  if (!file) return { ok: false, error: '没有找到技能：' + name, skills: candidates.map((item) => item.replace(/\.md$/i, '')) };
-  const full = path.join(SKILL_DIR, file);
-  return { ok: true, name: path.basename(file, '.md'), path: full, content: fs.readFileSync(full, 'utf8').slice(0, 20000) };
+  const candidates = [];
+  for (const entry of fs.readdirSync(SKILL_DIR, { withFileTypes: true })) {
+    if (entry.isFile() && entry.name.toLowerCase().endsWith('.md')) candidates.push({ name: path.basename(entry.name, '.md'), full: path.join(SKILL_DIR, entry.name) });
+    if (entry.isDirectory() && fs.existsSync(path.join(SKILL_DIR, entry.name, 'SKILL.md'))) candidates.push({ name: entry.name, full: path.join(SKILL_DIR, entry.name, 'SKILL.md') });
+  }
+  const found = candidates.find((item) => item.name.toLowerCase() === name.toLowerCase());
+  if (!found) return { ok: false, error: '没有找到技能：' + name, skills: candidates.map((item) => item.name) };
+  return { ok: true, name: found.name, path: found.full, content: fs.readFileSync(found.full, 'utf8').slice(0, 20000) };
+}
+
+async function downloadGithubTree(repo, sourcePath, branch, token, destination) {
+  const headers = { Accept: 'application/vnd.github+json', 'User-Agent': 'local-agent' };
+  if (token) headers.Authorization = `Bearer ${token}`;
+  const files = [];
+  let bytes = 0;
+  const walk = async (relative) => {
+    if (files.length >= 150 || bytes > 10 * 1024 * 1024) return;
+    const encoded = relative.split('/').map(encodeURIComponent).join('/');
+    const response = await fetch(`https://api.github.com/repos/${repo}/contents/${encoded}?ref=${encodeURIComponent(branch)}`, { headers });
+    if (!response.ok) throw new Error(`GitHub API HTTP ${response.status} for ${relative}`);
+    const items = await response.json();
+    if (!Array.isArray(items)) throw new Error('GitHub 返回的不是目录：' + relative);
+    for (const item of items) {
+      if (files.length >= 150 || bytes > 10 * 1024 * 1024) break;
+      if (item.type === 'dir') {
+        await walk(item.path);
+        continue;
+      }
+      if (item.type !== 'file' || !item.download_url) continue;
+      const fileResponse = await fetch(item.download_url, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
+      if (!fileResponse.ok) throw new Error(`下载失败 ${item.path}: HTTP ${fileResponse.status}`);
+      const buffer = Buffer.from(await fileResponse.arrayBuffer());
+      bytes += buffer.length;
+      const localPath = path.relative(sourcePath, item.path);
+      const target = path.join(destination, localPath);
+      if (!target.startsWith(destination)) throw new Error('非法路径：' + item.path);
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      fs.writeFileSync(target, buffer);
+      files.push(item.path);
+    }
+  };
+  await walk(sourcePath);
+  return { files, bytes };
 }
 
 async function toolSkillInstall(args) {
-  let source = text(args.url);
   const repo = text(args.repo);
   const branch = text(args.branch || 'main');
   let filePath = text(args.path || 'SKILL.md');
+  if (args.bundle && repo) {
+    const name = text(args.name || path.basename(filePath) || '导入技能').replace(/[\\/:*?"<>|]/g, '_');
+    const destination = path.join(SKILL_DIR, name);
+    const backup = fs.existsSync(destination) ? backupTarget(destination) : '';
+    fs.mkdirSync(destination, { recursive: true });
+    try {
+      const downloaded = await downloadGithubTree(repo, filePath, branch, text(args.token || process.env.GITHUB_TOKEN || ''), destination);
+      return { ok: true, bundle: true, name, repo, branch, path: destination, backup, files: downloaded.files, bytes: downloaded.bytes, skills: toolListSkills().skills };
+    } catch (error) {
+      return { ok: false, error: String(error.message || error) };
+    }
+  }
+  let source = text(args.url);
   if (!source && repo) source = `https://raw.githubusercontent.com/${repo}/${branch}/${filePath}`;
   if (!source) return { ok: false, error: '需要 url，或 repo + path' };
   source = source.replace('https://github.com/', 'https://raw.githubusercontent.com/');
@@ -2424,6 +2491,7 @@ const COORDINATOR_TOOLS = [
           branch: { type: 'string' },
           name: { type: 'string' },
           token: { type: 'string' },
+          bundle: { type: 'boolean', description: 'true 时按 GitHub 目录整包下载 SKILL.md 和脚本/资料' },
         },
       },
     },
