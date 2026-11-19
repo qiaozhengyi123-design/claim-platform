@@ -4479,12 +4479,23 @@ function toolHandoffResume(args, context) {
   const task = createAgentTask(goal, { parentId: null, depth: 0 });
   task.resumed = true;
   task.resumeFrom = latest.slice(0, 200);
-  task.plan = [
-    { index: 1, text: '读取交接快照，逐项核对“已完成”是否真实（文件/命令/结果）', status: 'pending' },
-    { index: 2, text: '找出未完成项、风险和不能重复做的事', status: 'pending' },
-    { index: 3, text: '按下一步继续执行，并记录证据', status: 'pending' },
-    { index: 4, text: '自检并汇报完成项、未完成项和证据', status: 'pending' },
-  ];
+  const stuck = /卡住：/.test(latest);
+  const actionBlock = (latest.match(/下一步动作：([\s\S]*)/) || [])[1] || '';
+  const firstAction = actionBlock.split(/\r?\n/).map((line) => line.replace(/^-\s*/, '').trim()).filter(Boolean)[0] || '';
+  const baseSteps = stuck
+    ? [
+        `处理上次卡点：${firstAction || '确认卡点所需信息，换方法'}`,
+        '核对上次“已完成”项是否真实（文件/命令/结果）',
+        '继续未完成项，并记录证据',
+        '自检并汇报完成项、未完成项和证据',
+      ]
+    : [
+        '读取交接快照，逐项核对“已完成”是否真实（文件/命令/结果）',
+        '找出未完成项、风险和不能重复做的事',
+        '按下一步继续执行，并记录证据',
+        '自检并汇报完成项、未完成项和证据',
+      ];
+  task.plan = baseSteps.map((step, index) => ({ index: index + 1, text: step, status: 'pending' }));
   saveAgentTasks();
   return { ok: true, taskId: task.id, status: task.status, plan: task.plan, goal: goal.slice(0, 600) };
 }
