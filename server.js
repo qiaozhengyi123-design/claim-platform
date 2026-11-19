@@ -1409,8 +1409,22 @@ function toolTsIntel(args) {
   }
 }
 
-async function toolReviewChanges(args) {
-  const root = resolveToolPath(args.path || ROOT);
+async function toolDevAcceptance() {
+  const shell = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  const script = path.join(ROOT, '源码', '开发验收.ps1');
+  if (!fs.existsSync(script)) return { ok: false, error: '缺少开发验收脚本：' + script };
+  const result = await runProcess(shell, ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script], ROOT, 180000);
+  return {
+    ok: result.ok,
+    error: result.ok ? '' : '开发验收有失败项',
+    script,
+    exitCode: result.code,
+    report: path.join(DATA, '开发验收报告.txt'),
+    output: (result.stdout + '\n' + result.stderr).trim().slice(-12000),
+  };
+}
+
+async function toolReviewChanges(args) {  const root = resolveToolPath(args.path || ROOT);
   const checks = await toolRunChecks({ path: root });
   const diagnostics = await toolCodeDiagnostics({ path: root });
   let git = null;
@@ -2023,6 +2037,14 @@ const COORDINATOR_TOOLS = [
         type: 'object',
         properties: { path: { type: 'string' } },
       },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'dev_acceptance',
+      description: '运行本地开发验收脚本，检查服务、语法、TypeScript、Git、Python、CI 和窗口',
+      parameters: { type: 'object', properties: {} },
     },
   },
   {
@@ -3042,6 +3064,7 @@ async function executeCoordinatorTool(name, args, context = {}) {
     toolLog(name, { path: resolveToolPath(args.path || ROOT) }, { ok: result.ok, problemCount: result.diagnostics && result.diagnostics.problemCount });
     return result;
   }
+  if (name === 'dev_acceptance') return toolDevAcceptance();
   if (name === 'list_tools') return toolListTools();
   if (name === 'permission_status') return toolPermissionStatus();
   if (name === 'permission_set') {
@@ -3300,6 +3323,7 @@ function toolActionLabel(name, result) {
   if (name === 'find_references') return `找到 ${result.count || 0} 处引用`;
   if (name === 'ts_intel') return `TS 语言服务：${result.action || ''}，${result.count || (result.definitions && result.definitions.length) || 0} 条`;
   if (name === 'review_changes') return `评审：检查${result.checks && result.checks.ok ? '通过' : '失败'}，诊断${result.diagnostics && result.diagnostics.problemCount ? '有异常' : '通过'}`;
+  if (name === 'dev_acceptance') return result.ok ? '开发验收通过' : '开发验收失败';
   if (name === 'list_tools') return `共 ${result.count || 0} 个工具`;
   if (name === 'permission_status') return '读取了权限';
   if (name === 'permission_set') return '更新了权限';
@@ -3480,7 +3504,7 @@ function appendAgentMemory(text) {
 }
 
 const AGENT_SYSTEM = `你叫「我」，是用户自己的本地通用 Agent，运行在用户的 Windows 电脑上。目标是把用户交代的事情真正做完，不是只给建议。
-你可以使用工具：list_directory、search_files、read_file、write_file、delete_path、run_command、repo_map、find_symbols、outline_file、find_references、ts_intel、run_checks、code_diagnostics、review_changes、list_tools、permission_status、permission_set、list_skills、use_skill、audit_recent、audit_replay、git_status、git_diff、git_commit、git_remote、git_push、github_pr、runtime_diagnostics、node_debug、node_debug_stop、ocr_image、read_spreadsheet、write_spreadsheet、read_docx、write_docx、read_pdf、ocr_pdf、web_search、fetch_url，可以用浏览器打开网页、读页面、点击、填写、下拉、上传文件、下载文件、等待、切换标签页、截图、执行页面脚本，还可以截桌面、切窗口、点鼠标、输入文字、按快捷键，也可以查看和修改本平台的模块、运行流程。任务可以拆成两三个独立子任务时，用 spawn_subagent 派子代理并行做，再用 subagent_wait 收结果；需要延迟执行时用 schedule_task；多个独立任务可以一次用 run_workflow 并行跑。
+你可以使用工具：list_directory、search_files、read_file、write_file、delete_path、run_command、repo_map、find_symbols、outline_file、find_references、ts_intel、run_checks、code_diagnostics、review_changes、dev_acceptance、list_tools、permission_status、permission_set、list_skills、use_skill、audit_recent、audit_replay、git_status、git_diff、git_commit、git_remote、git_push、github_pr、runtime_diagnostics、node_debug、node_debug_stop、ocr_image、read_spreadsheet、write_spreadsheet、read_docx、write_docx、read_pdf、ocr_pdf、web_search、fetch_url，可以用浏览器打开网页、读页面、点击、填写、下拉、上传文件、下载文件、等待、切换标签页、截图、执行页面脚本，还可以截桌面、切窗口、点鼠标、输入文字、按快捷键，也可以查看和修改本平台的模块、运行流程。任务可以拆成两三个独立子任务时，用 spawn_subagent 派子代理并行做，再用 subagent_wait 收结果；需要延迟执行时用 schedule_task；多个独立任务可以一次用 run_workflow 并行跑。
 用户可能随任务发图片，先看图片内容再决定动作。
 需要长期记住的用户偏好或规则，调用 remember；每次开始任务时先参考用户长期记忆。
 全盘路径都可以操作；覆盖已有文件或删除前会自动备份到 数据/文件备份，操作会记录在 数据/文件操作日志.txt。
