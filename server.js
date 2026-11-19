@@ -3443,6 +3443,23 @@ const COORDINATOR_TOOLS = [
   {
     type: 'function',
     function: {
+      name: 'skill_create',
+      description: '把一次任务里验证过的做法写成自己的 skill，存到 数据/技能',
+      parameters: {
+        type: 'object',
+        properties: {
+          name: { type: 'string' },
+          description: { type: 'string' },
+          steps: { type: 'array', items: { type: 'string' } },
+          content: { type: 'string' },
+        },
+        required: ['name'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
       name: 'audit_recent',
       description: '查看最近的文件操作日志和 Agent 任务，用于审计',
       parameters: {
@@ -5133,6 +5150,7 @@ async function executeCoordinatorTool(name, args, context = {}) {
     if (result.ok) recordSkillUse(result.skill || args.name, 'run');
     return result;
   }
+  if (name === 'skill_create') return toolSkillCreate(args);
   if (name === 'skill_suggest') return toolSkillSuggest(args);
   if (name === 'skill_stats') return toolSkillStats();
   if (name === 'skill_prune') return toolSkillPrune(args, context);
@@ -5448,6 +5466,7 @@ function toolActionLabel(name, result) {
   if (name === 'use_skill') return `读取技能「${result.name || ''}」`;
   if (name === 'skill_install') return `安装了技能「${result.name || ''}」`;
   if (name === 'skill_run') return `运行技能脚本：${result.skill || ''}/${result.script || ''}`;
+  if (name === 'skill_create') return `已创建 skill：${result.name || ''}`;
   if (name === 'skill_suggest') return `推荐技能：${(result.suggestions || []).map((item) => item.name).join('、') || '无'}`;
   if (name === 'skill_stats') return `技能使用：${result.total || 0} 项，${(result.unused || []).length} 项未用`;
   if (name === 'skill_prune') {
@@ -6144,6 +6163,37 @@ function toolSkillPrune(args, context) {
   };
 }
 
+function toolSkillCreate(args) {
+  const rawName = text(args.name);
+  if (!rawName) return { ok: false, error: '需要 name' };
+  const name = rawName.replace(/[\\/:*?"<>|]/g, '_').slice(0, 60);
+  const description = text(args.description) || 'Agent 自己总结的经验';
+  const steps = Array.isArray(args.steps) ? args.steps.map(text).filter(Boolean) : [];
+  const content = text(args.content) || '';
+  const file = path.join(SKILL_DIR, name + '.md');
+  const body = [
+    '---',
+    `name: ${name}`,
+    `description: ${description.replace(/\s+/g, ' ').slice(0, 200)}`,
+    '---',
+    '',
+    `# ${name}`,
+    '',
+    description,
+    '',
+    ...(steps.length ? ['## 步骤', '', ...steps.map((step, index) => `${index + 1}. ${step}`), ''] : []),
+    ...(content ? ['## 说明', '', content, ''] : []),
+    '> 这个 skill 由本地 Agent 根据实际经验生成。',
+  ].join('\n');
+  try {
+    if (fs.existsSync(file)) backupTarget(file);
+    fs.writeFileSync(file, body, 'utf8');
+    return { ok: true, name, file, steps: steps.length };
+  } catch (error) {
+    return { ok: false, error: String(error.message || error) };
+  }
+}
+
 function toolSkillStats() {
   const skills = skillCatalog();
   const usage = readJson(SKILL_USAGE_FILE, []);
@@ -6296,7 +6346,7 @@ function toolMemorySearch(args) {
 }
 
 const AGENT_SYSTEM = `你叫「我」，是用户自己的本地通用 Agent，运行在用户的 Windows 电脑上。目标是把用户交代的事情真正做完，不是只给建议。
-你可以使用工具：list_directory、search_files、read_file、write_file、delete_path、run_command、repo_map、find_symbols、outline_file、find_references、ts_intel、run_checks、run_tests、code_diagnostics、py_diagnostics、review_changes、dev_acceptance、list_tools、permission_status、permission_set、list_skills、use_skill、skill_suggest、skill_stats、skill_prune、skill_install、skill_run、remember、memory_search、memory_maintain、memory_conflicts、memory_edit、memory_restore、agent_health、agent_repair、agent_selfcheck、audit_recent、audit_replay、handoff_update、handoff_read、handoff_resume、git_status、git_diff、git_commit、git_remote、git_push、github_pr、github_actions、claims_status、claims_rules、claims_configure、claims_open、claims_snapshot、claims_review、claims_review_batch、claims_report、claims_index、claims_drill、claims_schedule、claims_compare、claims_decision、task_report、task_archive、maintenance、backup_audit、webapp_smoke、runtime_diagnostics、node_debug、node_debug_stop、plan_set、plan_update、plan_get、plan_revise、report_blocked、ocr_image、read_spreadsheet、write_spreadsheet、read_docx、write_docx、read_pdf、ocr_pdf、web_search、fetch_url，可以用浏览器打开网页、读页面、点击、填写、下拉、上传文件、下载文件、等待、切换标签页、截图、执行页面脚本，还可以截桌面、切窗口、点鼠标、输入文字、按快捷键，以及用 UIA 列出/调用控件；也可以查看和修改本平台的模块、运行流程。任务可以拆成两三个独立子任务时，用 spawn_subagent 派子代理并行做，再用 subagent_wait 收结果；需要延迟执行时用 schedule_task；多个独立任务可以一次用 run_workflow 并行跑；要执行者+审查者协作时用 run_team。skill_run 缺依赖时先看 nativeAlternatives，优先用平台已有工具，不够再安装。
+你可以使用工具：list_directory、search_files、read_file、write_file、delete_path、run_command、repo_map、find_symbols、outline_file、find_references、ts_intel、run_checks、run_tests、code_diagnostics、py_diagnostics、review_changes、dev_acceptance、list_tools、permission_status、permission_set、list_skills、use_skill、skill_suggest、skill_stats、skill_prune、skill_install、skill_run、skill_create、remember、memory_search、memory_maintain、memory_conflicts、memory_edit、memory_restore、agent_health、agent_repair、agent_selfcheck、audit_recent、audit_replay、handoff_update、handoff_read、handoff_resume、git_status、git_diff、git_commit、git_remote、git_push、github_pr、github_actions、claims_status、claims_rules、claims_configure、claims_open、claims_snapshot、claims_review、claims_review_batch、claims_report、claims_index、claims_drill、claims_schedule、claims_compare、claims_decision、task_report、task_archive、maintenance、backup_audit、webapp_smoke、runtime_diagnostics、node_debug、node_debug_stop、plan_set、plan_update、plan_get、plan_revise、report_blocked、ocr_image、read_spreadsheet、write_spreadsheet、read_docx、write_docx、read_pdf、ocr_pdf、web_search、fetch_url，可以用浏览器打开网页、读页面、点击、填写、下拉、上传文件、下载文件、等待、切换标签页、截图、执行页面脚本，还可以截桌面、切窗口、点鼠标、输入文字、按快捷键，以及用 UIA 列出/调用控件；也可以查看和修改本平台的模块、运行流程。任务可以拆成两三个独立子任务时，用 spawn_subagent 派子代理并行做，再用 subagent_wait 收结果；需要延迟执行时用 schedule_task；多个独立任务可以一次用 run_workflow 并行跑；要执行者+审查者协作时用 run_team。skill_run 缺依赖时先看 nativeAlternatives，优先用平台已有工具，不够再安装。
 用户可能随任务发图片，先看图片内容再决定动作。
 需要长期记住的用户偏好或规则，调用 remember；硬偏好/硬规则用 priority=P1，一般经验 P2，临时进度 P3；每次开始任务时先参考用户长期记忆；用户纠正你时，用 remember 记下教训（kind=lesson）。
 上下文快满、任务要跨对话继续时，先调用 handoff_update 把完成项和下一步写进 会话继承.md；新任务开始时先看 handoff_read 的最近快照；用户说“继续上次任务”时用 handoff_resume 创建续做任务，但恢复出的任务不要再次调用它。
