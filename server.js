@@ -1665,6 +1665,40 @@ function nextClaimsRun(time) {
   return next;
 }
 
+function runClaimsDrillNow(trigger = 'manual') {
+  let result = null;
+  let text = '';
+  try {
+    result = toolClaimsDrill({ confirmDecision: false });
+    text = [
+      `理赔演练完成（${trigger}）`,
+      `- 初审报告：${result.report}`,
+      `- 规则对比：${result.compare}`,
+      `- 总索引：${result.index}`,
+      `- 汇总：${result.summary.total} 件，高风险 ${result.summary.high} 件；规则对比变化 ${result.summary.changed} 件，金额差 ${result.summary.amountDiff}`,
+      '- 处置只预览，未确认；不连接真实系统，不提交。',
+    ].join('\n');
+  } catch (error) {
+    text = `理赔演练失败：${String(error.message || error)}`;
+  }
+  const task = {
+    id: uid('task'),
+    goal: '每日理赔演练：生成初审报告、规则对比和总索引，不确认处置。',
+    status: result ? 'done' : 'error',
+    steps: [{ type: 'thought', text, time: nowIso() }],
+    answer: text,
+    images: [],
+    parentId: null,
+    depth: 0,
+    runAt: null,
+    createdAt: nowIso(),
+    updatedAt: nowIso(),
+  };
+  AGENT_TASKS.set(task.id, task);
+  saveAgentTasks();
+  return task;
+}
+
 function scheduleClaimsPlan() {
   if (CLAIMS_PLAN_TIMER) clearTimeout(CLAIMS_PLAN_TIMER);
   CLAIMS_PLAN_TIMER = null;
@@ -1675,7 +1709,7 @@ function scheduleClaimsPlan() {
   const delay = Math.max(1000, next.getTime() - Date.now());
   CLAIMS_PLAN_TIMER = setTimeout(async () => {
     try {
-      const task = createAgentTask(`运行理赔演练：claims_drill，confirmDecision=false，生成日报和总索引；不连接真实系统，不提交。`, { parentId: null, depth: 0 });
+      const task = runClaimsDrillNow('每日定时');
       writeJson(CLAIMS_PLAN_FILE, { ...plan, lastRun: nowIso(), lastTaskId: task.id });
     } catch (error) { /* ignore */ }
     scheduleClaimsPlan();
@@ -1685,6 +1719,10 @@ function scheduleClaimsPlan() {
 
 function toolClaimsSchedule(args) {
   const action = text(args.action || 'get');
+  if (action === 'runNow') {
+    const task = runClaimsDrillNow('手动立即');
+    return { ok: true, taskId: task.id, status: task.status, answer: task.answer };
+  }
   if (action === 'set') {
     const time = text(args.time);
     if (!/^\d{2}:\d{2}$/.test(time)) return { ok: false, error: 'time 要 HH:MM' };
@@ -3617,7 +3655,7 @@ const COORDINATOR_TOOLS = [
       parameters: {
         type: 'object',
         properties: {
-          action: { type: 'string', enum: ['get', 'set', 'cancel'] },
+          action: { type: 'string', enum: ['get', 'set', 'cancel', 'runNow'] },
           time: { type: 'string', description: 'HH:MM' },
           enabled: { type: 'boolean' },
         },
@@ -5326,6 +5364,7 @@ function toolActionLabel(name, result) {
   if (name === 'claims_index') return `演练索引：${(result.rows || []).length} 项，缺 ${(result.missing || []).length} 项${result.filled && result.filled.length ? '，补了 ' + result.filled.length + ' 项' : ''}`;
   if (name === 'claims_drill') return `理赔演练：${result.summary && result.summary.total || 0} 件，高风险 ${result.summary && result.summary.high || 0} 件`;
   if (name === 'claims_schedule') {
+    if (result.taskId) return `立即演练：${result.taskId}`;
     if (result.enabled === false) return '每日理赔演练：已关闭';
     return `每日理赔演练：${result.plan ? result.plan.time : ''}${result.nextRun ? '，下次 ' + result.nextRun : ''}`;
   }
