@@ -696,6 +696,7 @@
       <button class="agent-history-row" data-agent-id="${escapeHtml(task.id)}">
         <span class="agent-status ${agentStatusClass(task.status)}">${escapeHtml(agentStatusText(task.status))}</span>
         ${task.parentId ? '<span class="agent-child-badge">子</span>' : ''}
+        ${task.resumeAvailable ? '<span class="agent-child-badge">断点</span>' : ''}
         <span class="agent-history-goal">${escapeHtml(task.goal)}</span>
         <span class="agent-history-meta">${task.stepCount || 0} 步 · ${relTime(task.createdAt)}</span>
       </button>`).join('') : '<div class="agent-empty">还没有任务。上面写一个目标，点「开始执行」。</div>';

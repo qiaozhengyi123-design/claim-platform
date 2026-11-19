@@ -6864,12 +6864,21 @@ function loadAgentTasks() {
     if (row.status === 'running') {
       row.status = 'interrupted';
       row.answer = row.answer || '服务重启，任务中断。';
+      row.state = { ...(row.state || {}), phase: 'interrupted', interruptedAt: nowIso() };
+      row.resumeAvailable = Boolean(row.checkpoint && Array.isArray(row.checkpoint.messages) && row.checkpoint.messages.length);
     }
     AGENT_TASKS.set(row.id, row);
   }
   for (const task of AGENT_TASKS.values()) {
     if (task.status === 'scheduled') scheduleAgentTimer(task);
     if (task.status === 'queued') enqueueAgentTask(task);
+    if (task.status === 'interrupted' && task.resumeAvailable && (Number(task.autoResumeCount) || 0) < 2) {
+      task.autoResumeCount = (Number(task.autoResumeCount) || 0) + 1;
+      task.status = 'queued';
+      task.answer = '';
+      task.updatedAt = nowIso();
+      enqueueAgentTask(task, { continueFrom: '服务重启前的任务，从检查点继续。', resumeCheckpoint: true });
+    }
   }
 }
 
@@ -6901,6 +6910,9 @@ function recentAgentTasks() {
       depth: Number(task.depth) || 0,
       runAt: task.runAt || null,
       imageCount: (task.images || []).length,
+      resumeAvailable: Boolean(task.resumeAvailable),
+      phase: task.state ? task.state.phase || '' : '',
+      resumeCount: task.state ? Number(task.state.resumeCount) || 0 : 0,
     }));
 }
 
@@ -7107,6 +7119,8 @@ function runDshBrainTask(task, settings) {
       }
       task.updatedAt = nowIso();
       task.steps.push({ type: 'thought', text: task.status === 'done' ? 'DSH 大脑完成。' : task.answer.slice(0, 800), time: nowIso() });
+      task.state = { ...(task.state || {}), phase: task.status, finishedAt: nowIso(), brain: 'dsh' };
+      task.resumeAvailable = false;
       saveAgentTasks();
       resolve();
     };
@@ -7155,6 +7169,40 @@ function runDshBrainTask(task, settings) {
   });
 }
 
+function compactAgentMessages(messages) {
+  return (Array.isArray(messages) ? messages : []).slice(-20).map((message) => {
+    const copy = { role: message.role, content: message.content };
+    if (Array.isArray(message.content)) {
+      copy.content = message.content.slice(0, 6).map((part) => {
+        if (part && part.type === 'text') return { type: 'text', text: String(part.text || '').slice(0, 4000) };
+        return part;
+      });
+    } else if (typeof copy.content === 'string') {
+      copy.content = copy.content.slice(0, 4000);
+    }
+    if (message.tool_calls) copy.tool_calls = message.tool_calls;
+    if (message.tool_call_id) copy.tool_call_id = message.tool_call_id;
+    return copy;
+  });
+}
+
+function saveAgentCheckpoint(task, messages, nextRound) {
+  task.state = {
+    ...(task.state || {}),
+    phase: 'running',
+    round: Number(nextRound) || 0,
+    checkpointAt: nowIso(),
+  };
+  task.checkpoint = {
+    round: Number(nextRound) || 0,
+    savedAt: nowIso(),
+    messages: compactAgentMessages(messages),
+  };
+  task.resumeAvailable = false;
+  task.updatedAt = nowIso();
+  saveAgentTasks();
+}
+
 async function runAgentTask(task, options = {}) {
   const settings = readSettings();
   if (!settings.key || !settings.enabled) {
@@ -7167,6 +7215,8 @@ async function runAgentTask(task, options = {}) {
   task.status = 'running';
   task.updatedAt = nowIso();
   task.answer = '';
+  task.state = { ...(task.state || {}), phase: 'running', brain: readBrainConfig().mode, startedAt: (task.state && task.state.startedAt) || nowIso() };
+  task.resumeAvailable = false;
   if (options.continueFrom) {
     task.steps = task.steps || [];
     task.steps.push({ type: 'thought', text: '继续执行上一阶段没做完的部分。', time: nowIso() });
@@ -7195,8 +7245,20 @@ async function runAgentTask(task, options = {}) {
       content: `上一个阶段的结果：\n${String(options.continueFrom).slice(0, 8000)}\n请继续完成原目标中还没做完的部分，不要重复已经完成的工作。`,
     });
   }
+  let resumeRound = 0;
+  if (options.resumeCheckpoint && task.checkpoint && Array.isArray(task.checkpoint.messages) && task.checkpoint.messages.length) {
+    messages.length = 0;
+    messages.push(...task.checkpoint.messages);
+    resumeRound = Number(task.checkpoint.round) || 0;
+    task.steps = task.steps || [];
+    task.steps.push({ type: 'thought', text: `从第 ${resumeRound + 1} 轮检查点继续。`, time: nowIso() });
+    task.state.resumedAt = nowIso();
+    task.state.resumeCount = (Number(task.state.resumeCount) || 0) + 1;
+  } else {
+    saveAgentCheckpoint(task, messages, 0);
+  }
   try {
-    for (let round = 0; round < 40; round += 1) {
+    for (let round = resumeRound; round < 40; round += 1) {
       if (task.cancelRequested) {
         task.status = 'cancelled';
         task.answer = '已停止。';
@@ -7253,7 +7315,7 @@ async function runAgentTask(task, options = {}) {
             role: 'user',
             content: `计划还有 ${pendingSteps.length} 步没完成：${pendingSteps.map((step) => step.text).join('；')}。请直接继续执行，不要问用户；完成一步用 plan_update 写证据，全部完成后用 plan_get 检查。`,
           });
-          saveAgentTasks();
+          saveAgentCheckpoint(task, messages, round + 1);
           continue;
         }
         if (pendingSteps.length) {
@@ -7322,6 +7384,8 @@ async function runAgentTask(task, options = {}) {
           task.noSuccessReported = false;
         }
         messages.push({ role: 'tool', tool_call_id: call.id, content: JSON.stringify(compactToolResult(result)) });
+        task.checkpoint = { round, savedAt: nowIso(), messages: compactAgentMessages(messages) };
+        task.state = { ...(task.state || {}), phase: 'running', round, checkpointAt: nowIso() };
         task.updatedAt = nowIso();
         saveAgentTasks();
         if (task.cancelRequested) {
@@ -7335,6 +7399,7 @@ async function runAgentTask(task, options = {}) {
         task.pendingStuckPrompt = '';
         saveAgentTasks();
       }
+      saveAgentCheckpoint(task, messages, round + 1);
       if (['cancelled', 'error'].includes(task.status)) break;
     }
     if (task.status === 'running') {
@@ -7346,6 +7411,14 @@ async function runAgentTask(task, options = {}) {
     task.answer = '任务执行失败：' + (error.message || String(error));
     task.steps.push({ type: 'error', text: task.answer, time: nowIso() });
   }
+  task.state = {
+    ...(task.state || {}),
+    phase: task.status,
+    finishedAt: nowIso(),
+    round: Number(task.state && task.state.round) || 0,
+  };
+  task.resumeAvailable = task.status !== 'done' && Boolean(task.checkpoint);
+  if (task.status === 'done') task.checkpoint = null;
   task.updatedAt = nowIso();
   saveAgentTasks();
 }
@@ -8747,7 +8820,7 @@ const server = http.createServer(async (req, res) => {
       task.cancelRequested = false;
       task.updatedAt = nowIso();
       saveAgentTasks();
-      enqueueAgentTask(task, { continueFrom: previous });
+      enqueueAgentTask(task, { continueFrom: previous, resumeCheckpoint: Boolean(task.checkpoint && Array.isArray(task.checkpoint.messages) && task.checkpoint.messages.length) });
       return sendJson(res, 200, { ok: true, task });
     }
 
