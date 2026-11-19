@@ -6119,7 +6119,8 @@ function toolAgentAlertFix(args) {
       saveAgentTasks();
       writtenTask = drillTask.id;
     }
-    return { ok: true, confirmed: true, done, before: before.alerts, after: after.alerts, afterHigh: after.highAlerts || [], writtenTask };
+    const refreshed = toolAgentDashboard();
+    return { ok: true, confirmed: true, done, before: before.alerts, after: after.alerts, afterHigh: after.highAlerts || [], writtenTask, refreshed: refreshed.report, finalAlerts: refreshed.trend ? refreshed.trend.alerts || [] : [] };
   }
   const trend = toolAgentTrend();
   const actions = [];
