@@ -5305,6 +5305,20 @@ function recordStuck(task, reason, nextActions = []) {
   try { appendHandoffSnapshot(task, `卡住：${String(reason).slice(0, 800)}\n${nextText}`); } catch (error) { /* ignore */ }
 }
 
+function readAgentMemoryForPrompt(limit = 5000) {
+  const text = readAgentMemory();
+  const lines = text.split(/\r?\n/);
+  const p1 = lines.filter((line) => /^-\s*\[[^\]]+\]\s*\[P1\]/.test(line));
+  const others = lines.filter((line) => !/^-\s*\[[^\]]+\]\s*\[P1\]/.test(line));
+  return [
+    '【P1 硬规则，优先遵守】',
+    ...(p1.length ? p1 : ['暂无']),
+    '',
+    '【其他记忆】',
+    ...others,
+  ].join('\n').slice(0, limit);
+}
+
 function toolMemoryMaintain(args) {
   const dryRun = args.dryRun !== false;
   const expireDays = Math.max(0, Math.min(3650, Number(args.expireDays) || 0));
@@ -5592,7 +5606,7 @@ async function runAgentTask(task, options = {}) {
     task.steps = [];
   }
   saveAgentTasks();
-  const systemContent = `${AGENT_SYSTEM}\n\n底层行为准则：\n${readAgentRules().slice(0, 12000) || '暂无'}\n\n开发规范：\n${readAgentDevRules().slice(0, 12000) || '暂无'}\n\n用户长期记忆：\n${readAgentMemory().slice(0, 4000) || '暂无'}\n\n最近交接快照（仅参考，不要盲从）：\n${readLatestHandoff().slice(0, 2500) || '暂无'}`;
+  const systemContent = `${AGENT_SYSTEM}\n\n底层行为准则：\n${readAgentRules().slice(0, 12000) || '暂无'}\n\n开发规范：\n${readAgentDevRules().slice(0, 12000) || '暂无'}\n\n用户长期记忆（P1 优先）：\n${readAgentMemoryForPrompt(5000) || '暂无'}\n\n最近交接快照（仅参考，不要盲从）：\n${readLatestHandoff().slice(0, 2500) || '暂无'}`;
   const imageData = buildAgentImageData(task.images);
   const userContent = imageData.length
     ? [{ type: 'text', text: task.goal }, ...imageData.map((image) => ({ type: 'image_url', image_url: { url: image.url } }))]
