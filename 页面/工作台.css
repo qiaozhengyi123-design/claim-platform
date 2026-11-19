@@ -543,6 +543,17 @@ body { font-family: "Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI", sans-se
 .agent-diff-line.del { background: #fff0f0; color: #a33; }
 .agent-diff-line.add { background: #eefbf1; color: #236b3a; }
 .agent-diff-line.same { color: var(--muted); }
+.task-compare-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 12px; }
+.task-compare-tools select { max-width: 260px; padding: 7px 9px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: var(--text); font-size: 11px; }
+.task-compare-tools span { color: var(--muted); font-size: 11px; }
+.task-compare-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.task-compare-card { min-width: 0; padding: 12px; border: 1px solid var(--line); border-radius: 9px; background: var(--surface); }
+.task-compare-card h3 { margin: 0 0 4px; font-size: 13px; overflow-wrap: anywhere; }
+.task-compare-meta { color: var(--muted); font-size: 10.5px; }
+.task-compare-label { margin: 10px 0 4px; color: var(--muted); font-size: 10.5px; }
+.task-compare-card pre { margin: 0; padding: 8px; max-height: 260px; overflow: auto; border-radius: 6px; background: #f7f7fb; font-size: 10.5px; line-height: 1.6; white-space: pre-wrap; word-break: break-word; }
+.task-compare-artifacts { display: flex; flex-direction: column; gap: 4px; }
+.task-compare-artifacts code { font-size: 10px; overflow-wrap: anywhere; color: var(--muted); }
 .agent-compose { background: var(--surface); border: 1px solid var(--line); border-radius: 14px; padding: 16px; box-shadow: var(--shadow); }
 .agent-compose textarea {
   width: 100%;

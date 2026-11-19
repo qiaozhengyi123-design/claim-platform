@@ -719,6 +719,53 @@
         <span class="agent-history-meta">${task.stepCount || 0} 步 · ${relTime(task.createdAt)}</span>
       </button>`).join('') : `<div class="agent-empty">${all.length ? '没有匹配的任务。' : '还没有任务。上面写一个目标，点「开始执行」。'}</div>`;
   }
+  function taskCompareCard(task) {
+    const artifacts = Array.isArray(task.artifacts) ? task.artifacts : [];
+    return `<div class="task-compare-card">
+      <h3>${escapeHtml(task.goal || task.id)}</h3>
+      <div class="task-compare-meta">${escapeHtml(agentStatusText(task.status))} · ${task.steps ? task.steps.length : 0} 步 · ${artifacts.length} 个产物</div>
+      <div class="task-compare-label">结果</div>
+      <pre>${escapeHtml(String(task.answer || '（暂无结果）').slice(0, 4000))}</pre>
+      <div class="task-compare-label">产物</div>
+      <div class="task-compare-artifacts">${artifacts.length ? artifacts.map((item) => `<code>${escapeHtml(item.path)}</code>`).join('') : '无'}</div>
+    </div>`;
+  }
+  async function openTaskCompare() {
+    try {
+      const data = await api('/api/agent/tasks');
+      const rows = data.tasks || [];
+      if (rows.length < 2) { toast('至少要有两个任务才能对比'); return; }
+      const options = rows.map((task) => `<option value="${escapeHtml(task.id)}">${escapeHtml(String(task.goal || task.id).slice(0, 60))} · ${escapeHtml(agentStatusText(task.status))}</option>`).join('');
+      const box = openModal(`
+        <div class="modal-head"><div><span class="eyebrow">TASK COMPARE</span><h2>任务对比</h2></div><button class="modal-close" data-close>×</button></div>
+        <p class="modal-desc">选两个任务，并排看结果、步数和产物。</p>
+        <div class="task-compare-tools">
+          <select id="compareA">${options}</select>
+          <span>对比</span>
+          <select id="compareB">${options}</select>
+          <button class="button small" id="compareRunBtn">开始对比</button>
+        </div>
+        <div id="compareResult"></div>`);
+      const selectB = $('#compareB', box);
+      if (selectB && selectB.options.length > 1) selectB.selectedIndex = 1;
+      $('#compareRunBtn', box).addEventListener('click', async () => {
+        const a = $('#compareA', box).value;
+        const b = $('#compareB', box).value;
+        if (a === b) { toast('选两个不同的任务'); return; }
+        try {
+          const [left, right] = await Promise.all([
+            api('/api/agent/tasks/' + encodeURIComponent(a)),
+            api('/api/agent/tasks/' + encodeURIComponent(b)),
+          ]);
+          $('#compareResult', box).innerHTML = `<div class="task-compare-grid">${taskCompareCard(left.task)}${taskCompareCard(right.task)}</div>`;
+        } catch (error) {
+          toast('对比失败：' + error.message);
+        }
+      });
+    } catch (error) {
+      toast('读取任务失败：' + error.message);
+    }
+  }
   function simpleLineDiff(oldText, newText) {
     const a = String(oldText || '').split(/\r?\n/);
     const b = String(newText || '').split(/\r?\n/);
@@ -915,8 +962,6 @@
     if (archiveBtn) archiveBtn.addEventListener('click', archiveAgentTask);
     const exportDiffBtn = $('#agentExportDiffBtn');
     if (exportDiffBtn) exportDiffBtn.addEventListener('click', exportAgentDiff);
-    const archiveView = $('#agentArchiveViewBtn');
-    if (archiveView) archiveView.addEventListener('click', openAgentArchive);
   }
   async function loadAgentTask(id) {
     try {
@@ -1177,6 +1222,8 @@
     });
     const archiveView = $('#agentArchiveViewBtn');
     if (archiveView) archiveView.addEventListener('click', openAgentArchive);
+    const compareView = $('#agentCompareBtn');
+    if (compareView) compareView.addEventListener('click', openTaskCompare);
     const scheduleBtn = $('#agentScheduleBtn');
     const scheduleInput = $('#agentScheduleAt');
     if (scheduleBtn && scheduleInput) {
