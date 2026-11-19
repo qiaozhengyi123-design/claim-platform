@@ -44,6 +44,7 @@ const AGENT_TASKS_FILE = path.join(DATA, 'agent任务.json');
 const TASK_ARCHIVE_DIR = path.join(DATA, '任务归档');
 const MAINTENANCE_FILE = path.join(DATA, '运维配置.json');
 const AGENT_HEALTH_HISTORY = path.join(DATA, 'Agent体检历史.jsonl');
+const AGENT_REPAIR_PENDING = path.join(DATA, 'Agent修复待确认.json');
 const DEFAULT_MAINTENANCE = { taskKeep: 100, archiveKeepDays: 30, backupKeepDays: 30, backupMaxMB: 200, memoryBackupKeep: 10 };
 const AGENT_MEMORY_FILE = path.join(DATA, 'agent记忆.md');
 const AGENT_RULES_FILE = path.join(DATA, 'agent行为准则.md');
@@ -3730,6 +3731,20 @@ const COORDINATOR_TOOLS = [
   {
     type: 'function',
     function: {
+      name: 'agent_repair',
+      description: '体检异常时先预览可自动修复项，拿 token 再确认修复',
+      parameters: {
+        type: 'object',
+        properties: {
+          action: { type: 'string', enum: ['preview', 'confirm', 'cancel'] },
+          token: { type: 'string' },
+        },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
       name: 'recall',
       description: '读取本地长期记忆',
       parameters: { type: 'object', properties: {} },
@@ -4890,6 +4905,7 @@ async function executeCoordinatorTool(name, args, context = {}) {
   if (name === 'memory_edit') return toolMemoryEdit(args);
   if (name === 'memory_restore') return toolMemoryRestore(args);
   if (name === 'agent_health') return toolAgentHealth();
+  if (name === 'agent_repair') return toolAgentRepair(args);
   if (name === 'recall') {
     return { ok: true, memory: readAgentMemory().slice(0, 4000) };
   }
@@ -5160,6 +5176,11 @@ function toolActionLabel(name, result) {
   if (name === 'agent_health') {
     const base = `Agent 体检：${result.passed || 0}/${result.total || 0}（${result.score || 0}%）`;
     return result.degraded ? `${base}，有退化：${(result.newFailures || []).join('、') || '分数下降'}` : base;
+  }
+  if (name === 'agent_repair') {
+    if (result.preview) return `自动修复预览：${(result.repairs || []).length} 项，待确认`;
+    if (result.confirmed) return `已修复：${(result.applied || []).length} 项`;
+    return '已取消自动修复';
   }
   if (name === 'recall') return '读取了长期记忆';
   if (name === 'ocr_image') return `识别了 ${result.path || ''} 的文字（${String(result.text || '').length} 字）`;
@@ -5486,6 +5507,57 @@ function toolAgentHealth() {
   return { ok: true, report, passed, total: checks.length, score, delta, previous, degraded, newFailures, recovered, suggestions, history: history.slice(-7), checks };
 }
 
+function toolAgentRepair(args) {
+  const action = text(args.action || 'preview');
+  if (action === 'cancel') {
+    try { fs.rmSync(AGENT_REPAIR_PENDING, { force: true }); } catch (error) { /* ignore */ }
+    return { ok: true, canceled: true };
+  }
+  if (action === 'confirm') {
+    const pending = readJson(AGENT_REPAIR_PENDING, null);
+    if (!pending) return { ok: false, error: '没有待确认的修复' };
+    if (text(args.token) !== pending.token) return { ok: false, error: '确认 token 不匹配' };
+    const applied = [];
+    for (const repair of pending.repairs || []) {
+      try {
+        if (repair.type === 'memory_restore' && fs.existsSync(repair.file)) {
+          if (fs.existsSync(AGENT_MEMORY_FILE)) backupTarget(AGENT_MEMORY_FILE);
+          fs.copyFileSync(repair.file, AGENT_MEMORY_FILE);
+          applied.push(repair.label);
+        } else if (repair.type === 'handoff_restore' && fs.existsSync(repair.file)) {
+          const target = path.join(ROOT, '会话继承.md');
+          if (fs.existsSync(target)) backupTarget(target);
+          fs.copyFileSync(repair.file, target);
+          applied.push(repair.label);
+        } else if (repair.type === 'claims_rules_default') {
+          writeJson(CLAIMS_RULES_FILE, DEFAULT_CLAIMS_RULES);
+          applied.push(repair.label);
+        }
+      } catch (error) { /* ignore */ }
+    }
+    try { fs.rmSync(AGENT_REPAIR_PENDING, { force: true }); } catch (error) { /* ignore */ }
+    return { ok: true, confirmed: true, applied, report: pending.report };
+  }
+  const health = toolAgentHealth();
+  const repairs = [];
+  const failed = (health.checks || []).filter((check) => !check.ok).map((check) => check.name);
+  if (failed.includes('长期记忆')) {
+    const backups = memoryBackups();
+    if (backups.length) repairs.push({ type: 'memory_restore', label: `从 ${backups[backups.length - 1].name} 恢复长期记忆`, file: backups[backups.length - 1].file });
+  }
+  if (failed.includes('会话继承')) {
+    const backups = fs.existsSync(BACKUP_DIR)
+      ? fs.readdirSync(BACKUP_DIR).filter((name) => name.includes('会话继承.md')).sort()
+      : [];
+    if (backups.length) repairs.push({ type: 'handoff_restore', label: `从 ${backups[backups.length - 1]} 恢复会话继承`, file: path.join(BACKUP_DIR, backups[backups.length - 1]) });
+  }
+  if (failed.includes('理赔规则')) repairs.push({ type: 'claims_rules_default', label: '写入默认理赔规则' });
+  if (!repairs.length) return { ok: false, error: '没有可自动修复的异常', failed, report: health.report };
+  const token = crypto.randomBytes(4).toString('hex');
+  writeJson(AGENT_REPAIR_PENDING, { token, at: nowIso(), repairs, report: health.report, failed });
+  return { ok: true, preview: true, token, failed, repairs, report: health.report, note: '确认后用 action=confirm + token 执行' };
+}
+
 function toolMemoryRestore(args) {
   const action = text(args.action || 'list');
   const backups = memoryBackups();
@@ -5668,7 +5740,7 @@ function toolMemorySearch(args) {
 }
 
 const AGENT_SYSTEM = `你叫「我」，是用户自己的本地通用 Agent，运行在用户的 Windows 电脑上。目标是把用户交代的事情真正做完，不是只给建议。
-你可以使用工具：list_directory、search_files、read_file、write_file、delete_path、run_command、repo_map、find_symbols、outline_file、find_references、ts_intel、run_checks、run_tests、code_diagnostics、py_diagnostics、review_changes、dev_acceptance、list_tools、permission_status、permission_set、list_skills、use_skill、skill_install、skill_run、remember、memory_search、memory_maintain、memory_conflicts、memory_edit、memory_restore、agent_health、audit_recent、audit_replay、handoff_update、handoff_read、handoff_resume、git_status、git_diff、git_commit、git_remote、git_push、github_pr、github_actions、claims_status、claims_rules、claims_configure、claims_open、claims_snapshot、claims_review、claims_review_batch、claims_report、claims_compare、claims_decision、task_report、task_archive、maintenance、webapp_smoke、runtime_diagnostics、node_debug、node_debug_stop、plan_set、plan_update、plan_get、plan_revise、report_blocked、ocr_image、read_spreadsheet、write_spreadsheet、read_docx、write_docx、read_pdf、ocr_pdf、web_search、fetch_url，可以用浏览器打开网页、读页面、点击、填写、下拉、上传文件、下载文件、等待、切换标签页、截图、执行页面脚本，还可以截桌面、切窗口、点鼠标、输入文字、按快捷键，以及用 UIA 列出/调用控件；也可以查看和修改本平台的模块、运行流程。任务可以拆成两三个独立子任务时，用 spawn_subagent 派子代理并行做，再用 subagent_wait 收结果；需要延迟执行时用 schedule_task；多个独立任务可以一次用 run_workflow 并行跑；要执行者+审查者协作时用 run_team。skill_run 缺依赖时先看 nativeAlternatives，优先用平台已有工具，不够再安装。
+你可以使用工具：list_directory、search_files、read_file、write_file、delete_path、run_command、repo_map、find_symbols、outline_file、find_references、ts_intel、run_checks、run_tests、code_diagnostics、py_diagnostics、review_changes、dev_acceptance、list_tools、permission_status、permission_set、list_skills、use_skill、skill_install、skill_run、remember、memory_search、memory_maintain、memory_conflicts、memory_edit、memory_restore、agent_health、agent_repair、audit_recent、audit_replay、handoff_update、handoff_read、handoff_resume、git_status、git_diff、git_commit、git_remote、git_push、github_pr、github_actions、claims_status、claims_rules、claims_configure、claims_open、claims_snapshot、claims_review、claims_review_batch、claims_report、claims_compare、claims_decision、task_report、task_archive、maintenance、webapp_smoke、runtime_diagnostics、node_debug、node_debug_stop、plan_set、plan_update、plan_get、plan_revise、report_blocked、ocr_image、read_spreadsheet、write_spreadsheet、read_docx、write_docx、read_pdf、ocr_pdf、web_search、fetch_url，可以用浏览器打开网页、读页面、点击、填写、下拉、上传文件、下载文件、等待、切换标签页、截图、执行页面脚本，还可以截桌面、切窗口、点鼠标、输入文字、按快捷键，以及用 UIA 列出/调用控件；也可以查看和修改本平台的模块、运行流程。任务可以拆成两三个独立子任务时，用 spawn_subagent 派子代理并行做，再用 subagent_wait 收结果；需要延迟执行时用 schedule_task；多个独立任务可以一次用 run_workflow 并行跑；要执行者+审查者协作时用 run_team。skill_run 缺依赖时先看 nativeAlternatives，优先用平台已有工具，不够再安装。
 用户可能随任务发图片，先看图片内容再决定动作。
 需要长期记住的用户偏好或规则，调用 remember；硬偏好/硬规则用 priority=P1，一般经验 P2，临时进度 P3；每次开始任务时先参考用户长期记忆；用户纠正你时，用 remember 记下教训（kind=lesson）。
 上下文快满、任务要跨对话继续时，先调用 handoff_update 把完成项和下一步写进 会话继承.md；新任务开始时先看 handoff_read 的最近快照；用户说“继续上次任务”时用 handoff_resume 创建续做任务，但恢复出的任务不要再次调用它。
