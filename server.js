@@ -3530,6 +3530,15 @@ async function toolSubagentWait(args) {
   return task ? { ok: true, timedOut: true, ...subagentBrief(task) } : { ok: false, error: '没有这个子代理' };
 }
 
+async function waitSubagentComplete(id, seconds = 60, attempts = 4) {
+  let result = null;
+  for (let index = 0; index < attempts; index += 1) {
+    result = await toolSubagentWait({ id, seconds });
+    if (!result || !result.timedOut) return result;
+  }
+  return result;
+}
+
 function toolSubagentResult(args) {
   const task = AGENT_TASKS.get(text(args.id));
   if (!task) return { ok: false, error: '没有这个子代理' };
@@ -3574,7 +3583,7 @@ async function toolRunWorkflow(args, context) {
   }));
   const results = [];
   for (const child of children) {
-    results.push(await toolSubagentWait({ id: child.id, seconds: args.seconds || 60 }));
+    results.push(await waitSubagentComplete(child.id, args.seconds || 60, 3));
   }
   return { ok: true, count: results.length, results };
 }
@@ -3594,7 +3603,7 @@ async function toolRunTeam(args, context) {
   }));
   const workerResults = [];
   for (const worker of workers) {
-    workerResults.push(await toolSubagentWait({ id: worker.id, seconds: args.seconds || 90 }));
+    workerResults.push(await waitSubagentComplete(worker.id, args.seconds || 60, 3));
   }
   const reviewGoal = [
     '你是审查者。下面是一个总目标和几个执行者的结果。',
@@ -3602,17 +3611,44 @@ async function toolRunTeam(args, context) {
     '执行结果：',
     ...workerResults.map((result, index) => `#${index + 1} ${result.answer || result.error || '无结果'}`),
     '请检查：完成了吗？有没有漏项、错误、假完成？给出通过/需补做和具体补做项。',
+    '最后单独输出一行 JSON：{"passed": true 或 false, "fixes": ["要补做的事项"]}',
   ].join('\n');
   const reviewer = createAgentTask(reviewGoal, {
     parentId: parent ? parent.id : null,
     depth: parent ? (Number(parent.depth) || 0) + 1 : 0,
   });
-  const review = await toolSubagentWait({ id: reviewer.id, seconds: args.seconds || 90 });
+  const review = await waitSubagentComplete(reviewer.id, args.seconds || 60, 4);
+  let parsedReview = null;
+  try {
+    const match = String(review.answer || '').match(/\{[\s\S]*\}/);
+    if (match) parsedReview = JSON.parse(match[0]);
+  } catch (error) { /* ignore */ }
+  let rework = null;
+  const needsFix = (parsedReview && parsedReview.passed === false)
+    || (!parsedReview && /需补做|返工|未通过|漏项|假完成/.test(String(review.answer || '')));
+  if (needsFix) {
+    const fixes = parsedReview && Array.isArray(parsedReview.fixes) ? parsedReview.fixes.join('；') : '按审查意见补做';
+    const fixGoal = [
+      '你是返工执行者。完成下面总目标，重点修正审查者指出的问题。',
+      '总目标：' + text(args.goal || '完成团队任务'),
+      '原执行结果：',
+      ...workerResults.map((result, index) => `#${index + 1} ${result.answer || result.error || '无结果'}`),
+      '审查意见：' + fixes,
+      '请实际执行修正，不要只给建议；完成后说明改了什么、证据是什么。',
+    ].join('\n');
+    const fixer = createAgentTask(fixGoal, {
+      parentId: parent ? parent.id : null,
+      depth: parent ? (Number(parent.depth) || 0) + 1 : 0,
+    });
+    rework = await waitSubagentComplete(fixer.id, args.seconds || 60, 4);
+  }
   return {
     ok: true,
     count: workerResults.length,
     workers: workerResults.map((result, index) => ({ index: index + 1, goal: goals[index], result })),
     review,
+    reviewParsed: parsedReview,
+    rework,
   };
 }
 
@@ -4130,7 +4166,7 @@ function toolActionLabel(name, result) {
   if (name === 'list_subagents') return `列出子代理：${result.count || 0} 个`;
   if (name === 'schedule_task') return `已排期：${result.runAt || ''}`;
   if (name === 'run_workflow') return `并行执行了 ${result.count || 0} 个任务`;
-  if (name === 'run_team') return `团队执行了 ${result.count || 0} 个任务并完成审查`;
+  if (name === 'run_team') return `团队执行了 ${result.count || 0} 个任务${result.rework ? '并自动返工' : '并完成审查'}`;
   if (name === 'plan_set') return `建立了 ${result.plan ? result.plan.length : 0} 步计划`;
   if (name === 'plan_update') return `计划剩余 ${result.pending || 0} 步`;
   if (name === 'plan_get') return `计划 ${result.steps || 0} 步，剩余 ${result.pending || 0} 步`;
