@@ -1614,6 +1614,42 @@ function toolClaimsReport(args) {
   return { ok: true, dir, report, summary, rules, rulesHash, results };
 }
 
+function toolClaimsIndex() {
+  const files = [
+    { name: '案件初审报告', file: path.join(DATA, '案件初审报告.md') },
+    { name: '规则对比报告', file: path.join(DATA, '规则对比报告.md') },
+    { name: '案件处置日报', file: path.join(DATA, '案件处置日报.md') },
+    { name: '任务运行报告', file: path.join(DATA, '任务运行报告.md') },
+    { name: 'Agent能力体检', file: path.join(DATA, 'Agent能力体检.md') },
+  ];
+  const rows = files.map((item) => {
+    let exists = false;
+    let size = 0;
+    let updated = '';
+    try {
+      const stat = fs.statSync(item.file);
+      exists = stat.isFile();
+      size = stat.size;
+      updated = stat.mtime.toISOString();
+    } catch (error) { /* ignore */ }
+    return { ...item, exists, size, updated };
+  });
+  const lines = [
+    '# 理赔初审演练总索引',
+    '',
+    `生成时间：${nowIso()}`,
+    '',
+    '| 报告 | 状态 | 大小 | 更新时间 |',
+    '| --- | --- | --- | --- |',
+    ...rows.map((row) => `| ${row.name} | ${row.exists ? '有' : '缺'} | ${row.size} 字节 | ${row.updated || '-'} |`),
+    '',
+    '> 只索引本地演练文件，不连接真实理赔系统。',
+  ];
+  const report = path.join(DATA, '演练总索引.md');
+  fs.writeFileSync(report, lines.join('\n'), 'utf8');
+  return { ok: true, report, rows, missing: rows.filter((row) => !row.exists).map((row) => row.name) };
+}
+
 function toolClaimsCompare(args) {
   const dir = resolveToolPath(args.path || path.join(ROOT, '案例'));
   if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) return { ok: false, error: '目录不存在：' + dir };
@@ -3456,6 +3492,14 @@ const COORDINATOR_TOOLS = [
   {
     type: 'function',
     function: {
+      name: 'claims_index',
+      description: '生成理赔演练总索引，列出初审/规则对比/处置日报/体检等文件状态',
+      parameters: { type: 'object', properties: {} },
+    },
+  },
+  {
+    type: 'function',
+    function: {
       name: 'claims_compare',
       description: '对比当前理赔规则和一套备选规则，逐案看金额和风险差异，写 数据/规则对比报告.md',
       parameters: {
@@ -4870,6 +4914,7 @@ async function executeCoordinatorTool(name, args, context = {}) {
   if (name === 'claims_review') return toolClaimsReview(args);
   if (name === 'claims_review_batch') return toolClaimsReviewBatch(args);
   if (name === 'claims_report') return toolClaimsReport(args);
+  if (name === 'claims_index') return toolClaimsIndex();
   if (name === 'claims_compare') return toolClaimsCompare(args);
   if (name === 'claims_decision') return toolClaimsDecision(args);
   if (name === 'task_report') return toolTaskReport(args, context);
@@ -5149,6 +5194,7 @@ function toolActionLabel(name, result) {
   if (name === 'claims_review') return `案件审核：风险${result.risk || ''}`;
   if (name === 'claims_review_batch') return `批量审核：${result.summary ? result.summary.total : 0} 件`;
   if (name === 'claims_report') return `初审报告：${result.report || ''}`;
+  if (name === 'claims_index') return `演练索引：${(result.rows || []).length} 项，缺 ${(result.missing || []).length} 项`;
   if (name === 'claims_compare') return `规则对比：${result.changed || 0} 件有变化`;
   if (name === 'claims_decision') {
     if (result.preview) return `案件处置预览：${result.risk || ''}风险，待确认`;
@@ -5787,7 +5833,7 @@ function toolMemorySearch(args) {
 }
 
 const AGENT_SYSTEM = `你叫「我」，是用户自己的本地通用 Agent，运行在用户的 Windows 电脑上。目标是把用户交代的事情真正做完，不是只给建议。
-你可以使用工具：list_directory、search_files、read_file、write_file、delete_path、run_command、repo_map、find_symbols、outline_file、find_references、ts_intel、run_checks、run_tests、code_diagnostics、py_diagnostics、review_changes、dev_acceptance、list_tools、permission_status、permission_set、list_skills、use_skill、skill_install、skill_run、remember、memory_search、memory_maintain、memory_conflicts、memory_edit、memory_restore、agent_health、agent_repair、agent_selfcheck、audit_recent、audit_replay、handoff_update、handoff_read、handoff_resume、git_status、git_diff、git_commit、git_remote、git_push、github_pr、github_actions、claims_status、claims_rules、claims_configure、claims_open、claims_snapshot、claims_review、claims_review_batch、claims_report、claims_compare、claims_decision、task_report、task_archive、maintenance、webapp_smoke、runtime_diagnostics、node_debug、node_debug_stop、plan_set、plan_update、plan_get、plan_revise、report_blocked、ocr_image、read_spreadsheet、write_spreadsheet、read_docx、write_docx、read_pdf、ocr_pdf、web_search、fetch_url，可以用浏览器打开网页、读页面、点击、填写、下拉、上传文件、下载文件、等待、切换标签页、截图、执行页面脚本，还可以截桌面、切窗口、点鼠标、输入文字、按快捷键，以及用 UIA 列出/调用控件；也可以查看和修改本平台的模块、运行流程。任务可以拆成两三个独立子任务时，用 spawn_subagent 派子代理并行做，再用 subagent_wait 收结果；需要延迟执行时用 schedule_task；多个独立任务可以一次用 run_workflow 并行跑；要执行者+审查者协作时用 run_team。skill_run 缺依赖时先看 nativeAlternatives，优先用平台已有工具，不够再安装。
+你可以使用工具：list_directory、search_files、read_file、write_file、delete_path、run_command、repo_map、find_symbols、outline_file、find_references、ts_intel、run_checks、run_tests、code_diagnostics、py_diagnostics、review_changes、dev_acceptance、list_tools、permission_status、permission_set、list_skills、use_skill、skill_install、skill_run、remember、memory_search、memory_maintain、memory_conflicts、memory_edit、memory_restore、agent_health、agent_repair、agent_selfcheck、audit_recent、audit_replay、handoff_update、handoff_read、handoff_resume、git_status、git_diff、git_commit、git_remote、git_push、github_pr、github_actions、claims_status、claims_rules、claims_configure、claims_open、claims_snapshot、claims_review、claims_review_batch、claims_report、claims_index、claims_compare、claims_decision、task_report、task_archive、maintenance、webapp_smoke、runtime_diagnostics、node_debug、node_debug_stop、plan_set、plan_update、plan_get、plan_revise、report_blocked、ocr_image、read_spreadsheet、write_spreadsheet、read_docx、write_docx、read_pdf、ocr_pdf、web_search、fetch_url，可以用浏览器打开网页、读页面、点击、填写、下拉、上传文件、下载文件、等待、切换标签页、截图、执行页面脚本，还可以截桌面、切窗口、点鼠标、输入文字、按快捷键，以及用 UIA 列出/调用控件；也可以查看和修改本平台的模块、运行流程。任务可以拆成两三个独立子任务时，用 spawn_subagent 派子代理并行做，再用 subagent_wait 收结果；需要延迟执行时用 schedule_task；多个独立任务可以一次用 run_workflow 并行跑；要执行者+审查者协作时用 run_team。skill_run 缺依赖时先看 nativeAlternatives，优先用平台已有工具，不够再安装。
 用户可能随任务发图片，先看图片内容再决定动作。
 需要长期记住的用户偏好或规则，调用 remember；硬偏好/硬规则用 priority=P1，一般经验 P2，临时进度 P3；每次开始任务时先参考用户长期记忆；用户纠正你时，用 remember 记下教训（kind=lesson）。
 上下文快满、任务要跨对话继续时，先调用 handoff_update 把完成项和下一步写进 会话继承.md；新任务开始时先看 handoff_read 的最近快照；用户说“继续上次任务”时用 handoff_resume 创建续做任务，但恢复出的任务不要再次调用它。
