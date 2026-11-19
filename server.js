@@ -851,6 +851,11 @@ function toolFindReferences(args) {
   return { ok: true, symbol, root, count: results.length, results };
 }
 
+function findGitPath() {
+  const local = path.join(ROOT, '程序', 'PortableGit', 'bin', 'git.exe');
+  return fs.existsSync(local) ? local : 'git';
+}
+
 function findPnpmCommand() {
   const candidates = [
     'C:\\Users\\qzy\\.dsh\\dsh-runtimes\\dsh-primary-runtime\\dependencies\\pnpm\\bin\\pnpm.cjs',
@@ -995,23 +1000,23 @@ async function gitFallbackCommit(root, message) {
 
 async function toolGitStatus(args) {
   const root = resolveToolPath(args.path || ROOT);
-  const check = await runProcess('git', ['-C', root, 'rev-parse', '--is-inside-work-tree'], root, 20000);
+  const check = await runProcess(findGitPath(), ['-C', root, 'rev-parse', '--is-inside-work-tree'], root, 20000);
   if (!check.ok || !check.stdout.includes('true')) {
     try { return await gitFallbackStatus(root); } catch (error) { return { ok: false, error: '不是 Git 仓库：' + root + '；' + String(error.message || error) }; }
   }
-  const status = await runProcess('git', ['-C', root, 'status', '--short', '--branch'], root, 20000);
-  const head = await runProcess('git', ['-C', root, 'log', '-1', '--oneline'], root, 20000);
+  const status = await runProcess(findGitPath(), ['-C', root, 'status', '--short', '--branch'], root, 20000);
+  const head = await runProcess(findGitPath(), ['-C', root, 'log', '-1', '--oneline'], root, 20000);
   return { ok: true, root, engine: 'git', status: status.stdout.trim(), lastCommit: head.stdout.trim() };
 }
 
 async function toolGitDiff(args) {
   const root = resolveToolPath(args.path || ROOT);
-  const check = await runProcess('git', ['-C', root, 'rev-parse', '--is-inside-work-tree'], root, 20000);
+  const check = await runProcess(findGitPath(), ['-C', root, 'rev-parse', '--is-inside-work-tree'], root, 20000);
   if (!check.ok || !check.stdout.includes('true')) {
     try { return await gitFallbackDiff(root); } catch (error) { return { ok: false, error: '不是 Git 仓库：' + root + '；' + String(error.message || error) }; }
   }
-  const stat = await runProcess('git', ['-C', root, 'diff', '--stat'], root, 20000);
-  const diff = await runProcess('git', ['-C', root, 'diff', '--unified=1'], root, 20000);
+  const stat = await runProcess(findGitPath(), ['-C', root, 'diff', '--stat'], root, 20000);
+  const diff = await runProcess(findGitPath(), ['-C', root, 'diff', '--unified=1'], root, 20000);
   return { ok: true, root, engine: 'git', stat: stat.stdout.trim(), diff: diff.stdout.slice(0, 30000) };
 }
 
@@ -1019,13 +1024,13 @@ async function toolGitCommit(args) {
   const root = resolveToolPath(args.path || ROOT);
   const message = text(args.message);
   if (!message) return { ok: false, error: '缺少提交说明' };
-  const check = await runProcess('git', ['-C', root, 'rev-parse', '--is-inside-work-tree'], root, 20000);
+  const check = await runProcess(findGitPath(), ['-C', root, 'rev-parse', '--is-inside-work-tree'], root, 20000);
   if (!check.ok || !check.stdout.includes('true')) {
     try { return await gitFallbackCommit(root, message); } catch (error) { return { ok: false, error: '不是 Git 仓库：' + root + '；' + String(error.message || error) }; }
   }
-  const add = await runProcess('git', ['-C', root, 'add', '-A'], root, 30000);
+  const add = await runProcess(findGitPath(), ['-C', root, 'add', '-A'], root, 30000);
   if (!add.ok) return { ok: false, error: add.error || add.stderr };
-  const commit = await runProcess('git', ['-C', root, 'commit', '-m', message], root, 60000);
+  const commit = await runProcess(findGitPath(), ['-C', root, 'commit', '-m', message], root, 60000);
   return { ok: commit.ok, root, engine: 'git', message, output: (commit.stdout + '\n' + commit.stderr).trim().slice(0, 4000) };
 }
 
@@ -1071,6 +1076,20 @@ async function toolGitPush(args) {
     const ref = text(args.ref || branch || 'master');
     const token = text(args.token || process.env.GIT_TOKEN || '');
     if (!token) return { ok: false, root, remote, ref, error: '推送需要 token；传 token 或设置 GIT_TOKEN' };
+    const nativeGit = findGitPath();
+    if (nativeGit !== 'git') {
+      const args = ['-C', root, '-c', `http.extraHeader=Authorization: Basic ${Buffer.from(`x-access-token:${token}`).toString('base64')}`, 'push', remote, `${ref}:${ref}`];
+      const result = await runProcess(nativeGit, args, root, 120000);
+      return {
+        ok: result.ok,
+        root,
+        remote,
+        ref,
+        engine: 'git',
+        output: (result.stdout + '\n' + result.stderr).trim().slice(0, 8000),
+        error: result.ok ? '' : (result.error || result.stderr || 'push failed'),
+      };
+    }
     const result = await git.push({
       fs: fsModule,
       http,

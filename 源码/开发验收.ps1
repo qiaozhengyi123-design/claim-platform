@@ -39,6 +39,7 @@ try {
     }
 
     Add-Result 'CI 配置' (Test-Path '.github\workflows\check.yml') '.github\workflows\check.yml'
+    Add-Result '原生 Git' (Test-Path '程序\PortableGit\bin\git.exe') '程序\PortableGit\bin\git.exe'
     Add-Result '技能目录' (Test-Path '数据\技能') '数据\技能'
     Add-Result '平台启动器' (Test-Path '程序\自动理赔平台.exe') '程序\自动理赔平台.exe'
     $app = Get-Process -Name '自动理赔平台' -ErrorAction SilentlyContinue
@@ -52,4 +53,5 @@ $results | Format-Table -AutoSize
 $failed = @($results | Where-Object { $_.结果 -eq '失败' }).Count
 Write-Output "开发验收：$($results.Count - $failed)/$($results.Count) 通过；报告：$report"
 if ($failed -gt 0) { exit 1 }
+
 
