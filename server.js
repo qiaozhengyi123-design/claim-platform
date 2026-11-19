@@ -1236,6 +1236,116 @@ async function toolCodeDiagnostics(args) {
   return { ok: problems.length === 0, root, checked, problemCount: problems.length, problems };
 }
 
+function offsetToPosition(text, offset) {
+  const before = text.slice(0, Math.max(0, offset));
+  const lines = before.split('\n');
+  return { line: lines.length, column: lines[lines.length - 1].length + 1 };
+}
+
+function toolTsIntel(args) {
+  const ts = require('typescript');
+  const root = resolveToolPath(args.path || ROOT);
+  const file = resolveToolPath(args.file || path.join(root, 'server.js'));
+  if (!fs.existsSync(file)) return { ok: false, error: '文件不存在：' + file };
+  const requested = text(args.action || 'symbols');
+  const allFiles = walkCodeFiles(root, 2000).filter((item) => ['.js', '.mjs', '.cjs', '.ts', '.tsx', '.jsx'].includes(path.extname(item).toLowerCase()));
+  if (!allFiles.includes(file)) allFiles.push(file);
+  const versions = new Map();
+  const options = {
+    allowJs: true,
+    checkJs: false,
+    noEmit: true,
+    target: ts.ScriptTarget.ES2022,
+    module: ts.ModuleKind.CommonJS,
+    moduleResolution: ts.ModuleResolutionKind.NodeJs,
+    jsx: ts.JsxEmit.Preserve,
+    skipLibCheck: true,
+  };
+  const host = {
+    getScriptFileNames: () => allFiles,
+    getScriptVersion: (name) => {
+      try { return String(fs.statSync(name).mtimeMs); } catch (error) { return '0'; }
+    },
+    getScriptSnapshot: (name) => {
+      try { return ts.ScriptSnapshot.fromString(fs.readFileSync(name, 'utf8')); } catch (error) { return undefined; }
+    },
+    getCurrentDirectory: () => root,
+    getCompilationSettings: () => options,
+    getDefaultLibFileName: (opts) => ts.getDefaultLibFilePath(opts),
+    fileExists: (name) => fs.existsSync(name),
+    readFile: (name) => { try { return fs.readFileSync(name, 'utf8'); } catch (error) { return undefined; } },
+    readDirectory: ts.sys.readDirectory,
+    directoryExists: ts.sys.directoryExists,
+    getDirectories: ts.sys.getDirectories,
+  };
+  const service = ts.createLanguageService(host, ts.createDocumentRegistry());
+  let source = fs.readFileSync(file, 'utf8');
+  let offset = 0;
+  if (Number.isFinite(Number(args.line)) && Number.isFinite(Number(args.column))) {
+    const lines = source.split(/\r?\n/);
+    const lineIndex = Math.max(0, Math.min(lines.length - 1, Number(args.line) - 1));
+    offset = lines.slice(0, lineIndex).reduce((sum, line) => sum + line.length + 1, 0) + Math.max(0, Number(args.column) - 1);
+  } else if (args.query) {
+    const found = source.indexOf(String(args.query));
+    if (found < 0) return { ok: false, error: '文件里找不到：' + args.query };
+    offset = found;
+  }
+  try {
+    if (requested === 'definition') {
+      const definitions = service.getDefinitionAtPosition(file, offset) || [];
+      return {
+        ok: true,
+        engine: 'typescript',
+        action: requested,
+        definitions: definitions.slice(0, 20).map((item) => {
+          const content = fs.readFileSync(item.fileName, 'utf8');
+          return { path: item.fileName, ...offsetToPosition(content, item.textSpan.start) };
+        }),
+      };
+    }
+    if (requested === 'references') {
+      const groups = service.findReferences(file, offset) || [];
+      const results = [];
+      for (const group of groups) {
+        for (const ref of group.references || []) {
+          const content = fs.readFileSync(ref.fileName, 'utf8');
+          results.push({ path: ref.fileName, ...offsetToPosition(content, ref.textSpan.start) });
+          if (results.length >= 100) break;
+        }
+        if (results.length >= 100) break;
+      }
+      return { ok: true, engine: 'typescript', action: requested, count: results.length, references: results };
+    }
+    if (requested === 'diagnostics') {
+      const diagnostics = service.getSyntacticDiagnostics(file).slice(0, 50).map((item) => ({
+        line: item.start && item.start.line + 1,
+        column: item.start && item.start.character + 1,
+        code: item.code,
+        message: ts.flattenDiagnosticMessageText(item.messageText, '\n'),
+      }));
+      return { ok: diagnostics.length === 0, engine: 'typescript', action: requested, count: diagnostics.length, diagnostics };
+    }
+    const tree = service.getNavigationTree(file);
+    const symbols = [];
+    const walk = (node, depth) => {
+      if (!node || symbols.length >= 300) return;
+      if (node.name) {
+        const pos = node.spans && node.spans[0] ? offsetToPosition(source, node.spans[0].start) : { line: 0, column: 0 };
+        symbols.push({ name: node.name, kind: node.kind, depth, ...pos });
+      }
+      for (const child of node.childItems || []) walk(child, depth + 1);
+    };
+    walk(tree, 0);
+    if (!symbols.length) {
+      const fallback = toolOutlineFile({ path: file });
+      return { ...fallback, engine: 'typescript+regex', action: 'symbols' };
+    }
+    return { ok: true, engine: 'typescript', action: 'symbols', count: symbols.length, symbols };
+  } finally {
+    service.dispose();
+  }
+}
+
 async function toolReviewChanges(args) {
   const root = resolveToolPath(args.path || ROOT);
   const checks = await toolRunChecks({ path: root });
@@ -1819,6 +1929,25 @@ const COORDINATOR_TOOLS = [
           limit: { type: 'number' },
         },
         required: ['symbol'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'ts_intel',
+      description: 'TypeScript 语言服务级能力：definition、references、symbols、diagnostics',
+      parameters: {
+        type: 'object',
+        properties: {
+          path: { type: 'string' },
+          file: { type: 'string' },
+          action: { type: 'string', enum: ['definition', 'references', 'symbols', 'diagnostics'] },
+          line: { type: 'number' },
+          column: { type: 'number' },
+          query: { type: 'string' },
+        },
+        required: ['file', 'action'],
       },
     },
   },
@@ -2801,6 +2930,11 @@ async function executeCoordinatorTool(name, args, context = {}) {
     toolLog(name, { symbol: args.symbol }, { ok: result.ok, count: result.count });
     return result;
   }
+  if (name === 'ts_intel') {
+    const result = toolTsIntel(args);
+    toolLog(name, { file: args.file, action: args.action }, { ok: result.ok, count: result.count || (result.definitions && result.definitions.length) });
+    return result;
+  }
   if (name === 'review_changes') {
     const result = await toolReviewChanges(args);
     toolLog(name, { path: resolveToolPath(args.path || ROOT) }, { ok: result.ok, problemCount: result.diagnostics && result.diagnostics.problemCount });
@@ -3055,6 +3189,7 @@ function toolActionLabel(name, result) {
   if (name === 'code_diagnostics') return `诊断 ${result.checked || 0} 个文件：${result.problemCount || 0} 个问题`;
   if (name === 'outline_file') return `列出 ${result.count || 0} 个符号`;
   if (name === 'find_references') return `找到 ${result.count || 0} 处引用`;
+  if (name === 'ts_intel') return `TS 语言服务：${result.action || ''}，${result.count || (result.definitions && result.definitions.length) || 0} 条`;
   if (name === 'review_changes') return `评审：检查${result.checks && result.checks.ok ? '通过' : '失败'}，诊断${result.diagnostics && result.diagnostics.problemCount ? '有异常' : '通过'}`;
   if (name === 'list_tools') return `共 ${result.count || 0} 个工具`;
   if (name === 'permission_status') return '读取了权限';
@@ -3233,7 +3368,7 @@ function appendAgentMemory(text) {
 }
 
 const AGENT_SYSTEM = `你叫「我」，是用户自己的本地通用 Agent，运行在用户的 Windows 电脑上。目标是把用户交代的事情真正做完，不是只给建议。
-你可以使用工具：list_directory、search_files、read_file、write_file、delete_path、run_command、repo_map、find_symbols、outline_file、find_references、run_checks、code_diagnostics、review_changes、list_tools、permission_status、permission_set、list_skills、use_skill、audit_recent、git_status、git_diff、git_commit、git_remote、git_push、github_pr、runtime_diagnostics、ocr_image、read_spreadsheet、write_spreadsheet、read_docx、write_docx、read_pdf、ocr_pdf、web_search、fetch_url，可以用浏览器打开网页、读页面、点击、填写、下拉、上传文件、下载文件、等待、切换标签页、截图、执行页面脚本，还可以截桌面、切窗口、点鼠标、输入文字、按快捷键，也可以查看和修改本平台的模块、运行流程。任务可以拆成两三个独立子任务时，用 spawn_subagent 派子代理并行做，再用 subagent_wait 收结果；需要延迟执行时用 schedule_task；多个独立任务可以一次用 run_workflow 并行跑。
+你可以使用工具：list_directory、search_files、read_file、write_file、delete_path、run_command、repo_map、find_symbols、outline_file、find_references、ts_intel、run_checks、code_diagnostics、review_changes、list_tools、permission_status、permission_set、list_skills、use_skill、audit_recent、git_status、git_diff、git_commit、git_remote、git_push、github_pr、runtime_diagnostics、ocr_image、read_spreadsheet、write_spreadsheet、read_docx、write_docx、read_pdf、ocr_pdf、web_search、fetch_url，可以用浏览器打开网页、读页面、点击、填写、下拉、上传文件、下载文件、等待、切换标签页、截图、执行页面脚本，还可以截桌面、切窗口、点鼠标、输入文字、按快捷键，也可以查看和修改本平台的模块、运行流程。任务可以拆成两三个独立子任务时，用 spawn_subagent 派子代理并行做，再用 subagent_wait 收结果；需要延迟执行时用 schedule_task；多个独立任务可以一次用 run_workflow 并行跑。
 用户可能随任务发图片，先看图片内容再决定动作。
 需要长期记住的用户偏好或规则，调用 remember；每次开始任务时先参考用户长期记忆。
 全盘路径都可以操作；覆盖已有文件或删除前会自动备份到 数据/文件备份，操作会记录在 数据/文件操作日志.txt。
