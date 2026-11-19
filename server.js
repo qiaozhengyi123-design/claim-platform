@@ -3611,7 +3611,7 @@ async function toolRunTeam(args, context) {
     '执行结果：',
     ...workerResults.map((result, index) => `#${index + 1} ${result.answer || result.error || '无结果'}`),
     '请检查：完成了吗？有没有漏项、错误、假完成？给出通过/需补做和具体补做项。',
-    '最后单独输出一行 JSON：{"passed": true 或 false, "fixes": ["要补做的事项"]}',
+    '最后单独输出一行 JSON：{"passed": true 或 false, "blocking": true 或 false, "fixes": ["要补做的事项"]}',
   ].join('\n');
   const reviewer = createAgentTask(reviewGoal, {
     parentId: parent ? parent.id : null,
@@ -3624,16 +3624,22 @@ async function toolRunTeam(args, context) {
     if (match) parsedReview = JSON.parse(match[0]);
   } catch (error) { /* ignore */ }
   let rework = null;
-  const needsFix = (parsedReview && parsedReview.passed === false)
-    || (!parsedReview && /需补做|返工|未通过|漏项|假完成/.test(String(review.answer || '')));
+  let reworkReason = '';
+  const fixes = parsedReview && Array.isArray(parsedReview.fixes) ? parsedReview.fixes.filter(Boolean) : [];
+  const blocking = parsedReview && parsedReview.blocking === true;
+  const needsFix = !review.timedOut && (
+    (parsedReview && parsedReview.passed === false && (blocking || fixes.length > 0))
+    || (!parsedReview && /必须返工|未通过|漏项|假完成/.test(String(review.answer || '')))
+  );
   if (needsFix) {
-    const fixes = parsedReview && Array.isArray(parsedReview.fixes) ? parsedReview.fixes.join('；') : '按审查意见补做';
+    reworkReason = blocking ? '审查判定有阻断问题' : '审查列出了补做项';
+    const fixText = fixes.length ? fixes.join('；') : '按审查意见补做';
     const fixGoal = [
       '你是返工执行者。完成下面总目标，重点修正审查者指出的问题。',
       '总目标：' + text(args.goal || '完成团队任务'),
       '原执行结果：',
       ...workerResults.map((result, index) => `#${index + 1} ${result.answer || result.error || '无结果'}`),
-      '审查意见：' + fixes,
+      '审查意见：' + fixText,
       '请实际执行修正，不要只给建议；完成后说明改了什么、证据是什么。',
     ].join('\n');
     const fixer = createAgentTask(fixGoal, {
@@ -3649,6 +3655,7 @@ async function toolRunTeam(args, context) {
     review,
     reviewParsed: parsedReview,
     rework,
+    reworkReason: reworkReason || (review.timedOut ? '审查未完成，未返工' : '不需要返工'),
   };
 }
 
