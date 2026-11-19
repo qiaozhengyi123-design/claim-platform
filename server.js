@@ -46,6 +46,8 @@ const MAINTENANCE_FILE = path.join(DATA, '运维配置.json');
 const AGENT_HEALTH_HISTORY = path.join(DATA, 'Agent体检历史.jsonl');
 const AGENT_REPAIR_PENDING = path.join(DATA, 'Agent修复待确认.json');
 const AGENT_ALERT_ACK_FILE = path.join(DATA, 'Agent告警确认.json');
+const AGENT_ALERT_STATE_FILE = path.join(DATA, 'Agent告警状态.json');
+const AGENT_ALERT_LOG_FILE = path.join(DATA, 'Agent告警日志.jsonl');
 const CLAIMS_PLAN_FILE = path.join(DATA, '理赔演练计划.json');
 const CLAIMS_DRILL_LOG = path.join(DATA, '理赔演练日志.jsonl');
 const SKILL_USAGE_FILE = path.join(DATA, '技能使用.json');
@@ -5964,6 +5966,13 @@ function toolAgentTrend() {
   const autoResolved = ackList.filter((alert) => !rawAlerts.includes(alert));
   const stillAcknowledged = ackList.filter((alert) => rawAlerts.includes(alert));
   if (autoResolved.length) writeJson(AGENT_ALERT_ACK_FILE, stillAcknowledged);
+  const previousState = readJson(AGENT_ALERT_STATE_FILE, { raw: [] });
+  const previousRaw = Array.isArray(previousState.raw) ? previousState.raw : [];
+  const raised = rawAlerts.filter((alert) => !previousRaw.includes(alert));
+  const resolved = previousRaw.filter((alert) => !rawAlerts.includes(alert));
+  appendAlertLog('raised', raised);
+  appendAlertLog('resolved', resolved);
+  writeJson(AGENT_ALERT_STATE_FILE, { raw: rawAlerts, at: nowIso() });
   const acknowledged = new Set(stillAcknowledged);
   const visibleAlerts = rawAlerts.filter((alert) => !acknowledged.has(alert));
   const lines = [
@@ -5979,11 +5988,32 @@ function toolAgentTrend() {
     '',
     ...(delta ? ['## 最近变化', '', `- 健康分：${delta.score >= 0 ? '+' : ''}${delta.score}`, `- 技能数：${delta.skills >= 0 ? '+' : ''}${delta.skills}`, `- 任务数：${delta.tasks >= 0 ? '+' : ''}${delta.tasks}`] : ['- 还没有足够的历史记录可对比。']),
     '',
+    '## 告警日志',
+    '',
+    ...(recentAlertLogs(8).length ? recentAlertLogs(8).map((item) => `- ${item.at} ${item.type}：${item.alert}`) : ['- 暂无']),
+    '',
     '> 只对比本地每日总览归档。',
   ];
   const report = path.join(DATA, 'Agent趋势.md');
   fs.writeFileSync(report, lines.join('\n'), 'utf8');
-  return { ok: true, report, days: rows.length, latest, previous, delta, alerts: visibleAlerts, acknowledged: [...acknowledged], autoResolved, rawAlerts, rows };
+  return { ok: true, report, days: rows.length, latest, previous, delta, alerts: visibleAlerts, acknowledged: [...acknowledged], autoResolved, rawAlerts, raised, resolved, alertLog: recentAlertLogs(8), rows };
+}
+
+function appendAlertLog(type, alerts) {
+  if (!Array.isArray(alerts) || !alerts.length) return;
+  try {
+    const lines = alerts.map((alert) => JSON.stringify({ at: nowIso(), type, alert }));
+    fs.appendFileSync(AGENT_ALERT_LOG_FILE, lines.join('\n') + '\n', 'utf8');
+  } catch (error) { /* ignore */ }
+}
+
+function recentAlertLogs(limit = 8) {
+  try {
+    const lines = fs.readFileSync(AGENT_ALERT_LOG_FILE, 'utf8').trim().split(/\r?\n/);
+    return lines.slice(-limit).map((line) => JSON.parse(line));
+  } catch (error) {
+    return [];
+  }
 }
 
 function toolAgentAlertAck(args) {
@@ -6000,6 +6030,7 @@ function toolAgentAlertAck(args) {
     const targets = requested ? [requested] : (trend.alerts || []);
     const next = [...new Set([...acknowledged, ...targets])];
     writeJson(AGENT_ALERT_ACK_FILE, next);
+    appendAlertLog('acked', targets);
     return { ok: true, acked: targets, total: next.length };
   }
   return { ok: false, error: 'action 支持 list/ack/clear' };
