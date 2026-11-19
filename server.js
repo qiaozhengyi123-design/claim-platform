@@ -5593,7 +5593,7 @@ function toolActionLabel(name, result) {
     if (result.old) return `记忆备份清理：${result.old.length} 个候选${result.dryRun ? '预览' : '已处理'}`;
     return result.restored ? `记忆已恢复：${result.from || ''}` : `记忆备份：${result.count || 0} 个`;
   }
-  if (name === 'agent_trend') return `Agent 趋势：${result.days || 0} 天${result.delta ? '，健康分 ' + (result.delta.score >= 0 ? '+' : '') + result.delta.score : ''}`;
+  if (name === 'agent_trend') return `Agent 趋势：${result.days || 0} 天${result.alerts && result.alerts.length ? '，告警 ' + result.alerts.length + ' 条' : result.delta ? '，健康分 ' + (result.delta.score >= 0 ? '+' : '') + result.delta.score : ''}`;
   if (name === 'agent_dashboard') return `Agent 总览：健康 ${result.health ? result.health.score : 0} 分，技能 ${result.skills ? result.skills.total : 0} 项`;
   if (name === 'agent_selfcheck') return `自检：${result.after ? result.after.score : 0} 分，${result.repaired ? '已自动修复 ' + (result.repairedItems || []).length + ' 项' : '无需修复'}`;
   if (name === 'agent_health') {
@@ -5871,6 +5871,7 @@ function toolAgentDashboard() {
   const skills = toolSkillPanel({});
   const claims = toolClaimsIndex({});
   const tasks = toolTaskReport({ limit: 10 });
+  const trend = toolAgentTrend();
   const lastDrill = readLastClaimsDrillLog();
   const lines = [
     '# Agent 总览',
@@ -5898,6 +5899,10 @@ function toolAgentDashboard() {
     `- 最近任务：${tasks.count}`,
     ...Object.entries(tasks.counts || {}).map(([key, value]) => `- ${key}：${value}`),
     '',
+    '## 趋势',
+    '',
+    ...(trend.alerts && trend.alerts.length ? trend.alerts.map((alert) => `- ⚠ ${alert}`) : ['- 暂无异常变化']),
+    '',
     '> 只汇总本地状态，不连接真实理赔系统。',
   ];
   const report = path.join(DATA, 'Agent总览.md');
@@ -5909,7 +5914,7 @@ function toolAgentDashboard() {
     archive = path.join(dir, `Agent总览-${today()}.md`);
     fs.writeFileSync(archive, lines.join('\n'), 'utf8');
   } catch (error) { /* ignore */ }
-  return { ok: true, report, archive, health: { score: health.score, failed: health.failed || [] }, skills: { total: skills.total, cleanupCandidates: skills.cleanupCandidates || [] }, claims: { missing: claims.missing || [], alert: claims.alert, lastDrill }, tasks: { count: tasks.count, counts: tasks.counts || {} } };
+  return { ok: true, report, archive, health: { score: health.score, failed: health.failed || [] }, skills: { total: skills.total, cleanupCandidates: skills.cleanupCandidates || [] }, claims: { missing: claims.missing || [], alert: claims.alert, lastDrill }, tasks: { count: tasks.count, counts: tasks.counts || {} }, trend: { alerts: trend.alerts || [] } };
 }
 
 function toolAgentTrend() {
@@ -5928,9 +5933,15 @@ function toolAgentTrend() {
   const delta = latest && previous
     ? { score: latest.score - previous.score, skills: latest.skills - previous.skills, tasks: latest.tasks - previous.tasks }
     : null;
+  const alerts = [];
+  if (delta && delta.score < 0) alerts.push(`健康分下降 ${Math.abs(delta.score)} 分`);
+  if (delta && latest.tasks === 0 && previous.tasks > 0) alerts.push('最近任务数归零');
+  if (rows.length >= 3 && rows[rows.length - 3].score > rows[rows.length - 2].score && rows[rows.length - 2].score > latest.score) alerts.push('健康分连续下降');
+  if (delta && latest.missing && !previous.missing) alerts.push('理赔缺项从无变有');
   const lines = [
     '# Agent 趋势',
     '',
+    ...(alerts.length ? [`> ⚠ ${alerts.join('；')}`, ''] : []),
     `生成时间：${nowIso()}`,
     rows.length ? `记录天数：${rows.length}` : '记录天数：0',
     '',
@@ -5944,7 +5955,7 @@ function toolAgentTrend() {
   ];
   const report = path.join(DATA, 'Agent趋势.md');
   fs.writeFileSync(report, lines.join('\n'), 'utf8');
-  return { ok: true, report, days: rows.length, latest, previous, delta, rows };
+  return { ok: true, report, days: rows.length, latest, previous, delta, alerts, rows };
 }
 
 function toolAgentHealth() {
