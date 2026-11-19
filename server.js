@@ -28,7 +28,7 @@ const PERMISSIONS_FILE = path.join(DATA, '权限.json');
 const DEFAULT_PERMISSIONS = { write: true, shell: true, desktop: true, gitCommit: true };
 const CLAIMS_CONFIG_FILE = path.join(DATA, '系统接入.json');
 const CLAIMS_RULES_FILE = path.join(DATA, '理赔规则.json');
-const DEFAULT_CLAIMS_RULES = { dedupeInvoices: false, requirePolicyActive: true, requireImagesReadable: true };
+const DEFAULT_CLAIMS_RULES = { dedupeInvoices: false, selfPayCompare: 'raw', requirePolicyActive: true, requireImagesReadable: true };
 const WORKSPACE_ROOT = path.join(ROOT, '..', '..');
 const PORT = 8772;
 
@@ -1785,8 +1785,11 @@ function toolClaimsRules(args) {
   const action = text(args.action || 'get');
   if (action === 'set') {
     const next = { ...readClaimsRules() };
-    for (const key of Object.keys(DEFAULT_CLAIMS_RULES)) {
+    for (const key of ['dedupeInvoices', 'requirePolicyActive', 'requireImagesReadable']) {
       if (args[key] !== undefined) next[key] = Boolean(args[key]);
+    }
+    if (args.selfPayCompare !== undefined) {
+      next.selfPayCompare = args.selfPayCompare === 'deduped' ? 'deduped' : 'raw';
     }
     writeJson(CLAIMS_RULES_FILE, next);
     return { ok: true, rules: next, file: CLAIMS_RULES_FILE };
@@ -1879,7 +1882,9 @@ function toolClaimsReview(args) {
     invoices: invoices.map((item) => ({ no: item.no, amount: item.amount })),
   });
   if (data.selfPay !== undefined) {
-    add('自费金额不高于票面', appliedTotal >= toNumber(data.selfPay), `自费 ${money(data.selfPay)} / 采用票面 ${money(appliedTotal)}`, 'medium', { selfPay: data.selfPay, rawTotal: total, dedupedTotal, appliedTotal });
+    const compareMode = rules.selfPayCompare === 'deduped' ? 'deduped' : 'raw';
+    const selfPayBase = compareMode === 'deduped' ? dedupedTotal : total;
+    add('自费金额不高于票面', selfPayBase >= toNumber(data.selfPay), `自费 ${money(data.selfPay)} / ${compareMode === 'deduped' ? '去重后' : '票面'} ${money(selfPayBase)}`, 'medium', { selfPay: data.selfPay, rawTotal: total, dedupedTotal, selfPayBase, selfPayCompare: compareMode });
   }
   const unreadable = Number(data.images && data.images.unreadable || 0);
   add('影像可读', unreadable === 0, unreadable ? `${unreadable} 张不可读` : `${(data.images && data.images.count) || 0} 张`, 'medium', { imageCount: (data.images && data.images.count) || 0, unreadable });
@@ -2890,6 +2895,7 @@ const COORDINATOR_TOOLS = [
         properties: {
           action: { type: 'string', enum: ['get', 'set'] },
           dedupeInvoices: { type: 'boolean' },
+          selfPayCompare: { type: 'string', enum: ['raw', 'deduped'] },
           requirePolicyActive: { type: 'boolean' },
           requireImagesReadable: { type: 'boolean' },
         },
