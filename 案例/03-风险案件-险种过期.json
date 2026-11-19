@@ -1,0 +1,43 @@
+{
+  "id": "case-risk",
+  "name": "风险案件 · 险种过期",
+  "tag": "风险",
+  "brief": "事故日期不在保险期间，票据重复，职业与年龄需人工看",
+  "expectedType": "简易案件",
+  "data": {
+    "caseNo": "LA202611180003",
+    "insured": "陈建国",
+    "applicant": "陈建国",
+    "agent": "赵敏",
+    "caseType": "普通案件",
+    "claimType": "意外医疗",
+    "hospital": "太康县城关镇卫生院",
+    "occupation": "离退休人员（无兼职）",
+    "occupationCode": "8010102",
+    "workUnit": "无",
+    "address": "河南省周口市太康县城关镇",
+    "gender": "男",
+    "birthDate": "1962-07-08",
+    "accidentDate": "2026-08-15",
+    "selfPay": 3200,
+    "policy": {
+      "policyNo": "P2020010100456",
+      "holder": "陈建国",
+      "insured": "陈建国",
+      "agent": "赵敏",
+      "occupation": "离退休人员（无兼职）",
+      "workUnit": "无",
+      "address": "河南省周口市太康县城关镇",
+      "riderName": "意外伤害医疗",
+      "status": "有效",
+      "startDate": "2020-01-01",
+      "endDate": "2025-12-31"
+    },
+    "invoices": [
+      { "no": "FP-D1", "date": "2026-08-15", "item": "门诊治疗", "amount": 1200 },
+      { "no": "FP-D1", "date": "2026-08-15", "item": "门诊治疗", "amount": 1200 },
+      { "no": "FP-D2", "date": "2026-08-16", "item": "药品费", "amount": 800 }
+    ],
+    "images": { "count": 11, "unreadable": 2 }
+  }
+}

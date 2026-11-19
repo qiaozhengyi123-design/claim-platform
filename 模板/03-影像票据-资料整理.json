@@ -1,0 +1,18 @@
+{
+  "name": "影像与票据 · 资料整理",
+  "desc": "先整理影像（转正、拆页、转 JPG），再识别票据金额，为后续核对准备干净资料。",
+  "tag": "影像",
+  "nodes": [
+    { "id": "n1", "type": "start", "title": "开始整理", "x": 80, "y": 60, "config": { "note": "开始整理影像" } },
+    { "id": "n2", "type": "image_fix", "title": "影像整理", "x": 400, "y": 60, "config": { "rotate": true, "split": true, "format": "JPG" } },
+    { "id": "n3", "type": "invoice_ocr", "title": "票据识别", "x": 720, "y": 60, "config": { "source": "case" } },
+    { "id": "n4", "type": "human_confirm", "title": "人工抽查", "x": 1040, "y": 60, "config": { "title": "影像抽查", "note": "抽查转正和拆页是否正确。", "checklist": "图片方向是否正确\n多页是否拆开\n票据金额是否清楚" } },
+    { "id": "n5", "type": "end", "title": "结束", "x": 1040, "y": 210, "config": { "note": "影像和票据整理完成" } }
+  ],
+  "edges": [
+    { "id": "e1", "from": "n1", "to": "n2" },
+    { "id": "e2", "from": "n2", "to": "n3" },
+    { "id": "e3", "from": "n3", "to": "n4" },
+    { "id": "e4", "from": "n4", "to": "n5" }
+  ]
+}

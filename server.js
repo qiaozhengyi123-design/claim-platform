@@ -1,0 +1,4984 @@
+/*
+ * 自动理赔搭建平台 · 本地服务
+ * 只监听 127.0.0.1:8772，不对外联网（除主动配置的模型 / 飞书接口）。
+ */
+const http = require('http');
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+const { execFile } = require('child_process');
+
+const ROOT = __dirname;
+const WEB = path.join(ROOT, '页面');
+const DATA = path.join(ROOT, '数据');
+const CASE_DIR = path.join(ROOT, '案例');
+const TPL_DIR = path.join(ROOT, '模板');
+const CHAT_IMAGE_DIR = path.join(DATA, '对话图片');
+const BACKUP_DIR = path.join(DATA, '文件备份');
+const FILE_LOG = path.join(DATA, '文件操作日志.txt');
+const TOOL_LOG = path.join(DATA, '工具调用日志.txt');
+const BROWSER_PROFILE = path.join(DATA, '浏览器配置');
+const BROWSER_SHOTS = path.join(DATA, '浏览器截图');
+const PDF_PAGES_DIR = path.join(DATA, 'PDF页面');
+const DOWNLOAD_DIR = path.join(DATA, '下载');
+const TEMP_DIR = path.join(DATA, '临时');
+const CRASH_LOG = path.join(DATA, '崩溃日志.txt');
+const SKILL_DIR = path.join(DATA, '技能');
+const PERMISSIONS_FILE = path.join(DATA, '权限.json');
+const DEFAULT_PERMISSIONS = { write: true, shell: true, desktop: true, gitCommit: true };
+const WORKSPACE_ROOT = path.join(ROOT, '..', '..');
+const PORT = 8772;
+
+const FLOWS_FILE = path.join(DATA, 'flows.json');
+const SETTINGS_FILE = path.join(DATA, 'settings.json');
+const MODULES_FILE = path.join(DATA, '模块.json');
+const RUNS_FILE = path.join(DATA, '运行记录.json');
+const AGENT_TASKS_FILE = path.join(DATA, 'agent任务.json');
+const AGENT_MEMORY_FILE = path.join(DATA, 'agent记忆.md');
+const AGENT_RULES_FILE = path.join(DATA, 'agent行为准则.md');
+const AGENT_RULES_SOURCE = path.join(ROOT, '源码', 'Agent行为准则.md');
+const DEV_RULES_FILE = path.join(DATA, '开发规范.md');
+const DEV_RULES_SOURCE = path.join(ROOT, '源码', '开发规范.md');
+const REPO_MAP_FILE = path.join(DATA, 'repo-map.json');
+
+for (const dir of [DATA, CASE_DIR, TPL_DIR, WEB, CHAT_IMAGE_DIR, BACKUP_DIR, BROWSER_PROFILE, BROWSER_SHOTS, PDF_PAGES_DIR, DOWNLOAD_DIR, TEMP_DIR, SKILL_DIR]) fs.mkdirSync(dir, { recursive: true });
+if (!fs.existsSync(AGENT_RULES_FILE) && fs.existsSync(AGENT_RULES_SOURCE)) {
+  try { fs.copyFileSync(AGENT_RULES_SOURCE, AGENT_RULES_FILE); } catch (error) { /* ignore */ }
+}
+if (!fs.existsSync(DEV_RULES_FILE) && fs.existsSync(DEV_RULES_SOURCE)) {
+  try { fs.copyFileSync(DEV_RULES_SOURCE, DEV_RULES_FILE); } catch (error) { /* ignore */ }
+}
+if (!fs.existsSync(PERMISSIONS_FILE)) {
+  try { fs.writeFileSync(PERMISSIONS_FILE, JSON.stringify(DEFAULT_PERMISSIONS, null, 2), 'utf8'); } catch (error) { /* ignore */ }
+}
+
+function logCrash(kind, error) {
+  try {
+    const detail = error && error.stack ? error.stack : String(error || '');
+    fs.appendFileSync(CRASH_LOG, `\n[${nowIso()}] ${kind}\n${detail.slice(0, 4000)}\n`, 'utf8');
+  } catch (logError) { /* ignore */ }
+}
+process.on('uncaughtException', (error) => {
+  logCrash('uncaughtException', error);
+  process.exit(1);
+});
+process.on('unhandledRejection', (reason) => {
+  logCrash('unhandledRejection', reason);
+});
+
+/* ---------------------------------------------------------------- 基础工具 */
+
+const nowIso = () => new Date().toISOString();
+const uid = (prefix) => prefix + '-' + Date.now().toString(36) + crypto.randomBytes(3).toString('hex');
+const clone = (value) => JSON.parse(JSON.stringify(value));
+
+function readJson(file, fallback) {
+  try {
+    let text = fs.readFileSync(file, 'utf8');
+    if (text.charCodeAt(0) === 0xfeff) text = text.slice(1);
+    return JSON.parse(text);
+  } catch (error) {
+    try {
+      let backup = fs.readFileSync(file + '.bak', 'utf8');
+      if (backup.charCodeAt(0) === 0xfeff) backup = backup.slice(1);
+      return JSON.parse(backup);
+    } catch (backupError) {
+      return fallback;
+    }
+  }
+}
+function writeJson(file, data) {
+  const text = JSON.stringify(data, null, 2);
+  const temp = file + '.tmp-' + process.pid;
+  try {
+    fs.writeFileSync(temp, text, 'utf8');
+    if (fs.existsSync(file)) {
+      try { fs.copyFileSync(file, file + '.bak'); } catch (error) { /* ignore */ }
+    }
+    try { fs.renameSync(temp, file); }
+    catch (error) {
+      fs.writeFileSync(file, text, 'utf8');
+      try { fs.rmSync(temp, { force: true }); } catch (cleanupError) { /* ignore */ }
+    }
+  } catch (error) {
+    try { fs.writeFileSync(file, text, 'utf8'); } catch (writeError) { /* ignore */ }
+    try { fs.rmSync(temp, { force: true }); } catch (cleanupError) { /* ignore */ }
+  }
+}
+function today() {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+function toNumber(value) {
+  const n = Number(String(value == null ? '' : value).replace(/[,，\s元]/g, ''));
+  return Number.isFinite(n) ? n : 0;
+}
+function money(value) {
+  return (Math.round(Number(value || 0) * 100) / 100).toFixed(2);
+}
+function text(value) {
+  return String(value == null ? '' : value).trim();
+}
+function parseDate(value) {
+  const s = text(value).replace(/\//g, '-').slice(0, 10);
+  const m = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
+  if (!m) return null;
+  return new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+}
+function ageAt(birth, at) {
+  const b = parseDate(birth);
+  if (!b) return null;
+  const a = parseDate(at) || new Date();
+  let age = a.getFullYear() - b.getFullYear();
+  if (a.getMonth() < b.getMonth() || (a.getMonth() === b.getMonth() && a.getDate() < b.getDate())) age--;
+  return age;
+}
+
+/* ---------------------------------------------------------------- 设置 */
+
+const DEFAULT_SETTINGS = {
+  endpoint: 'https://api.deepseek.com',
+  key: '',
+  textModel: 'deepseek-flash',
+  imageModel: 'deepseek-flash',
+  enabled: false,
+  feishuWebhook: '',
+};
+
+function normalizeModel(value, fallback = 'deepseek-flash') {
+  let name = text(value).replace(/[（(].*?[）)]/g, '').trim();
+  if (!name) return fallback;
+  const lower = name.toLowerCase().replace(/\s+/g, '');
+  if (lower.includes('v4.1') || lower.includes('v4-1') || lower.includes('flash')) return 'deepseek-flash';
+  if (lower.includes('v4-pro') || lower.includes('v4pro')) return 'deepseek-v4-pro';
+  return name;
+}
+
+function readSettings() {
+  const settings = { ...DEFAULT_SETTINGS, ...readJson(SETTINGS_FILE, {}) };
+  settings.textModel = normalizeModel(settings.textModel, DEFAULT_SETTINGS.textModel);
+  settings.imageModel = normalizeModel(settings.imageModel, DEFAULT_SETTINGS.imageModel);
+  return settings;
+}
+function writeSettings(body) {
+  const clean = {
+    endpoint: text(body.endpoint) || DEFAULT_SETTINGS.endpoint,
+    key: text(body.key),
+    textModel: normalizeModel(body.textModel, DEFAULT_SETTINGS.textModel),
+    imageModel: normalizeModel(body.imageModel, DEFAULT_SETTINGS.imageModel),
+    enabled: Boolean(body.enabled),
+    feishuWebhook: text(body.feishuWebhook),
+  };
+  writeJson(SETTINGS_FILE, clean);
+  return clean;
+}
+
+/* ---------------------------------------------------------------- 模块进度 */
+
+const DEFAULT_MODULES = [
+  {
+    id: 'read-case',
+    name: '案件读取',
+    icon: 'file',
+    status: '待接入',
+    progress: 35,
+    stage: '第 2 步 / 共 4 步',
+    summary: '从初审页面读取案件字段。',
+    current: '案例库已经可以演练；实时读取当前案件还没有接。',
+    done: ['案例字段结构已定', '案例库可以新增、删除', '读取节点能在流程里跑'],
+    issues: [
+      { level: '高', text: '实时读取通道未接，只能手工维护案例' },
+      { level: '中', text: '页面字段标签还没有做映射校验' },
+    ],
+    directions: [
+      '复用总助手 / 网页办事员的浏览器桥，一键读取当前初审页',
+      '读取结果自动存成案例，减少手工录入',
+      '字段缺失时在详情里标红，不静默通过',
+    ],
+    actions: [{ label: '打开相关流程', type: 'flow', target: 'flow-seed-1' }, { label: '案例库', type: 'cases' }],
+  },
+  {
+    id: 'read-policy',
+    name: '保单读取',
+    icon: 'shield',
+    status: '待接入',
+    progress: 30,
+    stage: '第 1 步 / 共 4 步',
+    summary: '读取有效保单、险种、保险期间和客户资料。',
+    current: '保单字段结构已定；采集保单资料还没有接进平台。',
+    done: ['保单字段结构', '演练案例包含保单', '险种与保险期间校验可用'],
+    issues: [
+      { level: '高', text: '实时保单页读取未接' },
+      { level: '中', text: '多保单选择规则还没有在真实页面验证' },
+    ],
+    directions: [
+      '复用采集保单资料.py，读有效保单和客户详情',
+      '有效保单优先级：本人 > 有效 > 意外伤害医疗',
+      '读取失败时给出具体原因，不返回空结果',
+    ],
+    actions: [{ label: '打开相关流程', type: 'flow', target: 'flow-seed-1' }],
+  },
+  {
+    id: 'compare',
+    name: '信息比对',
+    icon: 'columns',
+    status: '已接入',
+    progress: 85,
+    stage: '第 3 步 / 共 4 步',
+    summary: '对比理赔层与保单层的姓名、业务员、职业、单位、地址。',
+    current: '姓名、业务员、职业已经能用；单位和地址的容错还没做。',
+    done: ['两层字段映射', '不一致清单', '演练案例可验证'],
+    issues: [
+      { level: '中', text: '地址写法不同容易误报' },
+      { level: '低', text: '多字段缺失时的提示还不够具体' },
+    ],
+    directions: [
+      '加地址、单位的标准化和容错',
+      '不一致项并排显示，直接标出差异',
+      '支持人工忽略并记录原因',
+    ],
+    actions: [{ label: '打开相关流程', type: 'flow', target: 'flow-seed-1' }],
+  },
+  {
+    id: 'rules',
+    name: '规则判断',
+    icon: 'scale',
+    status: '已接入',
+    progress: 90,
+    stage: '第 4 步 / 共 4 步',
+    summary: '普通/简易、险种期间、职业合理性、地址和票据规则。',
+    current: '主要规则已经能判断；规则版本管理还没做。',
+    done: ['普通/简易 4500 元阈值', '职业代码 2,087 条', '险种与保险期间', '地址详细度', '票据差额与重复'],
+    issues: [
+      { level: '中', text: '规则参数散在节点里，没有统一版本' },
+      { level: '低', text: '职业规则是简化版，复杂职业还要补' },
+    ],
+    directions: [
+      '规则集中管理，能看到版本和修改记录',
+      '每条结论输出命中理由，方便人工复核',
+      '支持不同机构、不同险种的规则包',
+    ],
+    actions: [{ label: '打开相关流程', type: 'flow', target: 'flow-seed-1' }],
+  },
+  {
+    id: 'media',
+    name: '影像与票据',
+    icon: 'scan',
+    status: '进行中',
+    progress: 50,
+    stage: '第 2 步 / 共 3 步',
+    summary: '影像转正、拆页、票据识别和费用清单核对。',
+    current: '票据核对规则可用；影像整理和 OCR 还没有接。',
+    done: ['案例票据数据', '票款合计、差额、重复票规则', '票据明细可从案例带进流程'],
+    issues: [
+      { level: '高', text: 'RapidOCR / 云端识别未接' },
+      { level: '高', text: '影像整理 EXE 未接' },
+      { level: '中', text: '票据种类只覆盖发票和费用清单' },
+    ],
+    directions: [
+      '先接 RapidOCR 做本地兜底',
+      '再接图片模型处理模糊票据',
+      '影像整理一键调用现有 EXE',
+      '识别结果保留原图位置，方便回看',
+    ],
+    actions: [{ label: '打开相关流程', type: 'flow', target: 'flow-seed-1' }],
+  },
+  {
+    id: 'ledger',
+    name: '台账登记',
+    icon: 'table',
+    status: '进行中',
+    progress: 60,
+    stage: '第 2 步 / 共 3 步',
+    summary: '把结果整理成台账一行，交给自动填表。',
+    current: '台账行能用剪贴板复制；直接写入 WPS 还没接。',
+    done: ['按列生成台账行', '一键复制', '可以和自动填表配合'],
+    issues: [
+      { level: '中', text: '还要手工打开自动填表粘贴' },
+      { level: '中', text: '列映射固定，换模板要改' },
+    ],
+    directions: [
+      '接自动填表直接写入',
+      '台账列映射可配置',
+      '写入失败时保留草稿和错误原因',
+    ],
+    actions: [{ label: '打开相关流程', type: 'flow', target: 'flow-seed-1' }],
+  },
+  {
+    id: 'notify',
+    name: '通知与月报',
+    icon: 'send',
+    status: '待接入',
+    progress: 20,
+    stage: '第 1 步 / 共 3 步',
+    summary: '飞书通知、发送记录和月度汇总。',
+    current: '通知文案能生成；Webhook 发送还没配，月报还没做。',
+    done: ['通知模板', '案件类型和问题数量能带入'],
+    issues: [
+      { level: '高', text: '飞书 Webhook 未配置' },
+      { level: '中', text: '月报数据来源还没定' },
+    ],
+    directions: [
+      '配飞书机器人，发送前先预览',
+      '月报从台账和运行记录汇总',
+      '发送失败可重试，并留下记录',
+    ],
+    actions: [{ label: '打开相关流程', type: 'flow', target: 'flow-seed-1' }],
+  },
+  {
+    id: 'flow',
+    name: '流程编排',
+    icon: 'layers',
+    status: '已接入',
+    progress: 75,
+    stage: '第 3 步 / 共 4 步',
+    summary: '把各个模块串成一条可执行的理赔流程。',
+    current: '节点画布、保存、运行、人工确认都能用；分支和异常跳转还没做。',
+    done: ['16 个节点', '画布连线、保存、运行', '人工确认暂停', '流程模板和演练案例'],
+    issues: [
+      { level: '中', text: '只按主线执行，不支持分支' },
+      { level: '中', text: '实时节点未接，流程仍然只是演练' },
+      { level: '低', text: '节点多的时候画布偏复杂' },
+    ],
+    directions: [
+      '加分支和异常处理：补件、调查、退回',
+      '把常用做法固化成模板',
+      '支持批量运行和定时运行',
+      '给每个节点加负责人和耗时',
+    ],
+    actions: [{ label: '打开流程库', type: 'flows' }],
+  },
+];
+
+function loadModules() {
+  let modules = readJson(MODULES_FILE, null);
+  if (!Array.isArray(modules) || !modules.length) {
+    modules = clone(DEFAULT_MODULES);
+    writeJson(MODULES_FILE, modules);
+  }
+  const coordinators = modules.filter((item) => COORDINATOR_RE.test(item.name || ''));
+  const others = modules.filter((item) => !COORDINATOR_RE.test(item.name || ''));
+  if (coordinators.length && others.length) {
+    const average = Math.round(others.reduce((sum, item) => sum + (Number(item.progress) || 0), 0) / others.length);
+    for (const mod of coordinators) {
+      mod.progress = average;
+      mod.status = average >= 80 ? '已接入' : average > 0 ? '进行中' : '待接入';
+      mod.stage = `总控 · ${others.length} 个模块`;
+      if (!mod.current || mod.current.startsWith('刚添加')) mod.current = `统筹 ${others.length} 个模块，平均进度 ${average}%。`;
+    }
+  }
+  return modules;
+}
+function saveModules(modules) {
+  writeJson(MODULES_FILE, modules);
+}
+
+function moduleActionLabel(mod) {
+  const action = (mod.actions || [])[0];
+  if (!action) return '查看';
+  if (action.type === 'flow') return '打开相关流程';
+  if (action.type === 'flows') return '打开流程库';
+  if (action.type === 'cases') return '案例库';
+  return action.label || '查看';
+}
+
+function localModuleAnswer(mod, question, settings) {
+  const q = text(question);
+  const head = `「${mod.name}」现在是「${mod.status}」，进度 ${Number(mod.progress) || 0}%。${mod.stage || ''}`;
+  const top = (mod.issues || [])[0];
+  const directions = (mod.directions || []).slice(0, 3);
+  if (/怎么用|使用|入口|在哪|不会/.test(q)) {
+    const next = moduleActionLabel(mod) === '案例库' ? '底部「案例库」可以加演练案例。' : `点「${moduleActionLabel(mod)}」可以去看对应流程。`;
+    return `这个模块这样用：左边点「${mod.name}」，右边看「当前进度」；要改状态就点「更新进度」。${next} 不会操作就直接在这里问。`;
+  }
+  if (/卡|进度|哪里|到哪|现状/.test(q)) {
+    return `${head} 当前情况：${mod.current || '暂无说明'}${top ? ` 最需要先处理：${top.text}。` : ''}`;
+  }
+  if (/改|整改|下一步|设计|方向|先做|怎么办/.test(q)) {
+    const steps = directions.map((item, index) => `${index + 1}. ${item}`).join(' ');
+    return `${head} 建议按这个顺序：${steps || '先把当前情况补清楚。'}${top ? ` 先处理「${top.text}」。` : ''}`;
+  }
+  if (/api|接口|模型|密钥|连不上|连接/i.test(q)) {
+    return '点右上角「接口设置」，填接口地址、密钥、模型，先点「测试连接」，成功再保存。' + (settings.key ? '' : ' 现在还没有保存密钥。') + ' 如果提示模型名不对，确认模型名是 deepseek-flash。';
+  }
+  if (/软件|平台|开始|整体|怎么弄/.test(q)) {
+    return '先从左边选一个模块，看右边进度和整改建议；要跑流程点右上角「流程库」，选标准初审，点运行。所有运行都是演练，不写真实系统。';
+  }
+  return `${head} 当前：${mod.current || '暂无说明'} 下一步建议：${directions[0] || '先补这个模块的说明'}。`;
+}
+
+const COORDINATOR_RE = /总经理|总控|总管/;
+
+function findPythonPath() {
+  const candidates = [
+    path.join(ROOT, '程序', 'python', 'Scripts', 'python.exe'),
+    'C:\\Users\\qzy\\.dsh\\dsh-runtimes\\dsh-primary-runtime\\dependencies\\python\\python.exe',
+    'C:\\Program Files\\Python312\\python.exe',
+    'C:\\Program Files\\Python311\\python.exe',
+    'C:\\Program Files\\Python310\\python.exe',
+    path.join(process.env.LOCALAPPDATA || '', 'Programs', 'Python', 'Python312', 'python.exe'),
+  ];
+  for (const candidate of candidates) {
+    try { if (candidate && fs.existsSync(candidate)) return candidate; } catch (error) { /* ignore */ }
+  }
+  return 'python';
+}
+
+function toolDesktop(action, args) {
+  const python = findPythonPath();
+  const script = path.join(ROOT, '源码', '桌面工具.py');
+  if (!fs.existsSync(script)) return Promise.resolve({ ok: false, error: '缺少桌面工具脚本' });
+  return new Promise((resolve) => {
+    execFile(
+      python,
+      [script, action, JSON.stringify(args || {})],
+      { timeout: 30000, windowsHide: true, encoding: 'utf8', maxBuffer: 1024 * 1024, env: { ...process.env, PYTHONIOENCODING: 'utf-8' } },
+      (error, stdout, stderr) => {
+        if (stdout && stdout.trim()) {
+          try { resolve(JSON.parse(stdout.trim())); return; } catch (parseError) { /* fallthrough */ }
+        }
+        resolve({ ok: false, error: (stderr || (error && error.message) || '桌面操作失败').toString().slice(0, 1000) });
+      }
+    );
+  });
+}
+
+
+const BROWSER = { context: null, page: null, launching: null };
+
+async function ensureBrowserPage(headless = true) {
+  if (BROWSER.page && !BROWSER.page.isClosed()) return BROWSER.page;
+  if (BROWSER.launching) return BROWSER.launching;
+  BROWSER.launching = (async () => {
+    fs.mkdirSync(TEMP_DIR, { recursive: true });
+    process.env.TEMP = TEMP_DIR;
+    process.env.TMP = TEMP_DIR;
+    const { chromium } = require('playwright-core');
+    const context = await chromium.launchPersistentContext(BROWSER_PROFILE, {
+      channel: 'chrome',
+      headless: Boolean(headless),
+      viewport: null,
+      acceptDownloads: true,
+      args: ['--start-maximized', '--disable-blink-features=AutomationControlled'],
+    });
+    const pages = context.pages();
+    const page = pages[0] || await context.newPage();
+    page.setDefaultTimeout(12000);
+    BROWSER.context = context;
+    BROWSER.page = page;
+    return page;
+  })();
+  try {
+    return await BROWSER.launching;
+  } finally {
+    BROWSER.launching = null;
+  }
+}
+
+async function browserSnapshot(page, maxChars = 3000) {
+  const title = await page.title().catch(() => '');
+  const text = await page.locator('body').innerText({ timeout: 5000 }).catch(() => '');
+  return {
+    ok: true,
+    title,
+    url: page.url(),
+    text: String(text || '').slice(0, Math.max(500, Math.min(20000, Number(maxChars) || 3000))),
+  };
+}
+
+async function toolBrowserOpen(args) {
+  let url = text(args.url);
+  if (!url) return { ok: false, error: '缺少网址' };
+  if (!/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(url)) url = 'https://' + url;
+  const page = await ensureBrowserPage(args.headless === false ? false : true);
+  await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 45000 });
+  await page.waitForTimeout(500);
+  return browserSnapshot(page, args.maxChars || 3000);
+}
+
+async function toolBrowserRead(args) {
+  const page = await ensureBrowserPage(true);
+  return browserSnapshot(page, args.maxChars || 5000);
+}
+
+async function toolBrowserClick(args) {
+  const target = text(args.target);
+  if (!target) return { ok: false, error: '缺少要点击的元素' };
+  const page = await ensureBrowserPage(true);
+  let locator = page.locator(target).first();
+  try {
+    if (await page.locator(target).count() === 0) {
+      locator = page.getByText(target, { exact: false }).first();
+    }
+  } catch (error) {
+    locator = page.getByText(target, { exact: false }).first();
+  }
+  await locator.click({ timeout: 10000 });
+  await page.waitForTimeout(600);
+  return browserSnapshot(page, args.maxChars || 3000);
+}
+
+async function toolBrowserType(args) {
+  const target = text(args.target);
+  const value = String(args.text == null ? '' : args.text);
+  if (!target) return { ok: false, error: '缺少输入框' };
+  const page = await ensureBrowserPage(true);
+  const locator = page.locator(target).first();
+  await locator.fill(value, { timeout: 10000 });
+  if (args.submit) await locator.press('Enter');
+  await page.waitForTimeout(500);
+  return browserSnapshot(page, args.maxChars || 3000);
+}
+
+async function toolBrowserUpload(args) {
+  const target = text(args.target);
+  const files = Array.isArray(args.files) ? args.files.map(resolveToolPath) : [];
+  if (!target || !files.length) return { ok: false, error: '缺少上传控件或文件' };
+  for (const file of files) {
+    if (!fs.existsSync(file)) return { ok: false, error: '文件不存在：' + file };
+  }
+  const page = await ensureBrowserPage(true);
+  await page.locator(target).first().setInputFiles(files, { timeout: 15000 });
+  await page.waitForTimeout(500);
+  return { ...(await browserSnapshot(page, args.maxChars || 3000)), files: files.length };
+}
+
+async function toolBrowserSelect(args) {
+  const target = text(args.target);
+  const value = String(args.value == null ? '' : args.value);
+  if (!target) return { ok: false, error: '缺少下拉框' };
+  const page = await ensureBrowserPage(true);
+  await page.locator(target).first().selectOption(value, { timeout: 10000 });
+  await page.waitForTimeout(400);
+  return { ...(await browserSnapshot(page, args.maxChars || 3000)), value };
+}
+
+async function toolBrowserWait(args) {
+  const page = await ensureBrowserPage(true);
+  if (args.target) {
+    await page.locator(String(args.target)).first().waitFor({
+      state: String(args.state || 'visible'),
+      timeout: Math.max(1000, Math.min(30000, Number(args.timeout) || 10000)),
+    });
+  } else {
+    await page.waitForTimeout(Math.max(100, Math.min(30000, Number(args.ms) || 1000)));
+  }
+  return browserSnapshot(page, args.maxChars || 3000);
+}
+
+async function toolBrowserDownload(args) {
+  const page = await ensureBrowserPage(true);
+  const target = text(args.target);
+  const timeout = Math.max(5000, Math.min(60000, Number(args.timeout) || 30000));
+  const waitDownload = page.waitForEvent('download', { timeout });
+  if (target) await page.locator(target).first().click({ timeout: 10000 });
+  const download = await waitDownload;
+  const suggested = download.suggestedFilename() || `download-${Date.now()}`;
+  const targetPath = args.path ? resolveToolPath(args.path) : path.join(DOWNLOAD_DIR, suggested);
+  fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+  await download.saveAs(targetPath);
+  return { ok: true, path: targetPath, url: page.url(), filename: suggested };
+}
+
+async function toolBrowserCookies(args) {
+  const context = BROWSER.context;
+  if (!context) return { ok: false, error: '浏览器还没打开' };
+  const action = text(args.action) || 'list';
+  if (action === 'set') {
+    const name = text(args.name);
+    if (!name) return { ok: false, error: '缺少 cookie 名称' };
+    const cookie = {
+      name,
+      value: String(args.value == null ? '' : args.value),
+      domain: text(args.domain) || '127.0.0.1',
+      path: text(args.path) || '/',
+    };
+    await context.addCookies([cookie]);
+  } else if (action === 'clear') {
+    await context.clearCookies();
+  } else if (action !== 'list') {
+    return { ok: false, error: '未知 cookie 操作：' + action };
+  }
+  const cookies = await context.cookies();
+  return {
+    ok: true,
+    action,
+    count: cookies.length,
+    cookies: cookies.map((cookie) => ({
+      name: cookie.name,
+      domain: cookie.domain,
+      path: cookie.path,
+      expires: cookie.expires,
+      httpOnly: cookie.httpOnly,
+      secure: cookie.secure,
+    })),
+  };
+}
+
+async function toolBrowserTabs(args) {
+  const context = BROWSER.context;
+  if (!context) return { ok: false, error: '浏览器还没打开' };  const action = text(args.action) || 'list';
+  const pages = context.pages();
+  if (action === 'list') {
+    const list = await Promise.all(pages.map(async (page, index) => ({
+      index,
+      title: await page.title().catch(() => ''),
+      url: page.url(),
+      active: page === BROWSER.page,
+    })));
+    return { ok: true, action, count: pages.length, pages: list };
+  }
+  if (action === 'new') {
+    const page = await context.newPage();
+    if (text(args.url)) await page.goto(text(args.url), { waitUntil: 'domcontentloaded', timeout: 45000 });
+    BROWSER.page = page;
+    await page.bringToFront();
+    return { ...(await browserSnapshot(page, 3000)), action, index: pages.length };
+  }
+  if (action === 'switch') {
+    const index = Math.max(0, Math.min(pages.length - 1, Number(args.index) || 0));
+    const page = pages[index];
+    if (!page) return { ok: false, error: '没有这个标签页' };
+    BROWSER.page = page;
+    await page.bringToFront();
+    return { ...(await browserSnapshot(page, 3000)), action, index };
+  }
+  if (action === 'close') {
+    const index = Math.max(0, Math.min(pages.length - 1, Number(args.index) || 0));
+    const page = pages[index];
+    if (!page) return { ok: false, error: '没有这个标签页' };
+    await page.close();
+    const remaining = context.pages();
+    BROWSER.page = remaining[Math.min(index, remaining.length - 1)] || null;
+    return { ok: true, action, closed: index, remaining: remaining.length };
+  }
+  return { ok: false, error: '未知标签页操作：' + action };
+}
+
+async function toolBrowserScreenshot(args) {
+  const page = await ensureBrowserPage(true);
+  const target = args.path ? resolveToolPath(args.path) : path.join(BROWSER_SHOTS, `browser-${Date.now()}.png`);
+  fs.mkdirSync(path.dirname(target), { recursive: true });
+  await page.screenshot({ path: target, fullPage: Boolean(args.fullPage) });
+  return { ok: true, path: target, url: page.url(), title: await page.title().catch(() => '') };
+}
+
+async function toolBrowserEval(args) {
+  const script = text(args.script);
+  if (!script) return { ok: false, error: '缺少脚本' };
+  const page = await ensureBrowserPage(true);
+  const result = await page.evaluate(script);
+  return { ok: true, url: page.url(), result: typeof result === 'string' ? result.slice(0, 8000) : result };
+}
+
+async function toolBrowserClose() {
+  if (!BROWSER.context) return { ok: true, closed: false };
+  await BROWSER.context.close().catch(() => {});
+  BROWSER.context = null;
+  BROWSER.page = null;
+  return { ok: true, closed: true };
+}
+
+const CODE_EXTS = new Set(['.js', '.mjs', '.cjs', '.ts', '.tsx', '.jsx', '.py', '.cs', '.json', '.md', '.html', '.css']);
+const CODE_SKIP = new Set(['node_modules', '.git', '程序', '数据', '构建临时', '__pycache__', '.pnpm', '预览']);
+
+function runProcess(file, args, cwd, timeout = 120000) {
+  return new Promise((resolve) => {
+    execFile(file, args, { cwd, timeout, windowsHide: true, encoding: 'utf8', maxBuffer: 4 * 1024 * 1024 }, (error, stdout, stderr) => {
+      resolve({
+        ok: !error,
+        code: error && typeof error.code === 'number' ? error.code : 0,
+        stdout: String(stdout || '').slice(0, 20000),
+        stderr: String(stderr || '').slice(0, 8000),
+        error: error ? String(error.message || error) : '',
+      });
+    });
+  });
+}
+
+function walkCodeFiles(root, limit = 2000, maxDepth = 8) {
+  const files = [];
+  const walk = (dir, depth) => {
+    if (files.length >= limit || depth > maxDepth) return;
+    let entries = [];
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch (error) { return; }
+    for (const entry of entries) {
+      if (files.length >= limit) return;
+      if (entry.isDirectory()) {
+        if (!CODE_SKIP.has(entry.name) && !entry.name.startsWith('.')) walk(path.join(dir, entry.name), depth + 1);
+        continue;
+      }
+      if (!entry.isFile()) continue;
+      const ext = path.extname(entry.name).toLowerCase();
+      if (CODE_EXTS.has(ext)) files.push(path.join(dir, entry.name));
+    }
+  };
+  walk(root, 0);
+  return files;
+}
+
+function extractCodeInfo(file, content) {
+  const ext = path.extname(file).toLowerCase();
+  const symbols = [];
+  const imports = [];
+  const add = (list, value) => {
+    const item = String(value || '').trim();
+    if (item && !list.includes(item) && list.length < 30) list.push(item);
+  };
+  if (['.js', '.mjs', '.cjs', '.ts', '.tsx', '.jsx'].includes(ext)) {
+    for (const match of content.matchAll(/\b(?:function|class|const|let|var)\s+([A-Za-z_$][\w$]*)/g)) add(symbols, match[1]);
+    for (const match of content.matchAll(/(?:require\s*\(\s*['"]([^'"]+)['"]|from\s+['"]([^'"]+)['"])/g)) add(imports, match[1] || match[2]);
+  } else if (ext === '.py') {
+    for (const match of content.matchAll(/^\s*(?:def|class)\s+([A-Za-z_]\w*)/gm)) add(symbols, match[1]);
+    for (const match of content.matchAll(/^\s*(?:from|import)\s+([A-Za-z_][\w.]*)/gm)) add(imports, match[1]);
+  } else if (ext === '.cs') {
+    for (const match of content.matchAll(/\b(?:class|void|Task)\s+([A-Za-z_]\w*)/g)) add(symbols, match[1]);
+    for (const match of content.matchAll(/^\s*using\s+([\w.]+);/gm)) add(imports, match[1]);
+  } else if (ext === '.md') {
+    for (const match of content.matchAll(/^#{1,3}\s+(.+)$/gm)) add(symbols, match[1].slice(0, 80));
+  }
+  return { symbols, imports };
+}
+
+function toolRepoMap(args) {
+  const root = resolveToolPath(args.path || ROOT);
+  if (!fs.existsSync(root) || !fs.statSync(root).isDirectory()) return { ok: false, error: '目录不存在：' + root };
+  const files = walkCodeFiles(root, Math.max(100, Math.min(5000, Number(args.limit) || 2000)));
+  const entries = [];
+  const byExt = {};
+  for (const file of files) {
+    const ext = path.extname(file).toLowerCase();
+    byExt[ext] = (byExt[ext] || 0) + 1;
+    let content = '';
+    try {
+      const stat = fs.statSync(file);
+      if (stat.size <= 300000) content = fs.readFileSync(file, 'utf8');
+    } catch (error) { /* ignore */ }
+    const info = content ? extractCodeInfo(file, content) : { symbols: [], imports: [] };
+    entries.push({
+      path: path.relative(root, file).replace(/\\/g, '/'),
+      ext,
+      lines: content ? content.split(/\r?\n/).length : null,
+      symbols: info.symbols.slice(0, 20),
+      imports: info.imports.slice(0, 12),
+    });
+  }
+  const map = { root, generatedAt: nowIso(), fileCount: entries.length, byExt, files: entries };
+  fs.mkdirSync(path.dirname(REPO_MAP_FILE), { recursive: true });
+  fs.writeFileSync(REPO_MAP_FILE, JSON.stringify(map, null, 2), 'utf8');
+  return {
+    ok: true,
+    root,
+    fileCount: entries.length,
+    byExt,
+    files: entries.slice(0, 120),
+    cache: REPO_MAP_FILE,
+  };
+}
+
+function toolFindSymbols(args) {
+  const query = text(args.query);
+  if (!query) return { ok: false, error: '缺少搜索词' };
+  const root = resolveToolPath(args.path || ROOT);
+  const limit = Math.max(1, Math.min(100, Number(args.limit) || 40));
+  const files = walkCodeFiles(root, 3000);
+  const results = [];
+  const lower = query.toLowerCase();
+  for (const file of files) {
+    if (results.length >= limit) break;
+    const relative = path.relative(root, file).replace(/\\/g, '/');
+    if (relative.toLowerCase().includes(lower)) results.push({ path: relative, line: 0, kind: 'file', text: relative });
+    let content = '';
+    try { if (fs.statSync(file).size <= 300000) content = fs.readFileSync(file, 'utf8'); } catch (error) { continue; }
+    const lines = content.split(/\r?\n/);
+    for (let index = 0; index < lines.length && results.length < limit; index += 1) {
+      if (lines[index].toLowerCase().includes(lower)) {
+        results.push({ path: relative, line: index + 1, kind: 'line', text: lines[index].trim().slice(0, 200) });
+      }
+    }
+  }
+  return { ok: true, query, root, count: results.length, results };
+}
+
+function toolOutlineFile(args) {
+  const file = resolveToolPath(args.path);
+  if (!fs.existsSync(file) || !fs.statSync(file).isFile()) return { ok: false, error: '文件不存在：' + file };
+  const lines = fs.readFileSync(file, 'utf8').split(/\r?\n/);
+  const ext = path.extname(file).toLowerCase();
+  const symbols = [];
+  for (let index = 0; index < lines.length && symbols.length < 200; index += 1) {
+    const line = lines[index];
+    let match = null;
+    if (['.js', '.mjs', '.cjs', '.ts', '.tsx', '.jsx'].includes(ext)) {
+      match = line.match(/^\s*(?:export\s+)?(?:async\s+)?function\s+([A-Za-z_$][\w$]*)/)
+        || line.match(/^\s*class\s+([A-Za-z_$][\w$]*)/)
+        || line.match(/^\s*(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s*)?\(/);
+    } else if (ext === '.py') {
+      match = line.match(/^\s*(?:async\s+)?def\s+([A-Za-z_]\w*)/) || line.match(/^\s*class\s+([A-Za-z_]\w*)/);
+    } else if (ext === '.cs') {
+      match = line.match(/\b(?:class|void|Task)\s+([A-Za-z_]\w*)/);
+    }
+    if (match) symbols.push({ name: match[1], line: index + 1, text: line.trim().slice(0, 200) });
+  }
+  return { ok: true, path: file, relative: path.relative(ROOT, file).replace(/\\/g, '/'), count: symbols.length, symbols };
+}
+
+function toolFindReferences(args) {
+  const symbol = text(args.symbol || args.query);
+  if (!symbol) return { ok: false, error: '缺少符号名' };
+  const root = resolveToolPath(args.path || ROOT);
+  const limit = Math.max(1, Math.min(200, Number(args.limit) || 80));
+  const files = walkCodeFiles(root, 3000);
+  const results = [];
+  const pattern = new RegExp('\\b' + symbol.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\b', 'g');
+  for (const file of files) {
+    if (results.length >= limit) break;
+    let content = '';
+    try { if (fs.statSync(file).size <= 300000) content = fs.readFileSync(file, 'utf8'); } catch (error) { continue; }
+    const lines = content.split(/\r?\n/);
+    for (let index = 0; index < lines.length && results.length < limit; index += 1) {
+      pattern.lastIndex = 0;
+      const match = pattern.exec(lines[index]);
+      if (!match) continue;
+      results.push({
+        path: path.relative(root, file).replace(/\\/g, '/'),
+        line: index + 1,
+        column: match.index + 1,
+        text: lines[index].trim().slice(0, 200),
+      });
+    }
+  }
+  return { ok: true, symbol, root, count: results.length, results };
+}
+
+function findPnpmCommand() {
+  const candidates = [
+    'C:\\Users\\qzy\\.dsh\\dsh-runtimes\\dsh-primary-runtime\\dependencies\\pnpm\\bin\\pnpm.cjs',
+    path.join(ROOT, 'node_modules', '.bin', 'pnpm.cmd'),
+  ];
+  for (const candidate of candidates) {
+    if (fs.existsSync(candidate)) {
+      return candidate.endsWith('.cjs') ? { file: process.execPath, args: [candidate] } : { file: candidate, args: [] };
+    }
+  }
+  return null;
+}
+
+async function toolRunChecks(args) {
+  const root = resolveToolPath(args.path || ROOT);
+  if (!fs.existsSync(root)) return { ok: false, error: '目录不存在：' + root };
+  const wanted = Array.isArray(args.checks) ? args.checks.map(String) : null;
+  const commands = [];
+  const packageFile = path.join(root, 'package.json');
+  const pkg = readJson(packageFile, null);
+  if (pkg && pkg.scripts) {
+    const pnpm = findPnpmCommand();
+    for (const name of ['test', 'lint', 'typecheck', 'build']) {
+      if (!pkg.scripts[name]) continue;
+      if (wanted && !wanted.includes(name)) continue;
+      if (pnpm) commands.push({ name, file: pnpm.file, args: [...pnpm.args, 'run', name] });
+      else commands.push({ name, file: process.platform === 'win32' ? 'npm.cmd' : 'npm', args: ['run', name] });
+    }
+  }
+  if ((!wanted || wanted.includes('syntax')) && fs.existsSync(path.join(root, 'server.js'))) {
+    commands.push({ name: 'server-syntax', file: process.execPath, args: ['--check', 'server.js'] });
+  }
+  if ((!wanted || wanted.includes('python')) && fs.existsSync(path.join(root, '源码'))) {
+    const python = findPythonPath();
+    commands.push({ name: 'python-compile', file: python, args: ['-m', 'compileall', '-q', '源码'] });
+  }
+  if (!commands.length) return { ok: true, root, count: 0, results: [], note: '没有检测到可运行的检查' };
+  const results = [];
+  for (const command of commands) {
+    const started = Date.now();
+    const result = await runProcess(command.file, command.args, root, 120000);
+    results.push({
+      name: command.name,
+      ok: result.ok,
+      code: result.code,
+      seconds: Math.round((Date.now() - started) / 1000),
+      output: (result.stdout + '\n' + result.stderr).trim().slice(0, 6000),
+    });
+  }
+  return { ok: results.every((item) => item.ok), root, count: results.length, results };
+}
+
+async function gitFallbackStatus(root) {
+  const git = require('isomorphic-git');
+  const fsModule = require('fs');
+  const matrix = await git.statusMatrix({ fs: fsModule, dir: root });
+  const changed = matrix.filter((row) => !(row[1] === 1 && row[2] === 1 && row[3] === 1));
+  let branch = '';
+  let lastCommit = '';
+  try { branch = String(await git.currentBranch({ fs: fsModule, dir: root, fullname: false }) || ''); } catch (error) { /* ignore */ }
+  try {
+    const log = await git.log({ fs: fsModule, dir: root, depth: 1 });
+    if (log && log[0]) lastCommit = `${log[0].oid.slice(0, 7)} ${log[0].commit.message.split('\n')[0]}`;
+  } catch (error) { /* ignore */ }
+  return {
+    ok: true,
+    root,
+    engine: 'isomorphic-git',
+    status: [`## ${branch || 'HEAD'}`, ...changed.map((row) => `${row[0]} head=${row[1]} work=${row[2]} stage=${row[3]}`)].join('\n'),
+    lastCommit,
+    changed: changed.length,
+  };
+}
+
+async function gitFallbackDiff(root) {
+  const git = require('isomorphic-git');
+  const fsModule = require('fs');
+  const diffLib = require('diff');
+  const matrix = await git.statusMatrix({ fs: fsModule, dir: root });
+  const changed = matrix.filter((row) => !(row[1] === 1 && row[2] === 1 && row[3] === 1));
+  let treeOid = null;
+  try {
+    const head = await git.resolveRef({ fs: fsModule, dir: root, ref: 'HEAD' });
+    const commit = await git.readCommit({ fs: fsModule, dir: root, oid: head });
+    treeOid = commit.commit.tree;
+  } catch (error) { /* no commits */ }
+  const pieces = [];
+  for (const [filepath, head, work] of changed) {
+    let oldText = '';
+    let newText = '';
+    try {
+      if (head > 0 && treeOid) {
+        const blob = await git.readBlob({ fs: fsModule, dir: root, oid: treeOid, filepath });
+        oldText = Buffer.from(blob.blob).toString('utf8');
+      }
+    } catch (error) { /* treat as empty */ }
+    try {
+      if (work > 0) newText = fs.readFileSync(path.join(root, filepath), 'utf8');
+    } catch (error) { newText = ''; }
+    if (oldText.includes('\u0000') || newText.includes('\u0000')) {
+      pieces.push(`二进制文件变更：${filepath}`);
+      continue;
+    }
+    pieces.push(diffLib.createTwoFilesPatch(filepath, filepath, oldText, newText, '', '', { context: 3 }));
+  }
+  return {
+    ok: true,
+    root,
+    engine: 'isomorphic-git',
+    stat: changed.map((row) => `${row[0]} head=${row[1]} work=${row[2]} stage=${row[3]}`).join('\n'),
+    diff: pieces.join('\n').slice(0, 30000),
+    changed: changed.length,
+  };
+}
+
+async function toolGitInit(args) {
+  const root = resolveToolPath(args.path || ROOT);
+  fs.mkdirSync(root, { recursive: true });
+  const git = require('isomorphic-git');
+  await git.init({ fs: require('fs'), dir: root });
+  return { ok: true, root, engine: 'isomorphic-git', initialized: true };
+}
+
+async function gitFallbackCommit(root, message) {
+  const git = require('isomorphic-git');
+  const fsModule = require('fs');
+  const matrix = await git.statusMatrix({ fs: fsModule, dir: root });
+  for (const [filepath, head, work, stage] of matrix) {
+    if (!(head === 1 && work === 1 && stage === 1)) {
+      if (work === 0) await git.remove({ fs: fsModule, dir: root, filepath });
+      else await git.add({ fs: fsModule, dir: root, filepath });
+    }
+  }
+  const commit = await git.commit({
+    fs: fsModule,
+    dir: root,
+    message,
+    author: { name: 'Local Agent', email: 'agent@local' },
+  });
+  return { ok: true, root, engine: 'isomorphic-git', commit, message };
+}
+
+async function toolGitStatus(args) {
+  const root = resolveToolPath(args.path || ROOT);
+  const check = await runProcess('git', ['-C', root, 'rev-parse', '--is-inside-work-tree'], root, 20000);
+  if (!check.ok || !check.stdout.includes('true')) {
+    try { return await gitFallbackStatus(root); } catch (error) { return { ok: false, error: '不是 Git 仓库：' + root + '；' + String(error.message || error) }; }
+  }
+  const status = await runProcess('git', ['-C', root, 'status', '--short', '--branch'], root, 20000);
+  const head = await runProcess('git', ['-C', root, 'log', '-1', '--oneline'], root, 20000);
+  return { ok: true, root, engine: 'git', status: status.stdout.trim(), lastCommit: head.stdout.trim() };
+}
+
+async function toolGitDiff(args) {
+  const root = resolveToolPath(args.path || ROOT);
+  const check = await runProcess('git', ['-C', root, 'rev-parse', '--is-inside-work-tree'], root, 20000);
+  if (!check.ok || !check.stdout.includes('true')) {
+    try { return await gitFallbackDiff(root); } catch (error) { return { ok: false, error: '不是 Git 仓库：' + root + '；' + String(error.message || error) }; }
+  }
+  const stat = await runProcess('git', ['-C', root, 'diff', '--stat'], root, 20000);
+  const diff = await runProcess('git', ['-C', root, 'diff', '--unified=1'], root, 20000);
+  return { ok: true, root, engine: 'git', stat: stat.stdout.trim(), diff: diff.stdout.slice(0, 30000) };
+}
+
+async function toolGitCommit(args) {
+  const root = resolveToolPath(args.path || ROOT);
+  const message = text(args.message);
+  if (!message) return { ok: false, error: '缺少提交说明' };
+  const check = await runProcess('git', ['-C', root, 'rev-parse', '--is-inside-work-tree'], root, 20000);
+  if (!check.ok || !check.stdout.includes('true')) {
+    try { return await gitFallbackCommit(root, message); } catch (error) { return { ok: false, error: '不是 Git 仓库：' + root + '；' + String(error.message || error) }; }
+  }
+  const add = await runProcess('git', ['-C', root, 'add', '-A'], root, 30000);
+  if (!add.ok) return { ok: false, error: add.error || add.stderr };
+  const commit = await runProcess('git', ['-C', root, 'commit', '-m', message], root, 60000);
+  return { ok: commit.ok, root, engine: 'git', message, output: (commit.stdout + '\n' + commit.stderr).trim().slice(0, 4000) };
+}
+
+function toolListTools() {
+  return {
+    ok: true,
+    count: COORDINATOR_TOOLS.length,
+    tools: COORDINATOR_TOOLS.map((item) => ({
+      name: item.function && item.function.name,
+      description: item.function && item.function.description,
+    })),
+  };
+}
+
+function toolPermissionStatus() {
+  return { ok: true, permissions: readPermissions(), file: PERMISSIONS_FILE };
+}
+
+function toolPermissionSet(args) {
+  const patch = {};
+  for (const key of Object.keys(DEFAULT_PERMISSIONS)) {
+    if (args[key] !== undefined) patch[key] = Boolean(args[key]);
+  }
+  if (!Object.keys(patch).length) return { ok: false, error: '没有要修改的权限' };
+  const permissions = writePermissions(patch);
+  return { ok: true, permissions, file: PERMISSIONS_FILE };
+}
+
+function toolListSkills() {
+  const skills = [];
+  for (const file of fs.readdirSync(SKILL_DIR).filter((name) => name.toLowerCase().endsWith('.md'))) {
+    const full = path.join(SKILL_DIR, file);
+    let content = '';
+    try { content = fs.readFileSync(full, 'utf8').slice(0, 8000); } catch (error) { continue; }
+    const title = (content.match(/^#\s+(.+)$/m) || [null, file.replace(/\.md$/i, '')])[1].trim();
+    const first = content.split(/\r?\n/).map((line) => line.trim()).find((line) => line && !line.startsWith('#'));
+    skills.push({ name: path.basename(file, '.md'), title, summary: (first || '').slice(0, 160), path: full });
+  }
+  return { ok: true, root: SKILL_DIR, count: skills.length, skills };
+}
+
+function toolUseSkill(args) {
+  const name = text(args.name);
+  if (!name) return { ok: false, error: '缺少技能名称' };
+  const candidates = fs.readdirSync(SKILL_DIR).filter((file) => file.toLowerCase().endsWith('.md'));
+  const file = candidates.find((item) => item.toLowerCase() === name.toLowerCase() || item.toLowerCase() === (name + '.md').toLowerCase());
+  if (!file) return { ok: false, error: '没有找到技能：' + name, skills: candidates.map((item) => item.replace(/\.md$/i, '')) };
+  const full = path.join(SKILL_DIR, file);
+  return { ok: true, name: path.basename(file, '.md'), path: full, content: fs.readFileSync(full, 'utf8').slice(0, 20000) };
+}
+
+function toolAuditRecent(args) {
+  const limit = Math.max(1, Math.min(200, Number(args.limit) || 60));
+  let log = [];
+  try {
+    const lines = fs.readFileSync(FILE_LOG, 'utf8').split(/\r?\n/).filter(Boolean);
+    log = lines.slice(-limit);
+  } catch (error) { log = []; }
+  let toolCalls = [];
+  try {
+    const lines = fs.readFileSync(TOOL_LOG, 'utf8').split(/\r?\n/).filter(Boolean);
+    toolCalls = lines.slice(-limit);
+  } catch (error) { toolCalls = []; }
+  return {
+    ok: true,
+    fileLogPath: FILE_LOG,
+    toolLogPath: TOOL_LOG,
+    fileLogLines: log,
+    toolLogLines: toolCalls,
+    recentTasks: recentAgentTasks().slice(0, 12),
+  };
+}
+
+async function toolCodeDiagnostics(args) {
+  const root = resolveToolPath(args.path || ROOT);
+  const limit = Math.max(1, Math.min(80, Number(args.limit) || 30));
+  const files = walkCodeFiles(root, 500);
+  const problems = [];
+  let checked = 0;
+  for (const file of files) {
+    if (checked >= limit) break;
+    const ext = path.extname(file).toLowerCase();
+    if (!['.js', '.mjs', '.cjs', '.json', '.py'].includes(ext)) continue;
+    checked += 1;
+    const relative = path.relative(root, file).replace(/\\/g, '/');
+    if (ext === '.json') {
+      try { JSON.parse(fs.readFileSync(file, 'utf8')); } catch (error) { problems.push({ path: relative, error: String(error.message || error) }); }
+      continue;
+    }
+    if (ext === '.py') {
+      const result = await runProcess(findPythonPath(), ['-m', 'py_compile', file], root, 30000);
+      if (!result.ok) problems.push({ path: relative, error: (result.stderr || result.stdout || result.error).slice(0, 1000) });
+      continue;
+    }
+    const result = await runProcess(process.execPath, ['--check', file], root, 30000);
+    if (!result.ok) problems.push({ path: relative, error: (result.stderr || result.stdout || result.error).slice(0, 1000) });
+  }
+  return { ok: problems.length === 0, root, checked, problemCount: problems.length, problems };
+}
+
+async function toolReviewChanges(args) {
+  const root = resolveToolPath(args.path || ROOT);
+  const checks = await toolRunChecks({ path: root });
+  const diagnostics = await toolCodeDiagnostics({ path: root });
+  let git = null;
+  let diff = null;
+  try { git = await toolGitStatus({ path: root }); } catch (error) { git = { ok: false, error: String(error.message || error) }; }
+  try { diff = await toolGitDiff({ path: root }); } catch (error) { diff = { ok: false, error: String(error.message || error) }; }
+  return {
+    ok: Boolean(checks.ok && diagnostics.ok),
+    root,
+    checks,
+    diagnostics,
+    git,
+    diff: diff && diff.diff ? String(diff.diff).slice(0, 16000) : '',
+    diffStat: diff && diff.stat ? String(diff.stat).slice(0, 4000) : '',
+  };
+}
+
+function toolReadSpreadsheet(args) {
+  const XLSX = require('xlsx');
+  const target = resolveToolPath(args.path);
+  if (!fs.existsSync(target)) return { ok: false, error: '文件不存在：' + target };
+  const book = XLSX.readFile(target, { cellDates: true });
+  const sheets = book.SheetNames.map((name) => {
+    const rows = XLSX.utils.sheet_to_json(book.Sheets[name], { header: 1, defval: '', raw: false });
+    return {
+      name,
+      rowCount: rows.length,
+      colCount: rows.reduce((max, row) => Math.max(max, row.length), 0),
+      truncated: rows.length > 200,
+      data: rows.slice(0, 200).map((row) => row.slice(0, 30)),
+    };
+  });
+  return { ok: true, path: target, sheets };
+}
+
+function toolWriteSpreadsheet(args) {
+  const XLSX = require('xlsx');
+  const target = resolveToolPath(args.path);
+  if (!text(args.path)) return { ok: false, error: '缺少文件路径' };
+  const sheets = Array.isArray(args.sheets) ? args.sheets : [];
+  if (!sheets.length) return { ok: false, error: '缺少 sheets 数据' };
+  const book = XLSX.utils.book_new();
+  sheets.forEach((sheet, index) => {
+    const name = text(sheet.name) || `Sheet${index + 1}`;
+    const rows = Array.isArray(sheet.data) ? sheet.data : [];
+    XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet(rows), name.slice(0, 31));
+  });
+  fs.mkdirSync(path.dirname(target), { recursive: true });
+  const backup = fs.existsSync(target) ? backupTarget(target) : null;
+  XLSX.writeFile(book, target);
+  return { ok: true, path: target, sheets: sheets.length, bytes: fs.statSync(target).size, backup };
+}
+
+async function toolReadDocx(args) {
+  const mammoth = require('mammoth');
+  const target = resolveToolPath(args.path);
+  if (!fs.existsSync(target)) return { ok: false, error: '文件不存在：' + target };
+  const result = await mammoth.extractRawText({ path: target });
+  return { ok: true, path: target, text: String(result.value || '').slice(0, 30000), messages: (result.messages || []).slice(0, 10) };
+}
+
+async function toolReadPdf(args) {
+  const { PDFParse } = require('pdf-parse');
+  const target = resolveToolPath(args.path);
+  if (!fs.existsSync(target)) return { ok: false, error: '文件不存在：' + target };
+  const parser = new PDFParse({ data: fs.readFileSync(target) });
+  try {
+    const result = await parser.getText();
+    return {
+      ok: true,
+      path: target,
+      pages: result.total || (Array.isArray(result.pages) ? result.pages.length : null),
+      text: String(result.text || '').slice(0, 30000),
+    };
+  } finally {
+    await parser.destroy().catch(() => {});
+  }
+}
+
+async function toolOcrPdf(args) {
+  const { PDFParse } = require('pdf-parse');
+  const target = resolveToolPath(args.path);
+  if (!fs.existsSync(target)) return { ok: false, error: '文件不存在：' + target };
+  const maxPages = Math.max(1, Math.min(20, Number(args.maxPages) || 10));
+  const parser = new PDFParse({ data: fs.readFileSync(target) });
+  try {
+    const shot = await parser.getScreenshot({ scale: 1.5, imageBuffer: true, imageDataUrl: false, first: maxPages });
+    const pages = Array.isArray(shot.pages) ? shot.pages : [];
+    const results = [];
+    for (let index = 0; index < pages.length; index += 1) {
+      const imagePath = path.join(PDF_PAGES_DIR, `${path.basename(target)}-p${index + 1}.png`);
+      fs.writeFileSync(imagePath, Buffer.from(pages[index].data));
+      const ocr = await runOcr(imagePath);
+      results.push({ page: index + 1, image: imagePath, ok: ocr.ok, text: ocr.ok ? ocr.text : '', error: ocr.ok ? undefined : ocr.error });
+    }
+    return {
+      ok: true,
+      path: target,
+      pages: results.length,
+      results,
+      text: results.map((item) => `--- 第 ${item.page} 页 ---\n${item.text || item.error || ''}`).join('\n'),
+    };
+  } finally {
+    await parser.destroy().catch(() => {});
+  }
+}
+
+async function toolWriteDocx(args) {
+  const docx = require('docx');
+  const target = resolveToolPath(args.path);
+  if (!text(args.path)) return { ok: false, error: '缺少文件路径' };
+  const paragraphs = Array.isArray(args.paragraphs) ? args.paragraphs : [];
+  const tables = Array.isArray(args.tables) ? args.tables : [];
+  const children = [];
+  if (text(args.title)) {
+    children.push(new docx.Paragraph({ text: text(args.title), heading: docx.HeadingLevel.TITLE }));
+  }
+  for (const item of paragraphs) {
+    if (typeof item === 'string') {
+      children.push(new docx.Paragraph({ children: [new docx.TextRun(item)] }));
+    } else if (item && typeof item === 'object') {
+      const heading = item.heading === 1 ? docx.HeadingLevel.HEADING_1 : item.heading === 2 ? docx.HeadingLevel.HEADING_2 : null;
+      children.push(new docx.Paragraph({
+        children: [new docx.TextRun(String(item.text || ''))],
+        ...(heading ? { heading } : {}),
+      }));
+    }
+  }
+  for (const table of tables) {
+    const rows = (Array.isArray(table.rows) ? table.rows : []).map((row) => new docx.TableRow({
+      children: (Array.isArray(row) ? row : []).map((cell) => new docx.TableCell({
+        children: [new docx.Paragraph(String(cell == null ? '' : cell))],
+      })),
+    }));
+    if (rows.length) children.push(new docx.Table({ rows, width: { size: 100, type: docx.WidthType.PERCENTAGE } }));
+  }
+  if (!children.length) return { ok: false, error: '没有要写入的内容' };
+  const doc = new docx.Document({ sections: [{ children }] });
+  const buffer = await docx.Packer.toBuffer(doc);
+  fs.mkdirSync(path.dirname(target), { recursive: true });
+  const backup = fs.existsSync(target) ? backupTarget(target) : null;
+  fs.writeFileSync(target, buffer);
+  return { ok: true, path: target, bytes: buffer.length, backup };
+}
+
+function decodeHtml(value) {
+  return String(value || '')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&ensp;/gi, ' ')
+    .replace(/&emsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&#(\d+);/g, (m, n) => String.fromCharCode(Number(n)))
+    .replace(/&#x([0-9a-f]+);/gi, (m, n) => String.fromCharCode(parseInt(n, 16)))
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+async function toolWebSearch(args) {
+  const query = text(args.query);
+  if (!query) return { ok: false, error: '缺少搜索词' };
+  const limit = Math.max(1, Math.min(10, Number(args.limit) || 5));
+  let response;
+  try {
+    response = await fetch('https://www.bing.com/search?q=' + encodeURIComponent(query), {
+      headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120 Safari/537.36' },
+      signal: AbortSignal.timeout(30000),
+    });
+  } catch (error) {
+    return { ok: false, error: '搜索失败：' + (error.message || String(error)) };
+  }
+  if (!response.ok) return { ok: false, error: '搜索请求失败：HTTP ' + response.status };
+  const html = await response.text();
+  const blocks = html.split('<li class="b_algo"').slice(1);
+  const results = [];
+  for (const block of blocks) {
+    const link = block.match(/<h2[^>]*>[\s\S]*?<a[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/);
+    if (!link) continue;
+    const snippet = block.match(/<p[^>]*>([\s\S]*?)<\/p>/);
+    results.push({
+      title: decodeHtml(link[2]),
+      url: link[1],
+      snippet: snippet ? decodeHtml(snippet[1]).slice(0, 300) : '',
+    });
+    if (results.length >= limit) break;
+  }
+  return { ok: true, query, count: results.length, results };
+}
+
+async function toolFetchUrl(args) {
+  let url = text(args.url);
+  if (!url) return { ok: false, error: '缺少网址' };
+  if (!/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(url)) url = 'https://' + url;
+  let response;
+  try {
+    response = await fetch(url, {
+      headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120 Safari/537.36' },
+      signal: AbortSignal.timeout(30000),
+    });
+  } catch (error) {
+    return { ok: false, error: '抓取失败：' + (error.message || String(error)), url };
+  }
+  const type = response.headers.get('content-type') || '';
+  if (!response.ok) return { ok: false, error: 'HTTP ' + response.status, url };
+  if (!/text|html|json|xml/i.test(type)) {
+    return { ok: false, error: '不是文本页面：' + type, url };
+  }
+  const body = await response.text();
+  const titleMatch = body.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+  const stripped = /html/i.test(type) ? decodeHtml(body.replace(/<script[\s\S]*?<\/script>/gi, ' ').replace(/<style[\s\S]*?<\/style>/gi, ' ')) : body.trim();
+  return {
+    ok: true,
+    url,
+    title: titleMatch ? decodeHtml(titleMatch[1]) : '',
+    text: stripped.slice(0, Math.max(1000, Math.min(30000, Number(args.maxChars) || 10000))),
+  };
+}
+
+
+
+function resolveToolPath(input) {
+  let raw = text(input);
+  if (!raw) return WORKSPACE_ROOT;
+  if (raw === '~' || raw.startsWith('~/') || raw.startsWith('~\\')) raw = raw.replace(/^~/, process.env.USERPROFILE || '');
+  return path.isAbsolute(raw) ? path.normalize(raw) : path.resolve(WORKSPACE_ROOT, raw);
+}
+
+function auditToolCall(name, args) {
+  try {
+    const safe = { ...(args || {}) };
+    for (const key of ['content', 'text', 'key', 'value']) delete safe[key];
+    fs.appendFileSync(TOOL_LOG, `[${nowIso()}] ${name} ${JSON.stringify(safe).slice(0, 2000)}\n`, 'utf8');
+  } catch (error) { /* ignore */ }
+}
+
+function toolLog(name, detail, result) {
+  try {
+    fs.appendFileSync(FILE_LOG, `[${nowIso()}] ${name} ${JSON.stringify(detail)}\n${JSON.stringify(result).slice(0, 1000)}\n`, 'utf8');
+  } catch (error) { /* ignore */ }
+}
+
+function backupTarget(target) {
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+  const name = `${stamp}-${crypto.randomBytes(2).toString('hex')}-${path.basename(target) || 'root'}`;
+  const destination = path.join(BACKUP_DIR, name);
+  fs.cpSync(target, destination, { recursive: true, force: false, errorOnExist: false });
+  return destination;
+}
+
+function toolListDirectory(args) {
+  const target = resolveToolPath(args.path);
+  const limit = Math.max(1, Math.min(1000, Number(args.limit) || 300));
+  const recursive = Boolean(args.recursive);
+  const stat = fs.statSync(target);
+  if (!stat.isDirectory()) return { ok: false, error: '不是文件夹：' + target };
+  const items = [];
+  const walk = (dir, depth) => {
+    if (items.length >= limit) return;
+    let entries = [];
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch (error) { return; }
+    for (const entry of entries) {
+      if (items.length >= limit) return;
+      const full = path.join(dir, entry.name);
+      let info;
+      try { info = fs.statSync(full); } catch (error) { continue; }
+      items.push({
+        name: entry.name,
+        path: full,
+        type: entry.isDirectory() ? 'dir' : 'file',
+        size: entry.isDirectory() ? null : info.size,
+        modified: info.mtime.toISOString(),
+      });
+      if (recursive && entry.isDirectory() && !entry.isSymbolicLink() && depth < 6) walk(full, depth + 1);
+    }
+  };
+  walk(target, 0);
+  return { ok: true, path: target, count: items.length, truncated: items.length >= limit, items };
+}
+
+function toolReadFile(args) {
+  const target = resolveToolPath(args.path);
+  const maxBytes = Math.max(1000, Math.min(2 * 1024 * 1024, Number(args.maxBytes) || 300000));
+  const stat = fs.statSync(target);
+  if (!stat.isFile()) return { ok: false, error: '不是文件：' + target };
+  const buffer = fs.readFileSync(target);
+  if (buffer.includes(0)) return { ok: false, error: '这是二进制文件，不能按文本读取', path: target, size: stat.size };
+  const slice = buffer.slice(0, maxBytes);
+  return {
+    ok: true,
+    path: target,
+    size: stat.size,
+    truncated: buffer.length > maxBytes,
+    content: slice.toString('utf8'),
+  };
+}
+
+function toolWriteFile(args) {
+  const target = resolveToolPath(args.path);
+  if (!text(args.path)) return { ok: false, error: '缺少文件路径' };
+  const content = String(args.content == null ? '' : args.content);
+  const append = args.mode === 'append';
+  fs.mkdirSync(path.dirname(target), { recursive: true });
+  let backup = null;
+  if (fs.existsSync(target)) backup = backupTarget(target);
+  if (append) fs.appendFileSync(target, content, 'utf8');
+  else fs.writeFileSync(target, content, 'utf8');
+  return { ok: true, path: target, bytes: Buffer.byteLength(content), backup, appended: append };
+}
+
+function toolDeletePath(args) {
+  const target = resolveToolPath(args.path);
+  if (!text(args.path)) return { ok: false, error: '缺少路径' };
+  if (!fs.existsSync(target)) return { ok: false, error: '路径不存在：' + target };
+  const parsed = path.parse(target);
+  if (target === parsed.root) return { ok: false, error: '不能删除磁盘根目录' };
+  const backup = backupTarget(target);
+  fs.rmSync(target, { recursive: true, force: true });
+  return { ok: true, path: target, backup };
+}
+
+function toolSearchFiles(args) {
+  const query = text(args.query);
+  if (!query) return { ok: false, error: '缺少搜索词' };
+  const target = resolveToolPath(args.path);
+  const limit = Math.max(1, Math.min(500, Number(args.limit) || 100));
+  const contentMode = Boolean(args.content);
+  const results = [];
+  const started = Date.now();
+  const walk = (dir, depth) => {
+    if (results.length >= limit || Date.now() - started > 20000 || depth > 8) return;
+    let entries = [];
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch (error) { return; }
+    for (const entry of entries) {
+      if (results.length >= limit || Date.now() - started > 20000) return;
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory() && !entry.isSymbolicLink()) { walk(full, depth + 1); continue; }
+      if (!entry.isFile()) continue;
+      if (!contentMode) {
+        if (entry.name.toLowerCase().includes(query.toLowerCase())) {
+          let info = null;
+          try { info = fs.statSync(full); } catch (error) { /* ignore */ }
+          results.push({ path: full, size: info ? info.size : null });
+        }
+        continue;
+      }
+      try {
+        const info = fs.statSync(full);
+        if (info.size > 300000) continue;
+        const buffer = fs.readFileSync(full);
+        if (buffer.includes(0)) continue;
+        const content = buffer.toString('utf8');
+        if (content.includes(query)) results.push({ path: full, size: info.size, line: content.slice(0, 400) });
+      } catch (error) { /* ignore */ }
+    }
+  };
+  walk(target, 0);
+  return { ok: true, path: target, query, contentMode, count: results.length, results, timedOut: Date.now() - started > 20000 };
+}
+
+function toolRunCommand(args) {
+  const command = text(args.command);
+  if (!command) return Promise.resolve({ ok: false, error: '缺少命令' });
+  const cwd = resolveToolPath(args.cwd || WORKSPACE_ROOT);
+  const powershell = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  return new Promise((resolve) => {
+    execFile(
+      fs.existsSync(powershell) ? powershell : 'powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', command],
+      { cwd, timeout: 60000, windowsHide: true, encoding: 'utf8', maxBuffer: 2 * 1024 * 1024 },
+      (error, stdout, stderr) => {
+        resolve({
+          ok: !error || Boolean(stdout),
+          cwd,
+          command,
+          exitCode: error && typeof error.code === 'number' ? error.code : 0,
+          stdout: String(stdout || '').slice(0, 20000),
+          stderr: String(stderr || '').slice(0, 4000),
+          timedOut: Boolean(error && error.killed),
+        });
+      }
+    );
+  });
+}
+
+const COORDINATOR_TOOLS = [
+  {
+    type: 'function',
+    function: {
+      name: 'list_modules',
+      description: '列出平台所有理赔模块的当前状态、进度和主要问题',
+      parameters: { type: 'object', properties: {} },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'read_module',
+      description: '读取一个理赔模块的完整资料（进度、已完成、整改建议、设计方向）',
+      parameters: {
+        type: 'object',
+        properties: { moduleId: { type: 'string', description: '模块 id 或模块名称' } },
+        required: ['moduleId'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'update_module',
+      description: '更新一个理赔模块的状态、进度、当前阶段或当前情况',
+      parameters: {
+        type: 'object',
+        properties: {
+          moduleId: { type: 'string', description: '模块 id 或模块名称' },
+          status: { type: 'string', enum: ['待接入', '进行中', '已接入'] },
+          progress: { type: 'number', description: '0 到 100' },
+          stage: { type: 'string' },
+          current: { type: 'string' },
+        },
+        required: ['moduleId'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'list_flows',
+      description: '列出平台所有流程',
+      parameters: { type: 'object', properties: {} },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'run_flow',
+      description: '按流程运行一次演练，返回结论和问题；流程可能在人工确认处暂停',
+      parameters: {
+        type: 'object',
+        properties: {
+          flowId: { type: 'string', description: '流程 id 或流程名称' },
+          caseId: { type: 'string', description: '可选，案例 id；不填用第一个案例' },
+        },
+        required: ['flowId'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'list_directory',
+      description: '列出本机文件夹内容，支持全盘路径；递归时最多 6 层',
+      parameters: {
+        type: 'object',
+        properties: {
+          path: { type: 'string', description: '绝对路径，或相对于工作区的路径' },
+          recursive: { type: 'boolean' },
+          limit: { type: 'number', description: '最多返回多少项，默认 300' },
+        },
+        required: ['path'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'search_files',
+      description: '按文件名或文件内容搜索本机文件；全盘搜索可能较慢',
+      parameters: {
+        type: 'object',
+        properties: {
+          query: { type: 'string' },
+          path: { type: 'string', description: '搜索起点，默认工作区' },
+          content: { type: 'boolean', description: 'true 时搜索文件内容，否则只搜文件名' },
+          limit: { type: 'number' },
+        },
+        required: ['query'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'read_file',
+      description: '读取文本文件内容；二进制文件会拒绝',
+      parameters: {
+        type: 'object',
+        properties: {
+          path: { type: 'string' },
+          maxBytes: { type: 'number' },
+        },
+        required: ['path'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'repo_map',
+      description: '扫描代码库，生成文件、符号和 import 地图；用于开发前理解结构',
+      parameters: {
+        type: 'object',
+        properties: {
+          path: { type: 'string' },
+          limit: { type: 'number' },
+        },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'find_symbols',
+      description: '按符号名、函数名或代码文本搜索代码文件，返回文件和行号',
+      parameters: {
+        type: 'object',
+        properties: {
+          query: { type: 'string' },
+          path: { type: 'string' },
+          limit: { type: 'number' },
+        },
+        required: ['query'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'run_checks',
+      description: '自动检测并运行语法检查、package.json 的 test/lint/typecheck/build、Python 编译检查',
+      parameters: {
+        type: 'object',
+        properties: {
+          path: { type: 'string' },
+          checks: { type: 'array', items: { type: 'string' } },
+        },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'code_diagnostics',
+      description: '逐文件检查 JS/JSON/Python 语法，返回文件级诊断',
+      parameters: {
+        type: 'object',
+        properties: {
+          path: { type: 'string' },
+          limit: { type: 'number' },
+        },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'outline_file',
+      description: '列出一个代码文件里的函数/类/主要符号和行号',
+      parameters: {
+        type: 'object',
+        properties: { path: { type: 'string' } },
+        required: ['path'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'find_references',
+      description: '查找一个符号在代码库里的所有引用位置',
+      parameters: {
+        type: 'object',
+        properties: {
+          symbol: { type: 'string' },
+          path: { type: 'string' },
+          limit: { type: 'number' },
+        },
+        required: ['symbol'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'review_changes',
+      description: '一次汇总 Git 差异、结构化检查和逐文件诊断，用于改完代码后的评审闭环',
+      parameters: {
+        type: 'object',
+        properties: { path: { type: 'string' } },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'list_tools',
+      description: '列出当前 Agent 可调用的工具名称和说明',
+      parameters: { type: 'object', properties: {} },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'permission_status',
+      description: '查看当前 write/shell/desktop/gitCommit 权限',
+      parameters: { type: 'object', properties: {} },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'permission_set',
+      description: '切换 write/shell/desktop/gitCommit 权限；用于只读模式或限制操作',
+      parameters: {
+        type: 'object',
+        properties: {
+          write: { type: 'boolean' },
+          shell: { type: 'boolean' },
+          desktop: { type: 'boolean' },
+          gitCommit: { type: 'boolean' },
+        },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'list_skills',
+      description: '列出 数据/技能 目录下的技能',
+      parameters: { type: 'object', properties: {} },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'use_skill',
+      description: '读取指定技能的完整内容',
+      parameters: {
+        type: 'object',
+        properties: { name: { type: 'string' } },
+        required: ['name'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'audit_recent',
+      description: '查看最近的文件操作日志和 Agent 任务，用于审计',
+      parameters: {
+        type: 'object',
+        properties: { limit: { type: 'number' } },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'git_init',
+      description: '在指定目录初始化 Git 仓库（没有 git.exe 时用 isomorphic-git）',
+      parameters: {
+        type: 'object',
+        properties: { path: { type: 'string' } },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'git_status',
+      description: '查看 Git 仓库状态和最近提交',
+      parameters: {
+        type: 'object',
+        properties: { path: { type: 'string' } },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'git_diff',
+      description: '查看 Git 工作区差异',
+      parameters: {
+        type: 'object',
+        properties: { path: { type: 'string' } },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'git_commit',
+      description: '把当前工作区所有改动加入 Git 并提交；不推送',
+      parameters: {
+        type: 'object',
+        properties: {
+          message: { type: 'string' },
+          path: { type: 'string' },
+        },
+        required: ['message'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'write_file',
+      description: '写入或追加本机文件，自动创建目录；覆盖已有文件前会备份到 数据/文件备份',
+      parameters: {
+        type: 'object',
+        properties: {
+          path: { type: 'string' },
+          content: { type: 'string' },
+          mode: { type: 'string', enum: ['overwrite', 'append'] },
+        },
+        required: ['path', 'content'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'delete_path',
+      description: '删除本机文件或文件夹；不会直接永久删除，会先移到 数据/文件备份',
+      parameters: {
+        type: 'object',
+        properties: { path: { type: 'string' } },
+        required: ['path'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'run_command',
+      description: '在本机执行 PowerShell 命令，返回输出；用于批量处理、复制、移动等',
+      parameters: {
+        type: 'object',
+        properties: {
+          command: { type: 'string' },
+          cwd: { type: 'string', description: '工作目录，默认工作区' },
+        },
+        required: ['command'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'remember',
+      description: '把用户长期偏好、规则或重要事实写入本地记忆文件',
+      parameters: {
+        type: 'object',
+        properties: { text: { type: 'string' } },
+        required: ['text'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'recall',
+      description: '读取本地长期记忆',
+      parameters: { type: 'object', properties: {} },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'ocr_image',
+      description: '用本地 RapidOCR 识别图片文字，返回文字内容',
+      parameters: {
+        type: 'object',
+        properties: { path: { type: 'string' } },
+        required: ['path'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'browser_open',
+      description: '用 Chrome 打开网址，返回标题、地址和正文',
+      parameters: {
+        type: 'object',
+        properties: {
+          url: { type: 'string' },
+          headless: { type: 'boolean', description: '是否无界面运行，默认 true；需要登录时传 false' },
+          maxChars: { type: 'number' },
+        },
+        required: ['url'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'browser_read',
+      description: '读取当前浏览器页面的标题、地址和正文',
+      parameters: {
+        type: 'object',
+        properties: { maxChars: { type: 'number' } },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'browser_click',
+      description: '点击当前页面上的元素，target 可以是 CSS 选择器或可见文字',
+      parameters: {
+        type: 'object',
+        properties: { target: { type: 'string' }, maxChars: { type: 'number' } },
+        required: ['target'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'browser_type',
+      description: '在输入框填写文字，可选回车提交',
+      parameters: {
+        type: 'object',
+        properties: {
+          target: { type: 'string', description: 'CSS 选择器' },
+          text: { type: 'string' },
+          submit: { type: 'boolean' },
+        },
+        required: ['target', 'text'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'browser_upload',
+      description: '给网页的文件上传控件选择本机文件',
+      parameters: {
+        type: 'object',
+        properties: {
+          target: { type: 'string', description: '文件输入框的 CSS 选择器' },
+          files: { type: 'array', items: { type: 'string' } },
+        },
+        required: ['target', 'files'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'browser_select',
+      description: '选择下拉框的选项',
+      parameters: {
+        type: 'object',
+        properties: {
+          target: { type: 'string' },
+          value: { type: 'string' },
+        },
+        required: ['target', 'value'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'browser_wait',
+      description: '等待页面元素出现或等待若干毫秒',
+      parameters: {
+        type: 'object',
+        properties: {
+          ms: { type: 'number' },
+          target: { type: 'string' },
+          state: { type: 'string' },
+          timeout: { type: 'number' },
+        },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'browser_download',
+      description: '点击页面上的下载链接并保存文件；不传 target 则等待页面自行触发下载',
+      parameters: {
+        type: 'object',
+        properties: {
+          target: { type: 'string' },
+          path: { type: 'string' },
+          timeout: { type: 'number' },
+        },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'browser_tabs',
+      description: '管理浏览器标签页：list 列出、new 新建、switch 切换、close 关闭',
+      parameters: {
+        type: 'object',
+        properties: {
+          action: { type: 'string', enum: ['list', 'new', 'switch', 'close'] },
+          index: { type: 'number' },
+          url: { type: 'string' },
+        },
+        required: ['action'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'browser_cookies',
+      description: '查看/设置/清空浏览器 cookie（只返回名称和域，不返回值）',
+      parameters: {
+        type: 'object',
+        properties: {
+          action: { type: 'string', enum: ['list', 'set', 'clear'] },
+          name: { type: 'string' },
+          value: { type: 'string' },
+          domain: { type: 'string' },
+          path: { type: 'string' },
+        },
+        required: ['action'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'browser_screenshot',
+      description: '截取当前页面，保存到本机',
+      parameters: {
+        type: 'object',
+        properties: {
+          path: { type: 'string', description: '可选保存路径' },
+          fullPage: { type: 'boolean' },
+        },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'browser_eval',
+      description: '在当前页面执行 JavaScript，返回结果',
+      parameters: {
+        type: 'object',
+        properties: { script: { type: 'string' } },
+        required: ['script'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'browser_close',
+      description: '关闭 Agent 打开的浏览器',
+      parameters: { type: 'object', properties: {} },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'read_spreadsheet',
+      description: '读取 xlsx/xls/csv 表格，返回每个工作表的行列数据',
+      parameters: {
+        type: 'object',
+        properties: { path: { type: 'string' } },
+        required: ['path'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'write_spreadsheet',
+      description: '创建或覆盖 xlsx 表格；sheets 是 [{name, data: 二维数组}]，覆盖前自动备份',
+      parameters: {
+        type: 'object',
+        properties: {
+          path: { type: 'string' },
+          sheets: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                name: { type: 'string' },
+                data: { type: 'array', items: { type: 'array' } },
+              },
+              required: ['name', 'data'],
+            },
+          },
+        },
+        required: ['path', 'sheets'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'read_docx',
+      description: '读取 Word .docx 的正文文字',
+      parameters: {
+        type: 'object',
+        properties: { path: { type: 'string' } },
+        required: ['path'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'read_pdf',
+      description: '读取 PDF 的文字内容',
+      parameters: {
+        type: 'object',
+        properties: { path: { type: 'string' } },
+        required: ['path'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'ocr_pdf',
+      description: '把扫描版 PDF 逐页渲染成图片，再用 RapidOCR 识别文字',
+      parameters: {
+        type: 'object',
+        properties: {
+          path: { type: 'string' },
+          maxPages: { type: 'number', description: '最多识别几页，默认 10' },
+        },
+        required: ['path'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'write_docx',
+      description: '创建或覆盖 Word .docx；paragraphs 是字符串或 {text, heading}，tables 是 {rows: [[...]]}',
+      parameters: {
+        type: 'object',
+        properties: {
+          path: { type: 'string' },
+          title: { type: 'string' },
+          paragraphs: { type: 'array', items: { type: 'object' } },
+          tables: { type: 'array', items: { type: 'object' } },
+        },
+        required: ['path'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'web_search',
+      description: '用 Bing 搜索网页，返回标题、链接和摘要',
+      parameters: {
+        type: 'object',
+        properties: {
+          query: { type: 'string' },
+          limit: { type: 'number', description: '最多返回几条，默认 5' },
+        },
+        required: ['query'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'fetch_url',
+      description: '抓取网页并返回标题和正文文字；动态页面用浏览器工具',
+      parameters: {
+        type: 'object',
+        properties: {
+          url: { type: 'string' },
+          maxChars: { type: 'number' },
+        },
+        required: ['url'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'spawn_subagent',
+      description: '派一个子代理并行做一个独立子任务，返回子任务 id',
+      parameters: {
+        type: 'object',
+        properties: { goal: { type: 'string' } },
+        required: ['goal'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'subagent_wait',
+      description: '等待子代理完成并取回结果，最多等 seconds 秒',
+      parameters: {
+        type: 'object',
+        properties: {
+          id: { type: 'string' },
+          seconds: { type: 'number' },
+        },
+        required: ['id'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'subagent_result',
+      description: '立即查看子代理状态和结果，不等待',
+      parameters: {
+        type: 'object',
+        properties: { id: { type: 'string' } },
+        required: ['id'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'list_subagents',
+      description: '列出当前任务派出的子代理',
+      parameters: { type: 'object', properties: {} },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'schedule_task',
+      description: '安排一个延迟执行的 Agent 任务，最长 7 天；返回任务 id',
+      parameters: {
+        type: 'object',
+        properties: {
+          goal: { type: 'string' },
+          delaySeconds: { type: 'number', description: '延迟多少秒执行' },
+        },
+        required: ['goal', 'delaySeconds'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'run_workflow',
+      description: '把多个独立任务并行派给子代理，等待全部完成并合并结果',
+      parameters: {
+        type: 'object',
+        properties: {
+          tasks: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: { goal: { type: 'string' } },
+              required: ['goal'],
+            },
+          },
+          seconds: { type: 'number' },
+        },
+        required: ['tasks'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'desktop_screenshot',
+      description: '截取当前 Windows 桌面，保存到本机',
+      parameters: {
+        type: 'object',
+        properties: { path: { type: 'string' } },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'desktop_windows',
+      description: '列出当前打开的窗口标题',
+      parameters: { type: 'object', properties: {} },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'desktop_activate',
+      description: '按标题激活一个窗口',
+      parameters: {
+        type: 'object',
+        properties: { title: { type: 'string' } },
+        required: ['title'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'desktop_click',
+      description: '在屏幕坐标点击',
+      parameters: {
+        type: 'object',
+        properties: {
+          x: { type: 'number' },
+          y: { type: 'number' },
+          button: { type: 'string' },
+          clicks: { type: 'number' },
+        },
+        required: ['x', 'y'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'desktop_type',
+      description: '向当前焦点窗口输入文字，支持中文',
+      parameters: {
+        type: 'object',
+        properties: { text: { type: 'string' } },
+        required: ['text'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'desktop_key',
+      description: '按一个键，例如 enter、tab、esc、f5',
+      parameters: {
+        type: 'object',
+        properties: { key: { type: 'string' } },
+        required: ['key'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'desktop_hotkey',
+      description: '按组合键，例如 ["ctrl","c"]',
+      parameters: {
+        type: 'object',
+        properties: { keys: { type: 'array', items: { type: 'string' } } },
+        required: ['keys'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'desktop_scroll',
+      description: '滚动鼠标滚轮，负数向下',
+      parameters: {
+        type: 'object',
+        properties: { amount: { type: 'number' } },
+        required: ['amount'],
+      },
+    },
+  },
+];
+
+function findModuleByKey(key) {
+  const target = text(key);
+  return loadModules().find((item) => item.id === target || item.name === target);
+}
+
+function compactToolResult(result) {
+  if (!result || typeof result !== 'object') return result;
+  const copy = { ...result };
+  for (const key of ['content', 'text', 'stdout']) {
+    if (typeof copy[key] === 'string' && copy[key].length > 30000) {
+      copy[key] = copy[key].slice(0, 30000) + '\n…（已截断）';
+    }
+  }
+  if (Array.isArray(copy.items) && copy.items.length > 100) copy.items = copy.items.slice(0, 100);
+  if (Array.isArray(copy.results) && copy.results.length > 10) copy.results = copy.results.slice(0, 10);
+  if (Array.isArray(copy.sheets)) {
+    copy.sheets = copy.sheets.map((sheet) => ({
+      ...sheet,
+      data: Array.isArray(sheet.data) ? sheet.data.slice(0, 50).map((row) => Array.isArray(row) ? row.slice(0, 15) : row) : sheet.data,
+    }));
+  }
+  return copy;
+}
+
+function subagentBrief(task) {
+  return {
+    id: task.id,
+    goal: task.goal,
+    status: task.status,
+    answer: task.answer || '',
+    stepCount: (task.steps || []).length,
+    parentId: task.parentId || null,
+  };
+}
+
+async function toolSpawnSubagent(args, context) {
+  const goal = text(args.goal);
+  if (!goal) return { ok: false, error: '缺少子任务目标' };
+  const parent = context && context.task;
+  const depth = parent ? (Number(parent.depth) || 0) + 1 : 0;
+  if (depth > 2) return { ok: false, error: '子代理最多两层，不能再派' };
+  const child = createAgentTask(goal, { parentId: parent ? parent.id : null, depth });
+  return { ok: true, id: child.id, goal, status: child.status, depth };
+}
+
+async function toolSubagentWait(args) {
+  const id = text(args.id);
+  if (!id) return { ok: false, error: '缺少子代理 id' };
+  const timeout = Math.max(1, Math.min(60, Number(args.seconds) || 30));
+  const started = Date.now();
+  while (Date.now() - started < timeout * 1000) {
+    const task = AGENT_TASKS.get(id);
+    if (!task) return { ok: false, error: '没有这个子代理' };
+    if (!['queued', 'running'].includes(task.status)) return { ok: true, ...subagentBrief(task) };
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+  }
+  const task = AGENT_TASKS.get(id);
+  return task ? { ok: true, timedOut: true, ...subagentBrief(task) } : { ok: false, error: '没有这个子代理' };
+}
+
+function toolSubagentResult(args) {
+  const task = AGENT_TASKS.get(text(args.id));
+  if (!task) return { ok: false, error: '没有这个子代理' };
+  return { ok: true, ...subagentBrief(task) };
+}
+
+function toolListSubagents(context) {
+  const parentId = context && context.task ? context.task.id : null;
+  const tasks = Array.from(AGENT_TASKS.values())
+    .filter((task) => (parentId ? task.parentId === parentId : Boolean(task.parentId)))
+    .slice(-10)
+    .map(subagentBrief);
+  return { ok: true, parentId, count: tasks.length, tasks };
+}
+
+function toolScheduleTask(args, context) {
+  const goal = text(args.goal);
+  if (!goal) return { ok: false, error: '缺少定时任务目标' };
+  const seconds = Math.max(10, Math.min(7 * 24 * 60 * 60, Number(args.delaySeconds) || 60));
+  const runAt = new Date(Date.now() + seconds * 1000).toISOString();
+  const parent = context && context.task;
+  const task = createAgentTask(goal, {
+    parentId: parent ? parent.id : null,
+    depth: parent ? (Number(parent.depth) || 0) + 1 : 0,
+    runAt,
+  });
+  return { ok: true, id: task.id, goal, runAt, status: task.status };
+}
+
+async function toolRunWorkflow(args, context) {
+  const inputs = Array.isArray(args.tasks) ? args.tasks : [];
+  const goals = inputs
+    .map((item) => typeof item === 'string' ? item : item && item.goal)
+    .map((goal) => text(goal))
+    .filter(Boolean)
+    .slice(0, 4);
+  if (!goals.length) return { ok: false, error: '缺少并行任务目标' };
+  const parent = context && context.task;
+  const children = goals.map((goal) => createAgentTask(goal, {
+    parentId: parent ? parent.id : null,
+    depth: parent ? (Number(parent.depth) || 0) + 1 : 0,
+  }));
+  const results = [];
+  for (const child of children) {
+    results.push(await toolSubagentWait({ id: child.id, seconds: args.seconds || 60 }));
+  }
+  return { ok: true, count: results.length, results };
+}
+
+async function executeCoordinatorTool(name, args, context = {}) {
+  auditToolCall(name, args);
+  const permissions = readPermissions();
+  const denied = permissionDenied(name, permissions);
+  if (denied) return { ok: false, error: denied, permissions };
+  const modules = loadModules();
+  if (name === 'list_modules') {
+    return {
+      ok: true,
+      modules: modules.map((item) => ({
+        id: item.id, name: item.name, status: item.status, progress: item.progress,
+        stage: item.stage, current: item.current, issueCount: (item.issues || []).length,
+      })),
+    };
+  }
+  if (name === 'read_module') {
+    const mod = modules.find((item) => item.id === text(args.moduleId) || item.name === text(args.moduleId));
+    return mod ? { ok: true, module: mod } : { ok: false, error: '没有这个模块' };
+  }
+  if (name === 'update_module') {
+    const mod = modules.find((item) => item.id === text(args.moduleId) || item.name === text(args.moduleId));
+    if (!mod) return { ok: false, error: '没有这个模块' };
+    const changed = [];
+    if (['待接入', '进行中', '已接入'].includes(args.status)) { mod.status = args.status; changed.push('status'); }
+    if (args.progress != null) { mod.progress = Math.max(0, Math.min(100, toNumber(args.progress))); changed.push('progress'); }
+    if (args.stage != null) { mod.stage = text(args.stage); changed.push('stage'); }
+    if (args.current != null) { mod.current = text(args.current); changed.push('current'); }
+    mod.updatedAt = nowIso();
+    saveModules(modules);
+    return { ok: true, module: { id: mod.id, name: mod.name, status: mod.status, progress: mod.progress, stage: mod.stage, current: mod.current }, changed };
+  }
+  if (name === 'list_flows') {
+    return {
+      ok: true,
+      flows: loadFlows().map((flow) => ({ id: flow.id, name: flow.name, nodeCount: (flow.nodes || []).length, desc: flow.desc })),
+    };
+  }
+  if (name === 'run_flow') {
+    const flow = loadFlows().find((item) => item.id === text(args.flowId) || item.name === text(args.flowId));
+    if (!flow) return { ok: false, error: '没有这个流程' };
+    const cases = loadCases();
+    const caseId = text(args.caseId) || (cases[0] ? cases[0].id : '');
+    if (!caseId) return { ok: false, error: '案例库是空的' };
+    const run = await startRun({ flow, caseId });
+    return {
+      ok: true,
+      flowId: flow.id,
+      flowName: flow.name,
+      status: run.status,
+      verdict: run.verdict,
+      issues: run.issues,
+      steps: run.steps.map((step) => ({ title: step.title, status: step.status, summary: step.summary })),
+    };
+  }
+  if (name === 'list_directory') {
+    const result = toolListDirectory(args);
+    toolLog(name, { path: resolveToolPath(args.path), recursive: Boolean(args.recursive) }, result);
+    return result;
+  }
+  if (name === 'search_files') {
+    const result = toolSearchFiles(args);
+    toolLog(name, { query: args.query, path: args.path, content: Boolean(args.content) }, result);
+    return result;
+  }
+  if (name === 'read_file') {
+    const result = toolReadFile(args);
+    toolLog(name, { path: resolveToolPath(args.path) }, { ok: result.ok, size: result.size, truncated: result.truncated, error: result.error });
+    return result;
+  }
+  if (name === 'repo_map') {
+    const result = toolRepoMap(args);
+    toolLog(name, { path: resolveToolPath(args.path || ROOT) }, { ok: result.ok, fileCount: result.fileCount, error: result.error });
+    return result;
+  }
+  if (name === 'find_symbols') {
+    const result = toolFindSymbols(args);
+    toolLog(name, { query: args.query }, { ok: result.ok, count: result.count, error: result.error });
+    return result;
+  }
+  if (name === 'run_checks') {
+    const result = await toolRunChecks(args);
+    toolLog(name, { path: resolveToolPath(args.path || ROOT), checks: args.checks }, { ok: result.ok, count: result.count });
+    return result;
+  }
+  if (name === 'code_diagnostics') {
+    const result = await toolCodeDiagnostics(args);
+    toolLog(name, { path: resolveToolPath(args.path || ROOT), limit: args.limit }, { ok: result.ok, checked: result.checked, problemCount: result.problemCount });
+    return result;
+  }
+  if (name === 'outline_file') {
+    return toolOutlineFile(args);
+  }
+  if (name === 'find_references') {
+    const result = toolFindReferences(args);
+    toolLog(name, { symbol: args.symbol }, { ok: result.ok, count: result.count });
+    return result;
+  }
+  if (name === 'review_changes') {
+    const result = await toolReviewChanges(args);
+    toolLog(name, { path: resolveToolPath(args.path || ROOT) }, { ok: result.ok, problemCount: result.diagnostics && result.diagnostics.problemCount });
+    return result;
+  }
+  if (name === 'list_tools') return toolListTools();
+  if (name === 'permission_status') return toolPermissionStatus();
+  if (name === 'permission_set') {
+    const result = toolPermissionSet(args);
+    toolLog(name, { patch: args }, result);
+    return result;
+  }
+  if (name === 'list_skills') return toolListSkills();
+  if (name === 'use_skill') return toolUseSkill(args);
+  if (name === 'audit_recent') return toolAuditRecent(args);
+  if (name === 'git_status') {
+    const result = await toolGitStatus(args);
+    toolLog(name, { path: resolveToolPath(args.path || ROOT) }, { ok: result.ok, error: result.error });
+    return result;
+  }
+  if (name === 'git_init') {
+    const result = await toolGitInit(args);
+    toolLog(name, { path: resolveToolPath(args.path || ROOT) }, result);
+    return result;
+  }
+  if (name === 'git_diff') {
+    const result = await toolGitDiff(args);
+    toolLog(name, { path: resolveToolPath(args.path || ROOT) }, { ok: result.ok });
+    return result;
+  }
+  if (name === 'git_commit') {
+    const result = await toolGitCommit(args);
+    toolLog(name, { path: resolveToolPath(args.path || ROOT), message: args.message }, { ok: result.ok, error: result.error });
+    return result;
+  }
+  if (name === 'write_file') {
+    const result = toolWriteFile(args);
+    toolLog(name, { path: resolveToolPath(args.path), bytes: result.bytes, mode: args.mode || 'overwrite' }, result);
+    return result;
+  }
+  if (name === 'delete_path') {
+    const result = toolDeletePath(args);
+    toolLog(name, { path: resolveToolPath(args.path) }, result);
+    return result;
+  }
+  if (name === 'run_command') {
+    const result = await toolRunCommand(args);
+    toolLog(name, { command: args.command, cwd: result.cwd }, { ok: result.ok, exitCode: result.exitCode, timedOut: result.timedOut });
+    return result;
+  }
+  if (name === 'remember') {
+    const content = String(args.text || '').trim().slice(0, 1000);
+    if (!content) return { ok: false, error: '没有要记住的内容' };
+    appendAgentMemory(content);
+    const result = { ok: true, remembered: content };
+    toolLog(name, { length: content.length }, result);
+    return result;
+  }
+  if (name === 'recall') {
+    return { ok: true, memory: readAgentMemory().slice(0, 4000) };
+  }
+  if (name === 'ocr_image') {
+    const target = resolveToolPath(args.path);
+    const ocr = await runOcr(target);
+    const result = ocr.ok
+      ? { ok: true, path: target, text: ocr.text }
+      : { ok: false, error: ocr.error, path: target };
+    toolLog(name, { path: target }, { ok: result.ok, length: (result.text || '').length, error: result.error });
+    return result;
+  }
+  if (name === 'browser_open') {
+    const result = await toolBrowserOpen(args);
+    toolLog(name, { url: args.url, headless: Boolean(args.headless) }, { ok: result.ok, title: result.title, url: result.url, error: result.error });
+    return result;
+  }
+  if (name === 'browser_read') {
+    return toolBrowserRead(args);
+  }
+  if (name === 'browser_click') {
+    const result = await toolBrowserClick(args);
+    toolLog(name, { target: args.target }, { ok: result.ok, title: result.title, url: result.url });
+    return result;
+  }
+  if (name === 'browser_type') {
+    const result = await toolBrowserType(args);
+    toolLog(name, { target: args.target, submit: Boolean(args.submit) }, { ok: result.ok, url: result.url });
+    return result;
+  }
+  if (name === 'browser_upload') {
+    const result = await toolBrowserUpload(args);
+    toolLog(name, { target: args.target, files: args.files }, { ok: result.ok, url: result.url, error: result.error });
+    return result;
+  }
+  if (name === 'browser_select') {
+    const result = await toolBrowserSelect(args);
+    toolLog(name, { target: args.target, value: args.value }, { ok: result.ok, url: result.url });
+    return result;
+  }
+  if (name === 'browser_wait') {
+    return toolBrowserWait(args);
+  }
+  if (name === 'browser_download') {
+    const result = await toolBrowserDownload(args);
+    toolLog(name, { target: args.target, path: result.path }, { ok: result.ok, path: result.path, error: result.error });
+    return result;
+  }
+  if (name === 'browser_tabs') {
+    const result = await toolBrowserTabs(args);
+    toolLog(name, { action: args.action, index: args.index }, { ok: result.ok, count: result.count, remaining: result.remaining });
+    return result;
+  }
+  if (name === 'browser_cookies') {
+    const result = await toolBrowserCookies(args);
+    toolLog(name, { action: args.action }, { ok: result.ok, count: result.count, error: result.error });
+    return result;
+  }
+  if (name === 'browser_screenshot') {
+    const result = await toolBrowserScreenshot(args);
+    toolLog(name, { path: result.path }, { ok: result.ok });
+    return result;
+  }
+  if (name === 'browser_eval') {
+    const result = await toolBrowserEval(args);
+    toolLog(name, { length: String(args.script || '').length }, { ok: result.ok });
+    return result;
+  }
+  if (name === 'browser_close') {
+    const result = await toolBrowserClose();
+    toolLog(name, {}, result);
+    return result;
+  }
+  if (name === 'read_spreadsheet') {
+    const result = toolReadSpreadsheet(args);
+    toolLog(name, { path: resolveToolPath(args.path) }, { ok: result.ok, sheets: result.sheets ? result.sheets.length : 0, error: result.error });
+    return result;
+  }
+  if (name === 'write_spreadsheet') {
+    const result = toolWriteSpreadsheet(args);
+    toolLog(name, { path: resolveToolPath(args.path), sheets: Array.isArray(args.sheets) ? args.sheets.length : 0 }, result);
+    return result;
+  }
+  if (name === 'read_docx') {
+    const result = await toolReadDocx(args);
+    toolLog(name, { path: resolveToolPath(args.path) }, { ok: result.ok, length: String(result.text || '').length, error: result.error });
+    return result;
+  }
+  if (name === 'read_pdf') {
+    const result = await toolReadPdf(args);
+    toolLog(name, { path: resolveToolPath(args.path) }, { ok: result.ok, pages: result.pages, length: String(result.text || '').length, error: result.error });
+    return result;
+  }
+  if (name === 'ocr_pdf') {
+    const result = await toolOcrPdf(args);
+    toolLog(name, { path: resolveToolPath(args.path), maxPages: args.maxPages }, { ok: result.ok, pages: result.pages, error: result.error });
+    return result;
+  }
+  if (name === 'write_docx') {
+    const result = await toolWriteDocx(args);
+    toolLog(name, { path: resolveToolPath(args.path), bytes: result.bytes }, result);
+    return result;
+  }
+  if (name === 'web_search') {
+    const result = await toolWebSearch(args);
+    toolLog(name, { query: args.query, limit: args.limit }, { ok: result.ok, count: result.count, error: result.error });
+    return result;
+  }
+  if (name === 'fetch_url') {
+    const result = await toolFetchUrl(args);
+    toolLog(name, { url: args.url }, { ok: result.ok, title: result.title, length: String(result.text || '').length, error: result.error });
+    return result;
+  }
+  if (name === 'spawn_subagent') return toolSpawnSubagent(args, context);
+  if (name === 'subagent_wait') return toolSubagentWait(args);
+  if (name === 'subagent_result') return toolSubagentResult(args);
+  if (name === 'list_subagents') return toolListSubagents(context);
+  if (name === 'schedule_task') return toolScheduleTask(args, context);
+  if (name === 'run_workflow') return toolRunWorkflow(args, context);
+  if (name === 'desktop_screenshot') {
+    const result = await toolDesktop('screenshot', args);
+    toolLog(name, {}, result);
+    return result;
+  }
+  if (name === 'desktop_windows') {
+    return toolDesktop('windows', args);
+  }
+  if (name === 'desktop_activate') {
+    const result = await toolDesktop('activate', args);
+    toolLog(name, { title: args.title }, result);
+    return result;
+  }
+  if (name === 'desktop_click') {
+    const result = await toolDesktop('click', args);
+    toolLog(name, { x: args.x, y: args.y }, result);
+    return result;
+  }
+  if (name === 'desktop_type') {
+    const result = await toolDesktop('type', args);
+    toolLog(name, { length: String(args.text || '').length }, result);
+    return result;
+  }
+  if (name === 'desktop_key') {
+    return toolDesktop('key', args);
+  }
+  if (name === 'desktop_hotkey') {
+    return toolDesktop('hotkey', args);
+  }
+  if (name === 'desktop_scroll') {
+    return toolDesktop('scroll', args);
+  }
+  return { ok: false, error: '未知工具' };
+}
+
+function toolActionLabel(name, result) {
+  if (!result || result.ok === false) return `调用 ${name} 失败：${(result && result.error) || '未知错误'}`;
+  if (name === 'list_modules') return `读取了 ${result.modules ? result.modules.length : 0} 个模块`;
+  if (name === 'read_module') return `读取了模块「${result.module ? result.module.name : ''}」`;
+  if (name === 'update_module') return `更新了模块「${result.module ? result.module.name : ''}」：${result.module ? result.module.status : ''} ${result.module ? result.module.progress : ''}%`;
+  if (name === 'list_flows') return `读取了 ${result.flows ? result.flows.length : 0} 条流程`;
+  if (name === 'run_flow') return `运行了「${result.flowName || ''}」：${result.status === 'paused' ? '等待人工确认' : result.status === 'done' ? '完成' : result.status}`;
+  if (name === 'list_directory') return `列出了 ${result.path || ''}：${result.count || 0} 项`;
+  if (name === 'search_files') return `搜索到 ${result.count || 0} 个结果`;
+  if (name === 'read_file') return `读取了 ${result.path || ''}`;
+  if (name === 'repo_map') return `扫描了 ${result.fileCount || 0} 个代码文件`;
+  if (name === 'find_symbols') return `找到 ${result.count || 0} 处符号匹配`;
+  if (name === 'run_checks') return `检查 ${result.count || 0} 项：${result.ok ? '通过' : '有失败'}`;
+  if (name === 'code_diagnostics') return `诊断 ${result.checked || 0} 个文件：${result.problemCount || 0} 个问题`;
+  if (name === 'outline_file') return `列出 ${result.count || 0} 个符号`;
+  if (name === 'find_references') return `找到 ${result.count || 0} 处引用`;
+  if (name === 'review_changes') return `评审：检查${result.checks && result.checks.ok ? '通过' : '失败'}，诊断${result.diagnostics && result.diagnostics.problemCount ? '有异常' : '通过'}`;
+  if (name === 'list_tools') return `共 ${result.count || 0} 个工具`;
+  if (name === 'permission_status') return '读取了权限';
+  if (name === 'permission_set') return '更新了权限';
+  if (name === 'list_skills') return `共 ${result.count || 0} 个技能`;
+  if (name === 'use_skill') return `读取技能「${result.name || ''}」`;
+  if (name === 'audit_recent') return `审计日志 ${result.fileLogLines ? result.fileLogLines.length : 0} 行`;
+  if (name === 'git_status') return `Git 状态：${String(result.status || '').split('\n')[0] || '干净'}`;
+  if (name === 'git_init') return `已初始化 Git：${result.root || ''}`;
+  if (name === 'git_diff') return `Git 差异：${String(result.stat || '').split('\n').slice(-1)[0] || '无'}`;
+  if (name === 'git_commit') return result.ok ? '已提交 Git' : 'Git 提交失败';
+  if (name === 'write_file') return `写入了 ${result.path || ''}`;
+  if (name === 'delete_path') return `删除并备份了 ${result.path || ''}`;
+  if (name === 'run_command') return `执行了命令：${String(result.command || '').slice(0, 60)}`;
+  if (name === 'remember') return '已写入长期记忆';
+  if (name === 'recall') return '读取了长期记忆';
+  if (name === 'ocr_image') return `识别了 ${result.path || ''} 的文字（${String(result.text || '').length} 字）`;
+  if (name === 'browser_open') return `打开了 ${result.url || ''}：${result.title || ''}`;
+  if (name === 'browser_read') return `读取了页面：${result.title || result.url || ''}`;
+  if (name === 'browser_click') return `点击了 ${result.target || '页面元素'}`;
+  if (name === 'browser_type') return '填写了输入框';
+  if (name === 'browser_upload') return `上传了 ${Number(result.files) || 0} 个文件`;
+  if (name === 'browser_select') return `选择了 ${result.value || ''}`;
+  if (name === 'browser_wait') return '等待页面';
+  if (name === 'browser_download') return `下载了 ${result.path || ''}`;
+  if (name === 'browser_tabs') return `标签页操作：${result.action || ''}`;
+  if (name === 'browser_cookies') return `Cookie：${result.count || 0} 个`;
+  if (name === 'browser_screenshot') return `截屏保存到 ${result.path || ''}`;
+  if (name === 'browser_eval') return '在页面执行了脚本';
+  if (name === 'browser_close') return '关闭了浏览器';
+  if (name === 'read_spreadsheet') return `读取了表格 ${result.path || ''}（${result.sheets ? result.sheets.length : 0} 个工作表）`;
+  if (name === 'write_spreadsheet') return `写入了表格 ${result.path || ''}`;
+  if (name === 'read_docx') return `读取了 Word ${result.path || ''}`;
+  if (name === 'read_pdf') return `读取了 PDF ${result.path || ''}（${result.pages || 0} 页）`;
+  if (name === 'ocr_pdf') return `OCR 识别了 PDF ${result.path || ''}（${result.pages || 0} 页）`;
+  if (name === 'write_docx') return `写入了 Word ${result.path || ''}`;
+  if (name === 'web_search') return `搜索到 ${result.count || 0} 条结果`;
+  if (name === 'fetch_url') return `抓取了 ${result.title || result.url || ''}`;
+  if (name === 'spawn_subagent') return `派出了子代理：${String(result.goal || '').slice(0, 40)}`;
+  if (name === 'subagent_wait') return `等待子代理：${result.status || ''}`;
+  if (name === 'subagent_result') return `查看子代理：${result.status || ''}`;
+  if (name === 'list_subagents') return `列出子代理：${result.count || 0} 个`;
+  if (name === 'schedule_task') return `已排期：${result.runAt || ''}`;
+  if (name === 'run_workflow') return `并行执行了 ${result.count || 0} 个任务`;
+  if (name === 'desktop_screenshot') return `截屏保存到 ${result.path || ''}`;
+  if (name === 'desktop_windows') return `列出 ${result.titles ? result.titles.length : 0} 个窗口`;
+  if (name === 'desktop_activate') return `切换窗口：${result.title || ''}`;
+  if (name === 'desktop_click') return `点击了 ${result.x},${result.y}`;
+  if (name === 'desktop_type') return `输入了 ${result.length || 0} 个字符`;
+  if (name === 'desktop_key') return `按键：${result.key || ''}`;
+  if (name === 'desktop_hotkey') return `组合键：${(result.keys || []).join('+')}`;
+  if (name === 'desktop_scroll') return `滚动 ${result.amount || 0}`;
+  return name;
+}
+
+function coordinatorSystem(mod, modules, flows) {
+  const moduleLines = modules.map((item) => ({
+    id: item.id, name: item.name, status: item.status, progress: item.progress,
+    stage: item.stage, current: item.current,
+    issues: (item.issues || []).map((issue) => issue.text).slice(0, 2),
+    directions: (item.directions || []).slice(0, 2),
+  }));
+  const flowLines = flows.map((flow) => ({ id: flow.id, name: flow.name, nodes: (flow.nodes || []).length }));
+  return `你是「自动理赔搭建平台」的总控，名叫「${mod.name}」，负责汇总和调度所有理赔模块。用户是理赔业务人员，不懂代码。
+平台模块：${JSON.stringify(moduleLines, null, 2)}
+平台流程：${JSON.stringify(flowLines, null, 2)}
+你可以调用工具：list_modules、read_module、update_module、list_flows、run_flow，也可以操作本机文件和命令：list_directory、search_files、read_file、write_file、delete_path、run_command，还可以读写 Excel、读写 Word、读/OCR PDF、用 Bing 搜索和抓网页，可以用浏览器打开网页、读页面、点击、填写、下拉、上传文件、下载文件、等待、切换标签页、截图、执行页面脚本，以及截桌面、切窗口、点鼠标、输入文字；需要延迟执行任务时用 schedule_task。全盘路径都可用；覆盖已有文件或删除前会自动备份到 数据/文件备份，操作记录在 数据/文件操作日志.txt。
+用户让你扫描、读取、修改文件或执行命令时，直接调用工具去做，不要说“扫不了”“改不了”或“权限不够”。优先在工作区操作；用户明确要求全盘时再全盘。执行删除、覆盖、批量命令前，先用一句话说明你要做什么，然后执行。不要执行明显会毁系统的命令。
+回答要求：中文口语，简短；先给结论，最多 3 条建议，总字数不超过 150 字。不要用 Markdown，不要加粗，不要写标题。
+
+底层行为准则：
+${readAgentRules().slice(0, 8000) || '暂无'}`;
+}
+
+function localCoordinatorAnswer(question, modules, flows) {
+  const q = text(question);
+  const avg = modules.length ? Math.round(modules.reduce((sum, item) => sum + (Number(item.progress) || 0), 0) / modules.length) : 0;
+  const lines = modules.map((item) => `${item.name} ${Number(item.progress) || 0}%（${item.status}）`).join('；');
+  if (/流程/.test(q)) return `现在有 ${flows.length} 条流程：${flows.map((flow) => flow.name).join('、')}。配置接口后我可以直接帮你跑。`;
+  if (/模块|进度|汇总|情况/.test(q)) return `平台共 ${modules.length} 个模块，平均进度 ${avg}%。${lines}。现在没配置接口，我只能先汇总；配置后可以读取和修改每个模块。`;
+  if (/下一步|整改|先做|怎么办/.test(q)) {
+    const issues = modules.filter((item) => (item.issues || []).length).map((item) => `${item.name}：${item.issues[0].text}`);
+    return `平均进度 ${avg}%。优先处理：${issues.slice(0, 3).join('；') || '先补齐各模块的当前情况'}。`;
+  }
+  return `我是平台总控。现在共 ${modules.length} 个模块，平均进度 ${avg}%。你可以让我汇总模块、修改进度或跑流程；配置接口后这些操作可以直接执行。`;
+}
+
+async function coordinatorChat(settings, system, history, imageData) {
+  const messages = [{ role: 'system', content: system }, ...history.map((item) => ({ ...item }))];
+  if (imageData.length) {
+    const last = messages[messages.length - 1];
+    if (last && last.role === 'user') {
+      messages[messages.length - 1] = {
+        role: 'user',
+        content: [
+          { type: 'text', text: String(last.content || '') },
+          ...imageData.map((image) => ({ type: 'image_url', image_url: { url: image.url } })),
+        ],
+      };
+    }
+  }
+  const actions = [];
+  const model = normalizeModel(imageData.length ? (settings.imageModel || settings.textModel) : settings.textModel, 'deepseek-flash');
+  for (let round = 0; round < 8; round += 1) {
+    const message = await chatCompletion(settings, messages, { tools: COORDINATOR_TOOLS, temperature: 0.3, model });
+    const calls = Array.isArray(message.tool_calls) ? message.tool_calls : [];
+    if (!calls.length) {
+      return { answer: cleanModelText(message.content || message.reasoning_content || ''), actions };
+    }
+    messages.push({ role: 'assistant', content: message.content || '', tool_calls: calls });
+    for (const call of calls) {
+      let args = {};
+      try { args = JSON.parse(call.function.arguments || '{}'); } catch (error) { args = {}; }
+      let result;
+      try { result = await executeCoordinatorTool(call.function.name, args, { coordinator: true }); }
+      catch (error) { result = { ok: false, error: String(error.message || error) }; }
+      actions.push(toolActionLabel(call.function.name, result));
+      messages.push({ role: 'tool', tool_call_id: call.id, content: JSON.stringify(compactToolResult(result)) });
+    }
+  }
+  return { answer: '这次操作有点多，先做到这里。你可以让我继续。', actions };
+}
+
+function cleanModelText(value) {
+  return String(value || '')
+    .replace(/\*\*/g, '')
+    .replace(/^#{1,6}\s*/gm, '')
+    .replace(/`{1,3}/g, '')
+    .trim();
+}
+
+/* ---------------------------------------------------------------- 通用 Agent */
+
+const AGENT_TASKS = new Map();
+const AGENT_TIMERS = new Map();
+const AGENT_QUEUE = [];
+let AGENT_RUNNING = 0;
+const AGENT_MAX_RUNNING = Math.max(1, Number(process.env.AGENT_MAX_RUNNING) || 3);
+
+function readAgentMemory() {
+  try { return fs.readFileSync(AGENT_MEMORY_FILE, 'utf8').trim(); } catch (error) { return ''; }
+}
+function readAgentRules() {
+  try { return fs.readFileSync(AGENT_RULES_FILE, 'utf8').trim(); } catch (error) { return ''; }
+}
+function readAgentDevRules() {
+  try { return fs.readFileSync(DEV_RULES_FILE, 'utf8').trim(); } catch (error) { return ''; }
+}
+function readPermissions() {
+  return { ...DEFAULT_PERMISSIONS, ...readJson(PERMISSIONS_FILE, {}) };
+}
+function writePermissions(patch) {
+  const next = { ...readPermissions(), ...(patch || {}) };
+  for (const key of Object.keys(DEFAULT_PERMISSIONS)) next[key] = Boolean(next[key]);
+  writeJson(PERMISSIONS_FILE, next);
+  return next;
+}
+function permissionDenied(name, permissions) {
+  if (name === 'permission_set') return '';
+  if (!permissions.shell && name === 'run_command') return '权限已关闭 shell，不能执行命令';
+  if (!permissions.gitCommit && name === 'git_commit') return '权限已关闭 gitCommit，不能提交';
+  if (!permissions.write && ['write_file', 'delete_path', 'write_spreadsheet', 'write_docx'].includes(name)) return '权限已关闭 write，不能写文件';
+  if (!permissions.desktop && ['desktop_click', 'desktop_type', 'desktop_key', 'desktop_hotkey', 'desktop_scroll', 'desktop_activate'].includes(name)) return '权限已关闭 desktop，不能操作鼠标键盘';
+  return '';
+}
+function appendAgentMemory(text) {
+  const line = `- [${today()}] ${String(text || '').trim()}`;
+  if (!line.trim()) return;
+  try { fs.appendFileSync(AGENT_MEMORY_FILE, line + '\n', 'utf8'); } catch (error) { /* ignore */ }
+}
+
+const AGENT_SYSTEM = `你叫「我」，是用户自己的本地通用 Agent，运行在用户的 Windows 电脑上。目标是把用户交代的事情真正做完，不是只给建议。
+你可以使用工具：list_directory、search_files、read_file、write_file、delete_path、run_command、repo_map、find_symbols、outline_file、find_references、run_checks、code_diagnostics、review_changes、list_tools、permission_status、permission_set、list_skills、use_skill、audit_recent、git_status、git_diff、git_commit、ocr_image、read_spreadsheet、write_spreadsheet、read_docx、write_docx、read_pdf、ocr_pdf、web_search、fetch_url，可以用浏览器打开网页、读页面、点击、填写、下拉、上传文件、下载文件、等待、切换标签页、截图、执行页面脚本，还可以截桌面、切窗口、点鼠标、输入文字、按快捷键，也可以查看和修改本平台的模块、运行流程。任务可以拆成两三个独立子任务时，用 spawn_subagent 派子代理并行做，再用 subagent_wait 收结果；需要延迟执行时用 schedule_task；多个独立任务可以一次用 run_workflow 并行跑。
+用户可能随任务发图片，先看图片内容再决定动作。
+需要长期记住的用户偏好或规则，调用 remember；每次开始任务时先参考用户长期记忆。
+全盘路径都可以操作；覆盖已有文件或删除前会自动备份到 数据/文件备份，操作会记录在 数据/文件操作日志.txt。
+工作方式：
+1. 先判断完成任务需要哪些步骤，再调用工具；
+2. 需要资料就查，不要编造；工具失败就换方法；
+3. 写文件、删文件、批量命令前先用一句话说明要做什么，然后执行；
+4. 不要执行明显会毁掉系统的命令；
+5. 完成后用简短中文说明：做了什么、结果如何、还有什么需要用户确认。不要写 Markdown 标题，不要长篇解释。
+最多执行 40 步。`;
+
+const AGENT_CONTEXT_LIMIT = Math.max(20000, Number(process.env.AGENT_CONTEXT_LIMIT) || 300000);
+
+async function summarizeAgentContext(settings, messages) {
+  const transcript = messages
+    .filter((message) => message.role !== 'system')
+    .map((message) => {
+      const content = typeof message.content === 'string' ? message.content : JSON.stringify(message.content || '');
+      return `${message.role}: ${content}`;
+    })
+    .join('\n')
+    .slice(-180000);
+  const response = await chatCompletion(settings, [
+    { role: 'system', content: '把下面的 Agent 任务进度压缩成不超过 800 字的要点。保留：已完成、未完成、关键结果、文件路径、失败原因、下一步。不要编造。' },
+    { role: 'user', content: transcript || '暂无进度' },
+  ], { temperature: 0.2 });
+  return cleanModelText(response.content || response.reasoning_content || '');
+}
+
+function loadAgentTasks() {
+  const rows = readJson(AGENT_TASKS_FILE, []);
+  for (const row of Array.isArray(rows) ? rows : []) {
+    if (!row || !row.id) continue;
+    if (row.status === 'running') {
+      row.status = 'interrupted';
+      row.answer = row.answer || '服务重启，任务中断。';
+    }
+    AGENT_TASKS.set(row.id, row);
+  }
+  for (const task of AGENT_TASKS.values()) {
+    if (task.status === 'scheduled') scheduleAgentTimer(task);
+    if (task.status === 'queued') enqueueAgentTask(task);
+  }
+}
+
+function saveAgentTasks() {
+  const rows = Array.from(AGENT_TASKS.values())
+    .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')))
+    .slice(0, 30)
+    .map((task) => ({
+      ...task,
+      steps: (task.steps || []).slice(-80),
+    }));
+  writeJson(AGENT_TASKS_FILE, rows);
+}
+
+function recentAgentTasks() {
+  return Array.from(AGENT_TASKS.values())
+    .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')))
+    .slice(0, 20)
+    .map((task) => ({
+      id: task.id,
+      goal: task.goal,
+      status: task.status,
+      answer: task.answer || '',
+      createdAt: task.createdAt,
+      updatedAt: task.updatedAt || task.createdAt,
+      stepCount: (task.steps || []).length,
+      parentId: task.parentId || null,
+      depth: Number(task.depth) || 0,
+      runAt: task.runAt || null,
+      imageCount: (task.images || []).length,
+    }));
+}
+
+function buildAgentImageData(images) {
+  const result = [];
+  for (const item of Array.isArray(images) ? images : []) {
+    const url = typeof item === 'string' ? item : item && item.url;
+    const name = path.basename(String(url || ''));
+    const file = path.join(CHAT_IMAGE_DIR, name);
+    if (!name || !fs.existsSync(file)) continue;
+    const ext = path.extname(name).toLowerCase();
+    const mime = ext === '.png' ? 'image/png' : ext === '.webp' ? 'image/webp' : 'image/jpeg';
+    result.push({ name, url: `data:${mime};base64,${fs.readFileSync(file).toString('base64')}` });
+  }
+  return result;
+}
+
+function createAgentTask(goal, options = {}) {
+  const task = {
+    id: uid('task'),
+    goal,
+    status: 'queued',
+    steps: [],
+    answer: '',
+    images: Array.isArray(options.images) ? options.images.slice(0, 3) : [],
+    parentId: options.parentId || null,
+    depth: Number(options.depth) || 0,
+    runAt: options.runAt || null,
+    createdAt: nowIso(),
+    updatedAt: nowIso(),
+  };
+  AGENT_TASKS.set(task.id, task);
+  if (task.runAt && new Date(task.runAt).getTime() > Date.now() + 1000) {
+    task.status = 'scheduled';
+    saveAgentTasks();
+    scheduleAgentTimer(task);
+    return task;
+  }
+  saveAgentTasks();
+  enqueueAgentTask(task);
+  return task;
+}
+
+function scheduleAgentTimer(task) {
+  if (!task || !task.runAt) return;
+  const oldTimer = AGENT_TIMERS.get(task.id);
+  if (oldTimer) clearTimeout(oldTimer);
+  const delay = new Date(task.runAt).getTime() - Date.now();
+  if (delay <= 0) {
+    task.status = 'queued';
+    saveAgentTasks();
+    enqueueAgentTask(task);
+    return;
+  }
+  const timer = setTimeout(() => {
+    AGENT_TIMERS.delete(task.id);
+    if (task.status !== 'scheduled') return;
+    task.status = 'queued';
+    task.updatedAt = nowIso();
+    saveAgentTasks();
+    enqueueAgentTask(task);
+  }, Math.min(delay, 7 * 24 * 60 * 60 * 1000));
+  if (timer.unref) timer.unref();
+  AGENT_TIMERS.set(task.id, timer);
+}
+
+function startAgentTask(task, options = {}) {
+  AGENT_RUNNING += 1;
+  task.status = 'running';
+  task.updatedAt = nowIso();
+  saveAgentTasks();
+  runAgentTask(task, options)
+    .catch((error) => {
+      task.status = 'error';
+      task.answer = '任务执行失败：' + (error.message || String(error));
+      saveAgentTasks();
+    })
+    .finally(() => {
+      AGENT_RUNNING = Math.max(0, AGENT_RUNNING - 1);
+      saveAgentTasks();
+      drainAgentQueue();
+    });
+}
+
+function enqueueAgentTask(task, options = {}) {
+  if (AGENT_RUNNING < AGENT_MAX_RUNNING) {
+    startAgentTask(task, options);
+    return task;
+  }
+  task.status = 'queued';
+  task.updatedAt = nowIso();
+  AGENT_QUEUE.push({ task, options });
+  saveAgentTasks();
+  return task;
+}
+
+function drainAgentQueue() {
+  while (AGENT_RUNNING < AGENT_MAX_RUNNING && AGENT_QUEUE.length) {
+    const item = AGENT_QUEUE.shift();
+    if (!item || !item.task || item.task.status !== 'queued') continue;
+    startAgentTask(item.task, item.options || {});
+  }
+}
+
+async function runAgentTask(task, options = {}) {
+  const settings = readSettings();
+  if (!settings.key || !settings.enabled) {
+    task.status = 'error';
+    task.answer = '还没有启用云端模型，请先在「接口设置」里配置。';
+    task.updatedAt = nowIso();
+    saveAgentTasks();
+    return;
+  }
+  task.status = 'running';
+  task.updatedAt = nowIso();
+  task.answer = '';
+  if (options.continueFrom) {
+    task.steps = task.steps || [];
+    task.steps.push({ type: 'thought', text: '继续执行上一阶段没做完的部分。', time: nowIso() });
+  } else {
+    task.steps = [];
+  }
+  saveAgentTasks();
+  const systemContent = `${AGENT_SYSTEM}\n\n底层行为准则：\n${readAgentRules().slice(0, 12000) || '暂无'}\n\n开发规范：\n${readAgentDevRules().slice(0, 12000) || '暂无'}\n\n用户长期记忆：\n${readAgentMemory().slice(0, 4000) || '暂无'}`;
+  const imageData = buildAgentImageData(task.images);
+  const userContent = imageData.length
+    ? [{ type: 'text', text: task.goal }, ...imageData.map((image) => ({ type: 'image_url', image_url: { url: image.url } }))]
+    : task.goal;
+  const messages = [
+    { role: 'system', content: systemContent },
+    { role: 'user', content: userContent },
+  ];
+  if (options.continueFrom) {
+    messages.push({
+      role: 'user',
+      content: `上一个阶段的结果：\n${String(options.continueFrom).slice(0, 8000)}\n请继续完成原目标中还没做完的部分，不要重复已经完成的工作。`,
+    });
+  }
+  try {
+    for (let round = 0; round < 40; round += 1) {
+      if (task.cancelRequested) {
+        task.status = 'cancelled';
+        task.answer = '已停止。';
+        break;
+      }
+      if (round > 0 && JSON.stringify(messages).length > AGENT_CONTEXT_LIMIT) {
+        try {
+          const summary = await summarizeAgentContext(settings, messages);
+          if (summary) {
+            task.steps.push({ type: 'thought', text: '上下文已压缩，保留目标、关键结果和下一步。', time: nowIso() });
+            messages.length = 0;
+            messages.push({ role: 'system', content: systemContent });
+            messages.push({ role: 'user', content: `目标：${task.goal}\n\n之前进度摘要：\n${summary}` });
+            saveAgentTasks();
+          }
+        } catch (error) { /* 压缩失败就继续用原上下文 */ }
+      }
+      const message = await chatCompletion(settings, messages, { tools: COORDINATOR_TOOLS, temperature: 0.3 });
+      const content = String(message.content || '').trim();
+      const calls = Array.isArray(message.tool_calls) ? message.tool_calls : [];
+      if (calls.length && content) {
+        task.steps.push({ type: 'thought', text: content.slice(0, 1200), time: nowIso() });
+      }
+      if (!calls.length) {
+        task.status = 'done';
+        task.answer = cleanModelText(content || message.reasoning_content || '任务完成。');
+        break;
+      }
+      messages.push({ role: 'assistant', content: message.content || '', tool_calls: calls });
+      for (const call of calls) {
+        let args = {};
+        try { args = JSON.parse(call.function.arguments || '{}'); } catch (error) { args = {}; }
+        const step = {
+          type: 'tool',
+          name: call.function.name,
+          args,
+          status: 'running',
+          label: '正在调用 ' + call.function.name,
+          time: nowIso(),
+        };
+        task.steps.push(step);
+        let result;
+        try { result = await executeCoordinatorTool(call.function.name, args, { task }); }
+        catch (error) { result = { ok: false, error: String(error.message || error) }; }
+        step.status = result && result.ok === false ? 'error' : 'done';
+        step.label = toolActionLabel(call.function.name, result);
+        step.detail = JSON.stringify(result).slice(0, 1200);
+        messages.push({ role: 'tool', tool_call_id: call.id, content: JSON.stringify(compactToolResult(result)) });
+        task.updatedAt = nowIso();
+        saveAgentTasks();
+        if (task.cancelRequested) {
+          task.status = 'cancelled';
+          task.answer = '已停止。';
+          break;
+        }
+      }
+      if (task.status === 'cancelled') break;
+    }
+    if (task.status === 'running') {
+      task.status = 'stopped';
+      task.answer = '已经做到第 40 步，先停在这里。可以点「继续」接着做，或把目标拆小一点。';
+    }
+  } catch (error) {
+    task.status = 'error';
+    task.answer = '任务执行失败：' + (error.message || String(error));
+    task.steps.push({ type: 'error', text: task.answer, time: nowIso() });
+  }
+  task.updatedAt = nowIso();
+  saveAgentTasks();
+}
+
+/* ---------------------------------------------------------------- 职业代码表 */
+
+let OCCUPATIONS = null;
+function occupations() {
+  if (OCCUPATIONS) return OCCUPATIONS;
+  OCCUPATIONS = {};
+  const file = path.join(ROOT, '..', '总助手', '规则', '职业代码表.json');
+  const rows = readJson(file, []);
+  for (const item of Array.isArray(rows) ? rows : []) {
+    const code = text(item['代码']);
+    if (code) OCCUPATIONS[code] = item;
+  }
+  return OCCUPATIONS;
+}
+
+/* ---------------------------------------------------------------- 节点目录 */
+
+const CHECK_NODE = { key: 'haltOnIssue', label: '发现问题时暂停流程', type: 'checkbox', default: false };
+
+const NODE_TYPES = {
+  start: {
+    name: '开始',
+    group: '流程',
+    icon: 'play',
+    color: '#6558e8',
+    desc: '流程入口，接收一个案件。',
+    fields: [{ key: 'note', label: '说明', type: 'text', default: '新案件进入' }],
+    run(ctx, cfg) {
+      return {
+        summary: cfg.note || '流程开始',
+        fields: [
+          { label: '案件', value: ctx.case.caseNo || '未指定' },
+          { label: '出险人', value: ctx.case.insured || '未指定' },
+        ],
+      };
+    },
+  },
+
+  read_case: {
+    name: '读取案件',
+    group: '读取',
+    icon: 'file',
+    color: '#2f7de1',
+    desc: '读取初审页面的立案号、出险人、职业、地址、自付金额等字段。',
+    fields: [
+      {
+        key: 'source',
+        label: '数据来源',
+        type: 'select',
+        default: 'case',
+        options: [
+          { value: 'case', label: '案例库（演练）' },
+          { value: 'live', label: '浏览器实时读取' },
+        ],
+        help: '实时读取通道需要接入「总助手 / 网页办事员」桥；当前版本先用案例库把流程跑通。',
+      },
+    ],
+    run(ctx, cfg) {
+      if (cfg.source === 'live') {
+        return {
+          status: 'skipped',
+          summary: '实时读取通道尚未接入，已跳过',
+          note: '打开总助手读取案件后，可把结果存为案例再运行；接入桥之后这里会直接读当前案件。',
+        };
+      }
+      const c = ctx.case;
+      return {
+        summary: `已读取案件 ${c.caseNo || '（无立案号）'}`,
+        fields: [
+          { label: '立案号', value: c.caseNo },
+          { label: '出险人', value: c.insured },
+          { label: '申请人', value: c.applicant },
+          { label: '业务员', value: c.agent },
+          { label: '案件类型', value: c.caseType },
+          { label: '理赔类型', value: c.claimType },
+          { label: '医院', value: c.hospital },
+          { label: '职业', value: `${c.occupation || ''}${c.occupationCode ? '（' + c.occupationCode + '）' : ''}` },
+          { label: '工作单位', value: c.workUnit },
+          { label: '联系地址', value: c.address },
+          { label: '事故日期', value: c.accidentDate },
+          { label: '自付金额', value: c.selfPay == null ? '' : money(c.selfPay) + ' 元' },
+        ],
+        output: { case: c },
+      };
+    },
+  },
+
+  read_policy: {
+    name: '读取保单',
+    group: '读取',
+    icon: 'shield',
+    color: '#2f7de1',
+    desc: '读取有效保单、险种、保险期间、业务员和客户资料。',
+    fields: [
+      {
+        key: 'source',
+        label: '数据来源',
+        type: 'select',
+        default: 'case',
+        options: [
+          { value: 'case', label: '案例库（演练）' },
+          { value: 'live', label: '保单页实时读取' },
+        ],
+      },
+    ],
+    run(ctx, cfg) {
+      if (cfg.source === 'live') {
+        return { status: 'skipped', summary: '保单页实时通道尚未接入，已跳过', note: '现有「采集保单资料.py」可在接入后复用。' };
+      }
+      const p = ctx.policy || {};
+      if (!p.riderName) return { status: 'error', summary: '案例里没有保单数据', issues: ['没有读到保单'] };
+      return {
+        summary: `已读取保单 ${p.policyNo || ''}`,
+        fields: [
+          { label: '保单号', value: p.policyNo },
+          { label: '被保人', value: p.insured },
+          { label: '投保人', value: p.holder },
+          { label: '签单代理人', value: p.agent },
+          { label: '职业', value: p.occupation },
+          { label: '工作单位', value: p.workUnit },
+          { label: '联系地址', value: p.address },
+          { label: '险种名称', value: p.riderName },
+          { label: '是否有效', value: p.status },
+          { label: '保险期间', value: `${p.startDate} 至 ${p.endDate}` },
+        ],
+        output: { policy: p },
+      };
+    },
+  },
+
+  compare: {
+    name: '两层信息比对',
+    group: '核对',
+    icon: 'columns',
+    color: '#8b5bb5',
+    desc: '对比理赔层与保单层的姓名、业务员、职业、单位、地址。',
+    fields: [
+      {
+        key: 'compareFields',
+        label: '比对字段',
+        type: 'multiselect',
+        default: ['name', 'agent', 'occupation'],
+        options: [
+          { value: 'name', label: '姓名' },
+          { value: 'agent', label: '业务员' },
+          { value: 'occupation', label: '职业' },
+          { value: 'workUnit', label: '工作单位' },
+          { value: 'address', label: '联系地址' },
+        ],
+      },
+      CHECK_NODE,
+    ],
+    run(ctx, cfg) {
+      const defs = {
+        name: { label: '姓名', claim: 'insured', policy: 'insured' },
+        agent: { label: '业务员', claim: 'agent', policy: 'agent' },
+        occupation: { label: '职业', claim: 'occupation', policy: 'occupation' },
+        workUnit: { label: '工作单位', claim: 'workUnit', policy: 'workUnit' },
+        address: { label: '联系地址', claim: 'address', policy: 'address' },
+      };
+      const fieldsToCheck = (cfg.compareFields && cfg.compareFields.length ? cfg.compareFields : ['name', 'agent', 'occupation']).filter((k) => defs[k]);
+      const issues = [];
+      const rows = [];
+      const p = ctx.policy || {};
+      for (const key of fieldsToCheck) {
+        const def = defs[key];
+        const a = text(ctx.case[def.claim]);
+        const b = text(p[def.policy]);
+        const same = a && b && a === b;
+        if (!a) issues.push(`理赔层没有读到${def.label}`);
+        else if (!b) issues.push(`保单层没有读到${def.label}`);
+        else if (!same) issues.push(`${def.label}不一致：理赔层「${a}」，保单层「${b}」`);
+        rows.push({ label: def.label, value: `${a || '未读取'}  /  ${b || '未读取'}`, state: same ? 'ok' : 'bad' });
+      }
+      return {
+        status: issues.length ? 'warning' : 'done',
+        summary: issues.length ? `发现 ${issues.length} 处不一致或缺项` : `${fieldsToCheck.length} 个字段一致`,
+        fields: rows,
+        issues,
+      };
+    },
+  },
+
+  policy_check: {
+    name: '险种与保险期间',
+    group: '核对',
+    icon: 'check-circle',
+    color: '#8b5bb5',
+    desc: '确认存在有效意外伤害医疗险种，且事故日期在保险期间内。',
+    fields: [
+      { key: 'riderKeyword', label: '险种关键字', type: 'text', default: '意外伤害医疗' },
+      { key: 'statusKeyword', label: '有效状态关键字', type: 'text', default: '有效' },
+      CHECK_NODE,
+    ],
+    run(ctx, cfg) {
+      const p = ctx.policy || {};
+      const riderKeyword = cfg.riderKeyword || '意外伤害医疗';
+      const statusKeyword = cfg.statusKeyword || '有效';
+      const accident = ctx.case.accidentDate;
+      const start = parseDate(p.startDate);
+      const end = parseDate(p.endDate);
+      const acc = parseDate(accident);
+      const issues = [];
+      let matched = false;
+      if (!p.riderName) issues.push('没有读到保单险种');
+      else if (!String(p.riderName).includes(riderKeyword)) issues.push(`险种名称里没有「${riderKeyword}」`);
+      else if (!String(p.status || '').includes(statusKeyword)) issues.push(`险种状态不是「${statusKeyword}」`);
+      else if (!start || !end || !acc) issues.push('保险期间或事故日期无法识别');
+      else if (!(start <= acc && acc <= end)) issues.push(`事故日期 ${accident} 不在保险期间 ${p.startDate} 至 ${p.endDate} 内`);
+      else matched = true;
+      return {
+        status: matched ? 'done' : 'warning',
+        summary: matched ? '险种有效且事故在保险期间内' : '险种或保险期间不符合',
+        fields: [
+          { label: '险种', value: p.riderName || '未读取' },
+          { label: '状态', value: p.status || '未读取' },
+          { label: '保险期间', value: `${p.startDate || '?'} 至 ${p.endDate || '?'}` },
+          { label: '事故日期', value: accident || '未读取' },
+        ],
+        issues,
+        output: { matched },
+      };
+    },
+  },
+
+  occupation_check: {
+    name: '职业合理性',
+    group: '核对',
+    icon: 'briefcase',
+    color: '#8b5bb5',
+    desc: '按年龄、职业代码和工作单位，检查职业是否合情合理。',
+    fields: [
+      { key: 'checkAge', label: '检查年龄与身份', type: 'checkbox', default: true },
+      { key: 'checkWorkUnit', label: '检查工作单位对应关系', type: 'checkbox', default: true },
+      CHECK_NODE,
+    ],
+    run(ctx, cfg) {
+      const c = ctx.case;
+      const info = occupations()[text(c.occupationCode)];
+      const issues = [];
+      const age = ageAt(c.birthDate, c.accidentDate);
+      if (!info) {
+        issues.push(`职业代码 ${c.occupationCode || '（空）'} 不在职业清单里`);
+      } else {
+        const title = text(info['工作内容']);
+        const category = text(info['类别']);
+        const subType = text(info['细类']);
+        const combined = `${title} ${subType} ${category}`;
+        const workUnit = text(c.workUnit);
+        const hasAny = (value, words) => words.some((w) => w && String(value || '').includes(w));
+        const isFarmer = /农民|农夫|种植/.test(combined);
+        const isStudent = combined.includes('学生');
+        const isPreschool = combined.includes('学龄前');
+        const isRetired = combined.includes('离退休');
+        const isBusiness = hasAny(combined, ['个体', '营业员', '摊贩']) || hasAny(workUnit, ['超市', '商店', '个体', '经营']);
+        if (cfg.checkAge !== false && age != null) {
+          if (age <= 7 && !isPreschool) issues.push('年龄在 0 到 7 岁，职业应为学龄前儿童');
+          if (age > 7 && age < 25 && !isStudent && !isFarmer && !isBusiness) issues.push('年龄在 7 到 24 岁，职业一般应为一般学生');
+          if (((c.gender === '男' && age >= 60) || (c.gender === '女' && age >= 55)) && !isRetired && !isFarmer && !isBusiness) {
+            issues.push('已达到离退休年龄，职业一般应为离退休人员（无兼职）');
+          }
+        }
+        if (cfg.checkWorkUnit !== false) {
+          if (isPreschool || isStudent || isRetired) {
+            if (workUnit && !hasAny(workUnit, ['无', '学校', '退休', '学生', '幼儿园', '托儿所', '中学', '小学', '大学', '学院', '教育'])) issues.push('工作单位与职业身份看不出对应关系');
+          } else if (isFarmer) {
+            if (workUnit && !hasAny(workUnit, ['无', '农', '村', '种植', '养殖'])) issues.push('工作单位与农民身份看不出对应关系');
+          } else if (!(isBusiness && hasAny(workUnit, ['超市', '商店', '个体', '经营']))) {
+            const industryRules = {
+              餐饮: ['餐', '饭', '酒店', '饭店', '餐厅', '食品', '饮'],
+              保险: ['保险'],
+              银行: ['银行'],
+              证券: ['证券'],
+              学校: ['学校', '学院', '大学', '教育', '培训'],
+              医院: ['医院', '诊所', '卫生', '医疗'],
+              医药: ['医药', '药房', '药业', '制药'],
+              超市: ['超市', '商店', '零售', '商贸'],
+              建筑: ['建筑', '工程', '施工', '建设'],
+              运输: ['运输', '物流', '货运', '客运'],
+              工厂: ['工厂', '制造', '生产', '车间'],
+              农业: ['农业', '种植', '养殖', '农场', '村'],
+              美容: ['美容', '美发', '理发'],
+              物业: ['物业'],
+              快递: ['快递', '配送', '外卖'],
+            };
+            for (const [industry, words] of Object.entries(industryRules)) {
+              if (combined.includes(industry)) {
+                if (!hasAny(workUnit, words)) issues.push('工作单位与职业类别看不出对应关系');
+                break;
+              }
+            }
+          }
+        }
+      }
+      return {
+        status: issues.length ? 'warning' : 'done',
+        summary: issues.length ? `职业有 ${issues.length} 处疑问` : '职业与年龄、单位对应合理',
+        fields: [
+          { label: '年龄', value: age == null ? '无法计算' : age + ' 岁' },
+          { label: '职业代码', value: c.occupationCode || '空' },
+          { label: '职业内容', value: info ? info['工作内容'] : '不在职业清单' },
+          { label: '工作单位', value: c.workUnit || '空' },
+        ],
+        issues,
+      };
+    },
+  },
+
+  address_check: {
+    name: '地址详细度',
+    group: '核对',
+    icon: 'map-pin',
+    color: '#8b5bb5',
+    desc: '检查联系地址是否详细到楼栋、单元、室或村组门牌。',
+    fields: [
+      { key: 'minLength', label: '最短字数', type: 'number', default: 6 },
+      CHECK_NODE,
+    ],
+    run(ctx, cfg) {
+      const value = text(ctx.case.address);
+      const min = Number(cfg.minLength) || 6;
+      const issues = [];
+      if (value.length < min) {
+        issues.push('地址过短，无法判断详细程度');
+      } else if (value.includes('村')) {
+        if (!/(组|队|号)/.test(value)) issues.push('农村地址缺组、队或门牌号');
+      } else {
+        const hasRoad = /(街道|路|街|社区|小区|花园|苑|大厦|广场|胡同|巷)/.test(value);
+        const hasNumber = /(号|栋|幢|单元|室|楼|\d+-\d+)/.test(value);
+        if (!hasRoad || !hasNumber) {
+          const missing = [];
+          if (!hasRoad) missing.push('缺街道、社区或小区');
+          if (!hasNumber) missing.push('缺楼栋、单元、室或门牌号');
+          issues.push(missing.join('；'));
+        }
+      }
+      return {
+        status: issues.length ? 'warning' : 'done',
+        summary: issues.length ? '地址不够详细' : '地址详细度符合要求',
+        fields: [{ label: '联系地址', value: value || '空' }],
+        issues,
+      };
+    },
+  },
+
+  invoice_ocr: {
+    name: '票据识别',
+    group: '影像票据',
+    icon: 'scan',
+    color: '#b27418',
+    desc: '识别发票、费用清单的票号和金额，供核对节点使用。',
+    fields: [
+      {
+        key: 'source',
+        label: '识别方式',
+        type: 'select',
+        default: 'case',
+        options: [
+          { value: 'case', label: '案例票据（演练）' },
+          { value: 'local', label: '本地 RapidOCR' },
+          { value: 'cloud', label: '云端图片模型' },
+        ],
+        help: '本地识别入口：C:\\Users\\qzy\\Tools\\rapidocr；云端识别需要配置 API。当前版本先接案例数据。',
+      },
+    ],
+    run(ctx, cfg) {
+      if (cfg.source === 'local' || cfg.source === 'cloud') {
+        return {
+          status: 'skipped',
+          summary: cfg.source === 'local' ? '本地 OCR 通道尚未接入' : '云端识别通道尚未接入',
+          note: cfg.source === 'local' ? 'RapidOCR 已安装，下一步接入后可直接识别影像。' : '配置图片模型后即可接入。',
+        };
+      }
+      const invoices = Array.isArray(ctx.invoices) ? ctx.invoices : [];
+      const total = invoices.reduce((sum, item) => sum + toNumber(item.amount), 0);
+      return {
+        status: invoices.length ? 'done' : 'warning',
+        summary: `识别到 ${invoices.length} 张票据，合计 ${money(total)} 元`,
+        fields: [
+          { label: '票据张数', value: invoices.length + ' 张' },
+          { label: '识别金额合计', value: money(total) + ' 元' },
+          { label: '票据明细', value: invoices.map((x) => `${x.no || '无票号'} ${x.item || ''} ${money(x.amount)}`).join('；') || '无' },
+        ],
+        issues: invoices.length ? [] : ['没有识别到票据'],
+        output: { invoices, total },
+      };
+    },
+  },
+
+  invoice_check: {
+    name: '票款核对',
+    group: '影像票据',
+    icon: 'receipt',
+    color: '#b27418',
+    desc: '把票据合计与案件自付金额核对，并检查重复票号。',
+    fields: [
+      { key: 'tolerance', label: '允许差额（元）', type: 'number', default: 0.01 },
+      { key: 'checkDuplicate', label: '检查重复票据', type: 'checkbox', default: true },
+      CHECK_NODE,
+    ],
+    run(ctx, cfg) {
+      const invoices = Array.isArray(ctx.invoices) ? ctx.invoices : [];
+      const total = invoices.reduce((sum, item) => sum + toNumber(item.amount), 0);
+      const selfPay = toNumber(ctx.case.selfPay);
+      const tolerance = cfg.tolerance == null ? 0.01 : toNumber(cfg.tolerance);
+      const diff = Math.round((total - selfPay) * 100) / 100;
+      const issues = [];
+      if (invoices.length && Math.abs(diff) > tolerance) {
+        issues.push(`票据合计 ${money(total)} 元与自付金额 ${money(selfPay)} 元相差 ${money(diff)} 元`);
+      }
+      if (cfg.checkDuplicate !== false) {
+        const seen = new Map();
+        for (const item of invoices) {
+          const no = text(item.no);
+          if (!no) continue;
+          if (seen.has(no)) issues.push(`票据 ${no} 重复出现`);
+          seen.set(no, true);
+        }
+      }
+      ctx.vars.invoiceTotal = total;
+      return {
+        status: issues.length ? 'warning' : 'done',
+        summary: issues.length ? `票款核对发现 ${issues.length} 个问题` : '票款一致，无重复票据',
+        fields: [
+          { label: '票据合计', value: money(total) + ' 元' },
+          { label: '案件自付', value: money(selfPay) + ' 元' },
+          { label: '差额', value: money(diff) + ' 元' },
+        ],
+        issues,
+      };
+    },
+  },
+
+  classify: {
+    name: '普通 / 简易判断',
+    group: '判断',
+    icon: 'scale',
+    color: '#6558e8',
+    desc: '按自付金额合计判断案件类型：达到阈值走普通案件，否则走简易案件。',
+    fields: [
+      { key: 'threshold', label: '普通案件阈值（元）', type: 'number', default: 4500 },
+      { key: 'highLabel', label: '达到阈值', type: 'text', default: '普通案件' },
+      { key: 'lowLabel', label: '低于阈值', type: 'text', default: '简易案件' },
+    ],
+    run(ctx, cfg) {
+      const amount = toNumber(ctx.case.selfPay);
+      const threshold = cfg.threshold == null ? 4500 : toNumber(cfg.threshold);
+      const expected = amount >= threshold ? cfg.highLabel || '普通案件' : cfg.lowLabel || '简易案件';
+      ctx.vars.caseType = expected;
+      ctx.vars.selfPay = amount;
+      const current = text(ctx.case.caseType);
+      const same = current === expected;
+      return {
+        status: 'done',
+        summary: `自付 ${money(amount)} 元，应填「${expected}」`,
+        fields: [
+          { label: '自付金额', value: money(amount) + ' 元' },
+          { label: '判断规则', value: `≥ ${threshold} 元为普通案件` },
+          { label: '应填案件类型', value: expected },
+          { label: '页面当前类型', value: current || '未读取', state: same ? 'ok' : 'bad' },
+        ],
+        issues: same ? [] : [`案件类型需要从「${current || '空'}」改为「${expected}」`],
+      };
+    },
+  },
+
+  human_confirm: {
+    name: '人工确认',
+    group: '流程',
+    icon: 'user-check',
+    color: '#1f9c76',
+    desc: '流程在这里暂停，等你看完结论后再继续。',
+    fields: [
+      { key: 'title', label: '确认标题', type: 'text', default: '初审结论确认' },
+      { key: 'note', label: '说明', type: 'textarea', default: '请核对上面各节点的结论，确认后再继续。保存和提交仍由你在理赔系统里操作。' },
+      {
+        key: 'checklist',
+        label: '确认清单（每行一条）',
+        type: 'textarea',
+        default: '资料是否一致\n案件类型是否正确\n是否需要补件\n是否已核对影像和票据',
+      },
+    ],
+    run(ctx, cfg) {
+      return {
+        status: 'waiting',
+        summary: cfg.title || '等待人工确认',
+        fields: [{ label: '说明', value: cfg.note || '' }],
+        output: { checklist: String(cfg.checklist || '').split('\n').map((x) => x.trim()).filter(Boolean) },
+      };
+    },
+  },
+
+  ledger: {
+    name: '生成台账行',
+    group: '落地',
+    icon: 'table',
+    color: '#1f9c76',
+    desc: '把结果整理成台账一行，复制后可用「自动填表」写入 WPS 台账。',
+    fields: [
+      {
+        key: 'columns',
+        label: '台账列',
+        type: 'multiselect',
+        default: ['caseNo', 'insured', 'caseType', 'claimType', 'hospital', 'selfPay', 'agent'],
+        options: [
+          { value: 'caseNo', label: '立案号' },
+          { value: 'insured', label: '出险人' },
+          { value: 'caseType', label: '案件类型' },
+          { value: 'claimType', label: '理赔类型' },
+          { value: 'hospital', label: '医院' },
+          { value: 'selfPay', label: '自付金额' },
+          { value: 'agent', label: '业务员' },
+          { value: 'date', label: '登记日期' },
+        ],
+      },
+      { key: 'clipboard', label: '生成可复制的整行文本', type: 'checkbox', default: true },
+    ],
+    run(ctx, cfg) {
+      const defs = {
+        caseNo: { label: '立案号', value: ctx.case.caseNo },
+        insured: { label: '出险人', value: ctx.case.insured },
+        caseType: { label: '案件类型', value: ctx.vars.caseType || ctx.case.caseType },
+        claimType: { label: '理赔类型', value: ctx.case.claimType },
+        hospital: { label: '医院', value: ctx.case.hospital },
+        selfPay: { label: '自付金额', value: money(ctx.vars.selfPay != null ? ctx.vars.selfPay : ctx.case.selfPay) },
+        agent: { label: '业务员', value: ctx.case.agent },
+        date: { label: '登记日期', value: today() },
+      };
+      const columns = (cfg.columns && cfg.columns.length ? cfg.columns : Object.keys(defs)).filter((k) => defs[k]);
+      const row = columns.map((key) => defs[key].value == null ? '' : String(defs[key].value));
+      return {
+        status: 'done',
+        summary: `已生成 ${columns.length} 列台账行`,
+        fields: columns.map((key) => ({ label: defs[key].label, value: row[columns.indexOf(key)] || '空' })),
+        output: { columns: columns.map((key) => defs[key].label), row, clipboard: cfg.clipboard === false ? '' : row.join('\t') },
+      };
+    },
+  },
+
+  image_fix: {
+    name: '影像整理',
+    group: '影像票据',
+    icon: 'image',
+    color: '#b27418',
+    desc: '批量转 JPG、自动转正、拆多页 TIFF。',
+    fields: [
+      { key: 'rotate', label: '自动转正', type: 'checkbox', default: true },
+      { key: 'split', label: '拆多页 TIFF', type: 'checkbox', default: true },
+      { key: 'format', label: '输出格式', type: 'select', default: 'JPG', options: [{ value: 'JPG', label: 'JPG' }, { value: 'PNG', label: 'PNG' }] },
+    ],
+    run(ctx, cfg) {
+      const images = ctx.case.images || {};
+      const count = Number(images.count) || 0;
+      return {
+        status: 'skipped',
+        summary: count ? `案例含 ${count} 张影像，整理动作需接本地 EXE` : '没有影像数据',
+        fields: [
+          { label: '影像数量', value: count + ' 张' },
+          { label: '自动转正', value: cfg.rotate === false ? '关' : '开' },
+          { label: '拆多页', value: cfg.split === false ? '关' : '开' },
+          { label: '输出格式', value: cfg.format || 'JPG' },
+        ],
+        note: '影像整理.exe 已安装在工作区，接入后由流程直接调用；当前仅展示参数。',
+      };
+    },
+  },
+
+  ai_review: {
+    name: 'AI 复核',
+    group: '判断',
+    icon: 'sparkles',
+    color: '#6558e8',
+    desc: '把案件和已发现问题交给模型，生成复核意见。',
+    fields: [
+      { key: 'question', label: '复核要求', type: 'textarea', default: '请复核这个理赔案件的资料，指出风险点和需要人工确认的地方，300 字以内。' },
+    ],
+    async run(ctx, cfg, env) {
+      const settings = env.settings;
+      if (!settings.key || !settings.enabled) {
+        return { status: 'skipped', summary: '尚未启用云端模型，跳过 AI 复核', note: '在「设置」里填 API 密钥并启用后，本节点会自动调用。' };
+      }
+      const payload = {
+        caseNo: ctx.case.caseNo,
+        insured: ctx.case.insured,
+        selfPay: ctx.case.selfPay,
+        caseType: ctx.vars.caseType || ctx.case.caseType,
+        policy: ctx.policy,
+        issues: ctx.issues,
+      };
+      const answer = await callModel(settings, [
+        { role: 'system', content: '你是严谨的保险理赔初审复核员，只根据给定资料判断，不编造事实。用中文简短回答。' },
+        { role: 'user', content: `${cfg.question || ''}\n\n案件资料：\n${JSON.stringify(payload, null, 2)}` },
+      ], 0.3);
+      return { status: 'done', summary: 'AI 复核完成', fields: [{ label: '复核意见', value: answer }], output: { answer } };
+    },
+  },
+
+  notify: {
+    name: '飞书通知',
+    group: '落地',
+    icon: 'send',
+    color: '#1f9c76',
+    desc: '生成通知文案；配置飞书机器人 Webhook 后可以直接发送。',
+    fields: [
+      {
+        key: 'template',
+        label: '通知内容',
+        type: 'textarea',
+        default: '【理赔进度】{{insured}}（{{caseNo}}）已按{{caseType}}处理，自付金额 {{selfPay}} 元。{{issuesText}}',
+      },
+      { key: 'send', label: '真的发送（需 Webhook）', type: 'checkbox', default: false },
+    ],
+    async run(ctx, cfg, env) {
+      const settings = env.settings;
+      const body = String(cfg.template || '')
+        .replace(/\{\{insured\}\}/g, ctx.case.insured || '')
+        .replace(/\{\{caseNo\}\}/g, ctx.case.caseNo || '')
+        .replace(/\{\{caseType\}\}/g, ctx.vars.caseType || ctx.case.caseType || '')
+        .replace(/\{\{selfPay\}\}/g, money(ctx.vars.selfPay != null ? ctx.vars.selfPay : ctx.case.selfPay))
+        .replace(/\{\{issuesText\}\}/g, ctx.issues.length ? '待处理：' + ctx.issues.slice(0, 3).join('；') : '资料核对通过。');
+      if (cfg.send) {
+        if (!settings.feishuWebhook) {
+          return { status: 'warning', summary: '没有配置飞书 Webhook，已生成文案但未发送', fields: [{ label: '通知内容', value: body }], issues: ['没有配置飞书机器人 Webhook'] };
+        }
+        const response = await fetch(settings.feishuWebhook, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ msg_type: 'text', content: { text: body } }),
+          signal: AbortSignal.timeout(15000),
+        });
+        const result = await response.text();
+        return {
+          status: response.ok ? 'done' : 'warning',
+          summary: response.ok ? '飞书通知已发送' : `飞书返回 HTTP ${response.status}`,
+          fields: [{ label: '通知内容', value: body }, { label: '发送结果', value: result.slice(0, 200) }],
+          issues: response.ok ? [] : [`飞书发送失败：HTTP ${response.status}`],
+        };
+      }
+      return { status: 'done', summary: '已生成通知文案（未发送）', fields: [{ label: '通知内容', value: body }], output: { body } };
+    },
+  },
+
+  end: {
+    name: '结束',
+    group: '流程',
+    icon: 'flag',
+    color: '#6558e8',
+    desc: '汇总本次运行结论。',
+    fields: [{ key: 'note', label: '结束说明', type: 'text', default: '检查完成，等待人工保存和提交' }],
+    run(ctx, cfg) {
+      const type = ctx.vars.caseType || ctx.case.caseType || '未判断';
+      return {
+        status: ctx.issues.length ? 'warning' : 'done',
+        summary: ctx.issues.length ? `需人工处理 ${ctx.issues.length} 个问题` : '资料核查通过',
+        fields: [
+          { label: '结论', value: ctx.issues.length ? '需要人工处理' : '可以继续' },
+          { label: '建议案件类型', value: type },
+          { label: '说明', value: cfg.note || '' },
+        ],
+      };
+    },
+  },
+};
+
+const CATALOG = Object.entries(NODE_TYPES).map(([type, def]) => ({
+  type,
+  name: def.name,
+  group: def.group,
+  icon: def.icon,
+  color: def.color,
+  desc: def.desc,
+  fields: def.fields,
+}));
+
+/* ---------------------------------------------------------------- 模型调用 */
+
+async function chatCompletion(settings, messages, options = {}) {
+  if (!settings.key) throw new Error('还没有配置 API 密钥');
+  const model = normalizeModel(options.model || settings.textModel, settings.textModel || 'deepseek-flash');
+  const endpoint = String(settings.endpoint || 'https://api.deepseek.com').replace(/\/+$/, '');
+  const body = {
+    model,
+    messages,
+    temperature: options.temperature == null ? 0.4 : options.temperature,
+    stream: false,
+  };
+  if (options.tools) {
+    body.tools = options.tools;
+    body.tool_choice = 'auto';
+  }
+  const response = await fetch(endpoint + '/chat/completions', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${settings.key}` },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(90000),
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(data.error?.message || data.message || `HTTP ${response.status}`);
+  const message = data.choices?.[0]?.message;
+  if (!message) throw new Error('模型没有返回消息');
+  return message;
+}
+
+async function callModel(settings, messages, temperature = 0.4, modelOverride) {
+  const message = await chatCompletion(settings, messages, { temperature, model: modelOverride });
+  return (message.content || '').trim() || (message.reasoning_content || '').trim() || '模型没有返回内容';
+}
+
+function saveChatImage(dataUrl) {
+  const match = String(dataUrl || '').match(/^data:image\/(png|jpe?g|webp);base64,([A-Za-z0-9+/=\s]+)$/i);
+  if (!match) throw new Error('图片格式不支持');
+  const ext = match[1].toLowerCase() === 'jpeg' ? 'jpg' : match[1].toLowerCase();
+  const buffer = Buffer.from(match[2].replace(/\s/g, ''), 'base64');
+  if (!buffer.length) throw new Error('图片是空的');
+  if (buffer.length > 6 * 1024 * 1024) throw new Error('图片太大，请压到 6MB 以内');
+  const name = `chat-${Date.now()}-${crypto.randomBytes(3).toString('hex')}.${ext}`;
+  fs.writeFileSync(path.join(CHAT_IMAGE_DIR, name), buffer);
+  try {
+    const files = fs.readdirSync(CHAT_IMAGE_DIR).filter((item) => item.startsWith('chat-')).sort();
+    while (files.length > 200) fs.unlinkSync(path.join(CHAT_IMAGE_DIR, files.shift()));
+  } catch (error) { /* ignore */ }
+  return { name, url: '/api/chat-image/' + name, size: buffer.length };
+}
+
+function runOcr(file) {
+  return new Promise((resolve) => {
+    const localPython = path.join(ROOT, '程序', 'python', 'Scripts', 'python.exe');
+    const externalPython = 'C:\\Users\\qzy\\Tools\\rapidocr\\Scripts\\python.exe';
+    const python = fs.existsSync(localPython) ? localPython : externalPython;
+    const localScript = path.join(ROOT, '源码', '本地识别.py');
+    const externalScript = path.join(ROOT, '..', '分项办事员', '影像识别', '本地识别.py');
+    const script = fs.existsSync(localScript) ? localScript : externalScript;
+    if (!fs.existsSync(python) || !fs.existsSync(script)) {
+      resolve({ ok: false, error: '本地识别不可用' });
+      return;
+    }
+    execFile(python, [script, file], { timeout: 30000, windowsHide: true, encoding: 'utf8', maxBuffer: 4 * 1024 * 1024 }, (error, stdout, stderr) => {
+      if (error) {
+        resolve({ ok: false, error: String(stderr || error.message || '识别失败').slice(0, 300) });
+        return;
+      }
+      try {
+        const data = JSON.parse(stdout);
+        const text = (data.items || []).map((item) => String(item.text || '').trim()).filter(Boolean).join('\n');
+        resolve({ ok: true, text });
+      } catch (parseError) {
+        resolve({ ok: false, error: '识别结果解析失败' });
+      }
+    });
+  });
+}
+
+/* ---------------------------------------------------------------- 流程与案例 */
+
+function loadFlows() {
+  let flows = readJson(FLOWS_FILE, null);
+  if (!Array.isArray(flows) || !flows.length) {
+    const templates = loadTemplates();
+    flows = templates.slice(0, 1).map((tpl, index) => ({
+      id: 'flow-seed-' + (index + 1),
+      name: tpl.name,
+      desc: tpl.desc,
+      tag: tpl.tag || '',
+      nodes: clone(tpl.nodes),
+      edges: clone(tpl.edges),
+      createdAt: nowIso(),
+      updatedAt: nowIso(),
+    }));
+    writeJson(FLOWS_FILE, flows);
+  }
+  return flows;
+}
+function saveFlows(flows) {
+  writeJson(FLOWS_FILE, flows);
+}
+function loadTemplates() {
+  if (!fs.existsSync(TPL_DIR)) return [];
+  return fs.readdirSync(TPL_DIR)
+    .filter((name) => name.toLowerCase().endsWith('.json'))
+    .sort()
+    .map((name) => {
+      const tpl = readJson(path.join(TPL_DIR, name), null);
+      if (!tpl || !Array.isArray(tpl.nodes)) return null;
+      return { id: path.basename(name, '.json'), name: tpl.name || path.basename(name, '.json'), desc: tpl.desc || '', tag: tpl.tag || '', nodes: tpl.nodes, edges: tpl.edges || [] };
+    })
+    .filter(Boolean);
+}
+function loadCases() {
+  if (!fs.existsSync(CASE_DIR)) return [];
+  return fs.readdirSync(CASE_DIR)
+    .filter((name) => name.toLowerCase().endsWith('.json'))
+    .sort()
+    .map((name) => {
+      const item = readJson(path.join(CASE_DIR, name), null);
+      if (!item || !item.data) return null;
+      return {
+        id: item.id || path.basename(name, '.json'),
+        name: item.name || '未命名案例',
+        tag: item.tag || '',
+        brief: item.brief || '',
+        selfPay: item.data.selfPay,
+        expectedType: item.expectedType || '',
+        data: item.data,
+      };
+    })
+    .filter(Boolean);
+}
+
+function normalizeFlow(input) {
+  const nodes = (Array.isArray(input.nodes) ? input.nodes : [])
+    .filter((n) => n && NODE_TYPES[n.type])
+    .map((n, index) => ({
+      id: text(n.id) || 'n' + (index + 1),
+      type: n.type,
+      title: text(n.title) || NODE_TYPES[n.type].name,
+      x: Number(n.x) || 80 + (index % 4) * 300,
+      y: Number(n.y) || 80 + Math.floor(index / 4) * 160,
+      config: n.config && typeof n.config === 'object' ? n.config : {},
+    }));
+  const ids = new Set(nodes.map((n) => n.id));
+  const edges = (Array.isArray(input.edges) ? input.edges : [])
+    .filter((e) => e && ids.has(e.from) && ids.has(e.to) && e.from !== e.to)
+    .map((e, index) => ({ id: text(e.id) || 'e' + (index + 1), from: e.from, to: e.to }));
+  return { nodes, edges };
+}
+
+/* ---------------------------------------------------------------- 运行引擎 */
+
+const RUNS = new Map();
+
+function orderNodes(flow) {
+  const nodes = flow.nodes || [];
+  const edges = flow.edges || [];
+  const map = new Map(nodes.map((n) => [n.id, n]));
+  const indegree = new Map(nodes.map((n) => [n.id, 0]));
+  const next = new Map(nodes.map((n) => [n.id, []]));
+  for (const edge of edges) {
+    if (!map.has(edge.from) || !map.has(edge.to)) continue;
+    next.get(edge.from).push(edge.to);
+    indegree.set(edge.to, indegree.get(edge.to) + 1);
+  }
+  const start = nodes.find((n) => n.type === 'start') || nodes.find((n) => indegree.get(n.id) === 0) || nodes[0];
+  const seen = new Set();
+  const order = [];
+  const queue = start ? [start] : [];
+  while (queue.length) {
+    const node = queue.shift();
+    if (!node || seen.has(node.id)) continue;
+    seen.add(node.id);
+    order.push(node);
+    for (const id of next.get(node.id) || []) {
+      const child = map.get(id);
+      if (child && !seen.has(child.id)) queue.push(child);
+    }
+  }
+  for (const node of nodes) if (!seen.has(node.id)) order.push(node);
+  return order;
+}
+
+function pushIssues(run, node, issues) {
+  for (const issue of issues || []) run.issues.push({ nodeId: node.id, node: node.title, text: issue });
+}
+
+async function executeNode(run, node, settings) {
+  const def = NODE_TYPES[node.type];
+  const startedAt = Date.now();
+  const env = { settings, cases: loadCases() };
+  let result;
+  try {
+    result = (await def.run(run.context, node.config || {}, env)) || {};
+  } catch (error) {
+    result = { status: 'error', summary: '节点执行失败', issues: [error.message || String(error)] };
+  }
+  const issues = result.issues || [];
+  pushIssues(run, node, issues);
+  const step = {
+    nodeId: node.id,
+    type: node.type,
+    title: node.title || def.name,
+    status: result.status || (issues.length ? 'warning' : 'done'),
+    summary: result.summary || '',
+    fields: result.fields || [],
+    issues,
+    note: result.note || '',
+    output: result.output || null,
+    startedAt,
+    ms: Date.now() - startedAt,
+  };
+  run.steps.push(step);
+  if (result.status === 'waiting') {
+    run.status = 'paused';
+    run.pausedStep = step.nodeId;
+    return false;
+  }
+  if (step.status === 'error') run.status = 'error';
+  if (issues.length && node.config && node.config.haltOnIssue) {
+    run.status = 'blocked';
+    return false;
+  }
+  return true;
+}
+
+function verdictFor(run) {
+  if (run.status === 'error') return { level: 'error', title: '流程中断', text: (run.issues[0] && run.issues[0].text) || '有节点执行失败。' };
+  if (run.status === 'blocked') {
+    return { level: 'warning', title: '流程已暂停', text: run.issues.length ? `按设置暂停：${run.issues[0].text}` : '检查节点发现阻断问题，按设置暂停。' };
+  }
+  const type = run.context.vars.caseType || run.context.case.caseType || '未判断';
+  if (run.issues.length) {
+    return { level: 'warning', title: '需要人工处理', text: `共 ${run.issues.length} 项问题，处理后再保存提交。` };
+  }
+  return { level: 'ok', title: '资料核查通过', text: `建议按「${type}」处理；保存和提交仍由本人在理赔系统里完成。` };
+}
+
+async function advance(run, settings) {
+  const nodes = run._nodes;
+  while (run.index < nodes.length) {
+    const node = nodes[run.index];
+    run.index += 1;
+    const canContinue = await executeNode(run, node, settings);
+    if (!canContinue) break;
+  }
+  if (run.status === 'running') {
+    if (run.index >= nodes.length) {
+      run.status = 'done';
+      run.endedAt = nowIso();
+      run.verdict = verdictFor(run);
+    }
+  } else if (run.status !== 'paused') {
+    run.endedAt = run.endedAt || nowIso();
+    run.verdict = run.verdict || verdictFor(run);
+  }
+  persistRuns();
+}
+
+function publicRun(run) {
+  return {
+    id: run.id,
+    flowId: run.flowId,
+    flowName: run.flowName,
+    caseId: run.caseId,
+    caseName: run.caseName,
+    status: run.status,
+    steps: run.steps.map((s) => ({ ...s, output: s.output && s.output.case ? undefined : s.output })),
+    issues: run.issues,
+    verdict: run.verdict || null,
+    vars: run.context.vars,
+    startedAt: run.startedAt,
+    endedAt: run.endedAt || null,
+    pausedStep: run.pausedStep || null,
+  };
+}
+
+const HISTORY = [];
+function persistRuns() {
+  const recent = Array.from(RUNS.values())
+    .sort((a, b) => b.startedAt - a.startedAt)
+    .slice(0, 30)
+    .map((run) => ({
+      id: run.id,
+      flowName: run.flowName,
+      caseName: run.caseName,
+      status: run.status,
+      issues: run.issues.length,
+      startedAt: run.startedAt,
+      endedAt: run.endedAt || null,
+    }));
+  writeJson(RUNS_FILE, recent);
+}
+function recentRuns() {
+  const saved = readJson(RUNS_FILE, []);
+  return Array.isArray(saved) ? saved.slice(0, 8) : [];
+}
+
+async function startRun({ flow, caseId }) {
+  const cases = loadCases();
+  const caseItem = cases.find((c) => c.id === caseId) || cases[0];
+  if (!caseItem) throw new Error('案例库是空的，请先添加一个案例');
+  const normalized = normalizeFlow(flow);
+  if (!normalized.nodes.length) throw new Error('流程里还没有节点');
+  const ordered = orderNodes(normalized);
+  const run = {
+    id: uid('run'),
+    flowId: flow.id || '',
+    flowName: flow.name || '未命名流程',
+    caseId: caseItem.id,
+    caseName: caseItem.name,
+    status: 'running',
+    steps: [],
+    issues: [],
+    order: ordered.map((n) => n.id),
+    _nodes: ordered,
+    index: 0,
+    context: null,
+    startedAt: nowIso(),
+    verdict: null,
+  };
+  // 让 ctx.issues 与 run.issues 共用同一个数组，节点里能读能写
+  run.context = {
+    case: clone(caseItem.data),
+    policy: clone(caseItem.data.policy || {}),
+    invoices: clone(caseItem.data.invoices || []),
+    vars: {},
+    issues: run.issues,
+  };
+  RUNS.set(run.id, run);
+  await advance(run, readSettings());
+  return publicRun(run);
+}
+
+/* ---------------------------------------------------------------- HTTP 工具 */
+
+function sendJson(res, status, data) {
+  const body = JSON.stringify(data);
+  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Content-Length': Buffer.byteLength(body), 'Cache-Control': 'no-store' });
+  res.end(body);
+}
+function readBody(req) {
+  return new Promise((resolve, reject) => {
+    let body = '';
+    req.on('data', (chunk) => {
+      body += chunk;
+      if (body.length > 8_000_000) reject(new Error('请求太大'));
+    });
+    req.on('end', () => {
+      try {
+        resolve(body ? JSON.parse(body) : {});
+      } catch (error) {
+        reject(error);
+      }
+    });
+    req.on('error', reject);
+  });
+}
+function safeJoin(base, urlPath) {
+  const clean = decodeURIComponent(urlPath.split('?')[0]).replace(/^\/+/, '');
+  const target = path.resolve(base, clean);
+  return target.startsWith(path.resolve(base)) ? target : null;
+}
+function serveFile(res, file) {
+  fs.readFile(file, (error, data) => {
+    if (error) {
+      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('not found');
+      return;
+    }
+    const mime = {
+      '.html': 'text/html; charset=utf-8',
+      '.css': 'text/css; charset=utf-8',
+      '.js': 'text/javascript; charset=utf-8',
+      '.json': 'application/json; charset=utf-8',
+      '.png': 'image/png',
+      '.jpg': 'image/jpeg',
+      '.jpeg': 'image/jpeg',
+      '.webp': 'image/webp',
+      '.svg': 'image/svg+xml',
+      '.ico': 'image/x-icon',
+    };
+    res.writeHead(200, { 'Content-Type': mime[path.extname(file).toLowerCase()] || 'application/octet-stream', 'Cache-Control': 'no-store' });
+    res.end(data);
+  });
+}
+
+function capabilities() {
+  const items = [
+    { name: '网页读取 / 案件采集', detail: '总助手 + 网页办事员', file: path.join(ROOT, '..', '总助手', '总助手.exe') },
+    { name: '保单与客户资料采集', detail: '采集保单资料.py', file: path.join(ROOT, '..', '总助手', '规则', '采集保单资料.py') },
+    { name: '职业代码规则库', detail: '职业代码表.json（2,087 条）', file: path.join(ROOT, '..', '总助手', '规则', '职业代码表.json') },
+    { name: '本地文字识别', detail: 'RapidOCR', file: 'C:\\Users\\qzy\\Tools\\rapidocr' },
+    { name: '影像整理', detail: '影像整理.exe', file: path.join(ROOT, '..', '..', '影像整理', '影像整理.exe') },
+    { name: '台账自动填写', detail: '自动填表 18版', file: path.join(ROOT, '..', '..', '自动填表', '18版', 'CaseClipboardAssistant.exe') },
+    { name: '飞书通知 / 桌面助手', detail: 'ddg.exe', file: path.join(ROOT, '..', '..', '小狗桌面图片', 'build', 'ddg.exe') },
+  ];
+  return items.map((item) => {
+    let exists = false;
+    try { exists = fs.existsSync(item.file); } catch (error) { exists = false; }
+    return { ...item, exists };
+  });
+}
+
+/* ---------------------------------------------------------------- AI 生成流程 */
+
+function extractJson(raw) {
+  const match = String(raw || '').match(/\{[\s\S]*\}/);
+  if (!match) throw new Error('模型没有返回 JSON');
+  return JSON.parse(match[0]);
+}
+
+async function generateFlow(idea, settings) {
+  const catalog = CATALOG.map((item) => `- ${item.type}（${item.name}）：${item.desc}`).join('\n');
+  const system = `你是「自动理赔搭建平台」的流程设计助手。根据老板的一句话需求，设计一条可执行的理赔自动化流程。
+可用节点类型如下（type 必须完全一致）：
+${catalog}
+
+输出要求：
+1. 只输出一个 JSON 对象，不要 markdown 代码块，不要解释。
+2. 结构：{"name":"流程名","desc":"一句话说明","nodes":[{"id":"n1","type":"start","title":"...", "x":80,"y":80,"config":{}}],"edges":[{"from":"n1","to":"n2"}]}
+3. 必须从 start 开始、以 end 结束，按直线顺序连接，不要分支。
+4. 节点坐标按从左到右、从上到下排成每行 4 个，间距 x+300、y+150。
+5. config 只填节点需要的字段；不确定就用默认值或空对象。
+6. 流程要符合真实理赔初审：读取案件和保单 → 核对 → 判断 → 人工确认 → 生成台账/通知。`;
+  const answer = await callModel(settings, [
+    { role: 'system', content: system },
+    { role: 'user', content: `老板的需求：${idea}` },
+  ], 0.2);
+  const data = extractJson(answer);
+  const flow = normalizeFlow({ nodes: data.nodes, edges: data.edges });
+  if (!flow.nodes.length) throw new Error('模型生成的流程里没有可用节点');
+  return { name: data.name || 'AI 生成的流程', desc: data.desc || '', tag: 'AI 生成', nodes: flow.nodes, edges: flow.edges };
+}
+
+/* ---------------------------------------------------------------- 路由 */
+
+const server = http.createServer(async (req, res) => {
+  const url = new URL(req.url, `http://127.0.0.1:${PORT}`);
+  const pathname = url.pathname;
+  try {
+    if (pathname === '/api/health') return sendJson(res, 200, { ok: true, port: PORT });
+
+    if (pathname === '/api/bootstrap' && req.method === 'GET') {
+      return sendJson(res, 200, {
+        flows: loadFlows().map((flow) => ({ ...flow, nodeCount: flow.nodes.length })),
+        templates: loadTemplates(),
+        cases: loadCases().map((c) => ({ id: c.id, name: c.name, tag: c.tag, brief: c.brief, selfPay: c.selfPay, expectedType: c.expectedType })),
+        modules: loadModules(),
+        settings: readSettings(),
+        catalog: CATALOG,
+        capabilities: capabilities(),
+        recentRuns: recentRuns(),
+      });
+    }
+
+    if (pathname === '/api/flows' && req.method === 'POST') {
+      const body = await readBody(req);
+      const flows = loadFlows();
+      const flow = normalizeFlow(body);
+      const record = { id: uid('flow'), name: text(body.name) || '未命名流程', desc: text(body.desc), tag: text(body.tag), ...flow, createdAt: nowIso(), updatedAt: nowIso() };
+      flows.push(record);
+      saveFlows(flows);
+      return sendJson(res, 200, { ok: true, flow: record });
+    }
+
+    const flowMatch = pathname.match(/^\/api\/flows\/([^/]+)$/);
+    if (flowMatch) {
+      const flows = loadFlows();
+      const index = flows.findIndex((f) => f.id === flowMatch[1]);
+      if (index < 0) return sendJson(res, 404, { ok: false, error: '没有这个流程' });
+      if (req.method === 'PUT') {
+        const body = await readBody(req);
+        const normalized = normalizeFlow(body);
+        flows[index] = { ...flows[index], name: text(body.name) || flows[index].name, desc: body.desc == null ? flows[index].desc : text(body.desc), ...normalized, updatedAt: nowIso() };
+        saveFlows(flows);
+        return sendJson(res, 200, { ok: true, flow: flows[index] });
+      }
+      if (req.method === 'DELETE') {
+        flows.splice(index, 1);
+        saveFlows(flows);
+        return sendJson(res, 200, { ok: true });
+      }
+      return sendJson(res, 200, { ok: true, flow: flows[index] });
+    }
+
+    if (pathname === '/api/agent/memory') {
+      if (req.method === 'GET') return sendJson(res, 200, { ok: true, text: readAgentMemory() });
+      if (req.method === 'PUT' || req.method === 'POST') {
+        const body = await readBody(req);
+        const memory = String(body.text || '').slice(0, 20000);
+        if (memory.trim()) fs.writeFileSync(AGENT_MEMORY_FILE, memory, 'utf8');
+        else fs.rmSync(AGENT_MEMORY_FILE, { force: true });
+        return sendJson(res, 200, { ok: true, text: memory });
+      }
+      if (req.method === 'DELETE') {
+        fs.rmSync(AGENT_MEMORY_FILE, { force: true });
+        return sendJson(res, 200, { ok: true, text: '' });
+      }
+    }
+
+    if (pathname === '/api/agent/tasks' && req.method === 'GET') {
+      return sendJson(res, 200, { ok: true, tasks: recentAgentTasks() });
+    }
+
+    if (pathname === '/api/agent/tasks' && req.method === 'POST') {
+      const body = await readBody(req);
+      const goal = text(body.goal);
+      if (!goal) return sendJson(res, 400, { ok: false, error: '先写一个任务目标' });
+      const runAt = text(body.runAt);
+      const images = (Array.isArray(body.images) ? body.images : [])
+        .filter((item) => item && typeof item.url === 'string' && item.url.startsWith('/api/chat-image/'))
+        .slice(0, 3)
+        .map((item) => ({ url: item.url, name: text(item.name) || path.basename(item.url) }));
+      const task = createAgentTask(goal, { runAt: runAt || null, images });
+      return sendJson(res, 200, { ok: true, task });
+    }
+
+    const agentExportMatch = pathname.match(/^\/api\/agent\/tasks\/([^/]+)\/export$/);
+    if (agentExportMatch && req.method === 'GET') {
+      const task = AGENT_TASKS.get(decodeURIComponent(agentExportMatch[1]));
+      if (!task) return sendJson(res, 404, { ok: false, error: '没有这个任务' });
+      const lines = [
+        `# Agent 任务：${task.goal}`,
+        '',
+        `- 状态：${task.status}`,
+        `- 创建：${task.createdAt || ''}`,
+        `- 更新：${task.updatedAt || ''}`,
+        `- 父子：${task.parentId || '无'}`,
+        '',
+        '## 结果',
+        '',
+        task.answer || '（暂无结果）',
+        '',
+        '## 步骤',
+        '',
+      ];
+      (task.steps || []).forEach((step, index) => {
+        const time = step.time || '';
+        if (step.type === 'tool') {
+          lines.push(`${index + 1}. [${time}] 工具 ${step.name || ''}：${step.label || ''}`);
+          if (step.args && Object.keys(step.args).length) lines.push('   `' + JSON.stringify(step.args).slice(0, 800) + '`');
+        } else {
+          lines.push(`${index + 1}. [${time}] ${step.type || '记录'}：${step.text || ''}`);
+        }
+      });
+      return sendJson(res, 200, { ok: true, markdown: lines.join('\n') });
+    }
+
+    const agentTaskMatch = pathname.match(/^\/api\/agent\/tasks\/([^/]+)$/);
+    if (agentTaskMatch && req.method === 'GET') {
+      const task = AGENT_TASKS.get(decodeURIComponent(agentTaskMatch[1]));
+      if (!task) return sendJson(res, 404, { ok: false, error: '没有这个任务' });
+      return sendJson(res, 200, { ok: true, task });
+    }
+
+    const agentContinueMatch = pathname.match(/^\/api\/agent\/tasks\/([^/]+)\/continue$/);
+    if (agentContinueMatch && req.method === 'POST') {
+      const task = AGENT_TASKS.get(decodeURIComponent(agentContinueMatch[1]));
+      if (!task) return sendJson(res, 404, { ok: false, error: '没有这个任务' });
+      if (['queued', 'running'].includes(task.status)) return sendJson(res, 400, { ok: false, error: '任务还在执行，不能继续' });
+      const previous = task.answer || '（上一阶段没有输出）';
+      task.status = 'queued';
+      task.cancelRequested = false;
+      task.updatedAt = nowIso();
+      saveAgentTasks();
+      enqueueAgentTask(task, { continueFrom: previous });
+      return sendJson(res, 200, { ok: true, task });
+    }
+
+    const agentCancelMatch = pathname.match(/^\/api\/agent\/tasks\/([^/]+)\/cancel$/);
+    if (agentCancelMatch && req.method === 'POST') {
+      const task = AGENT_TASKS.get(decodeURIComponent(agentCancelMatch[1]));
+      if (!task) return sendJson(res, 404, { ok: false, error: '没有这个任务' });
+      const timer = AGENT_TIMERS.get(task.id);
+      if (timer) { clearTimeout(timer); AGENT_TIMERS.delete(task.id); }
+      task.cancelRequested = true;
+      if (['queued', 'scheduled'].includes(task.status)) {
+        task.status = 'cancelled';
+        task.answer = '已停止。';
+        task.updatedAt = nowIso();
+        saveAgentTasks();
+      }
+      return sendJson(res, 200, { ok: true, task });
+    }
+
+    if (pathname === '/api/chat/upload' && req.method === 'POST') {
+      const body = await readBody(req);
+      try {
+        const saved = saveChatImage(body.dataUrl);
+        return sendJson(res, 200, { ok: true, ...saved });
+      } catch (error) {
+        return sendJson(res, 400, { ok: false, error: error.message });
+      }
+    }
+
+    if (pathname === '/api/modules/order' && req.method === 'PUT') {
+      const body = await readBody(req);
+      const ids = Array.isArray(body.ids) ? body.ids : [];
+      const modules = loadModules();
+      const map = new Map(modules.map((item) => [item.id, item]));
+      const ordered = [];
+      for (const id of ids) {
+        const mod = map.get(id);
+        if (mod) { ordered.push(mod); map.delete(id); }
+      }
+      for (const mod of modules) if (!ordered.includes(mod)) ordered.push(mod);
+      saveModules(ordered);
+      return sendJson(res, 200, { ok: true, modules: ordered });
+    }
+
+    const moduleChatMatch = pathname.match(/^\/api\/modules\/([^/]+)\/chat$/);
+    if (moduleChatMatch && req.method === 'POST') {
+      const mod = loadModules().find((item) => item.id === decodeURIComponent(moduleChatMatch[1]));
+      if (!mod) return sendJson(res, 404, { ok: false, error: '没有这个模块' });
+      const body = await readBody(req);
+      const history = (Array.isArray(body.messages) ? body.messages : [])
+        .filter((item) => item && ['user', 'assistant', 'me', 'emp'].includes(item.role))
+        .slice(-10)
+        .map((item) => ({ role: item.role === 'me' ? 'user' : item.role === 'emp' ? 'assistant' : item.role, content: text(item.content || item.text) }))
+        .filter((item) => item.content);
+      const question = text(body.question) || (history.filter((item) => item.role === 'user').slice(-1)[0] || {}).content || '';
+      if (!question) return sendJson(res, 400, { ok: false, error: '先写一句要问的' });
+      const settings = readSettings();
+      const imageItems = (Array.isArray(body.images) ? body.images : [])
+        .slice(0, 3)
+        .map((item) => ({ url: text(item.url), name: text(item.name) }))
+        .filter((item) => item.url.startsWith('/api/chat-image/'));
+      const imageData = [];
+      for (const image of imageItems) {
+        const file = path.join(CHAT_IMAGE_DIR, path.basename(image.url));
+        if (!fs.existsSync(file)) continue;
+        const ext = path.extname(file).toLowerCase();
+        const mime = ext === '.png' ? 'image/png' : ext === '.webp' ? 'image/webp' : 'image/jpeg';
+        imageData.push({ name: image.name, url: `data:${mime};base64,${fs.readFileSync(file).toString('base64')}` });
+      }
+
+      const isCoordinator = COORDINATOR_RE.test(mod.name || '');
+      if (isCoordinator) {
+        const modules = loadModules();
+        const flows = loadFlows();
+        const system = coordinatorSystem(mod, modules, flows);
+        if (settings.key && settings.enabled) {
+          try {
+            const result = await coordinatorChat(settings, system, history, imageData);
+            if (result.answer && result.answer !== '模型没有返回内容') {
+              return sendJson(res, 200, {
+                ok: true,
+                answer: result.answer,
+                local: false,
+                coordinator: true,
+                actions: result.actions,
+              });
+            }
+          } catch (error) {
+            try {
+              const fallbackMessages = [{ role: 'system', content: system }, ...history.map((item) => ({ ...item }))];
+              if (imageData.length) {
+                const last = fallbackMessages[fallbackMessages.length - 1];
+                if (last && last.role === 'user') {
+                  fallbackMessages[fallbackMessages.length - 1] = {
+                    role: 'user',
+                    content: [
+                      { type: 'text', text: String(last.content || '') },
+                      ...imageData.map((image) => ({ type: 'image_url', image_url: { url: image.url } })),
+                    ],
+                  };
+                }
+              }
+              const answer = await callModel(settings, fallbackMessages, 0.4, settings.imageModel || settings.textModel);
+              return sendJson(res, 200, {
+                ok: true,
+                answer,
+                local: false,
+                coordinator: true,
+                actions: [],
+                note: `工具调用失败：${error.message}。先按平台汇总回答。`,
+              });
+            } catch (fallbackError) {
+              return sendJson(res, 200, {
+                ok: true,
+                answer: localCoordinatorAnswer(question, modules, flows),
+                local: true,
+                coordinator: true,
+                actions: [],
+                note: `工具调用失败：${error.message}。先用本地汇总回答。`,
+              });
+            }
+          }
+        }
+        return sendJson(res, 200, {
+          ok: true,
+          answer: localCoordinatorAnswer(question, modules, flows),
+          local: true,
+          coordinator: true,
+          actions: [],
+          note: '还没有启用云端模型，先本地汇总。',
+        });
+      }
+
+      const context = {
+        name: mod.name, summary: mod.summary, status: mod.status, progress: mod.progress,
+        stage: mod.stage, current: mod.current, done: mod.done, issues: mod.issues, directions: mod.directions,
+      };
+      const platformLine = loadModules().map((item) => `${item.name} ${Number(item.progress) || 0}% ${item.status}`).join('；');
+      const baseSystem = `你是「自动理赔搭建平台」里的模块调试助手，正在帮助一位理赔业务人员调试「${mod.name}」模块。用户不懂代码。
+平台模块：${platformLine}
+模块资料：${JSON.stringify(context, null, 2)}
+回答要求：中文口语，简短；先给结论，最多 2 条建议，总字数不超过 120 字。不要用 Markdown，不要加粗，不要写标题，不要长篇解释。不要编造已经接好的能力；不确定就直说。`;
+
+      let visionError = '';
+      if (settings.key && settings.enabled && imageData.length) {
+        const userContent = [
+          { type: 'text', text: question },
+          ...imageData.map((image) => ({ type: 'image_url', image_url: { url: image.url } })),
+        ];
+        const visionHistory = history.map((item) => ({ ...item }));
+        if (visionHistory.length && visionHistory[visionHistory.length - 1].role === 'user') {
+          visionHistory[visionHistory.length - 1] = { role: 'user', content: userContent };
+        } else {
+          visionHistory.push({ role: 'user', content: userContent });
+        }
+        try {
+          const answer = await callModel(
+            settings,
+            [{ role: 'system', content: `${baseSystem}\n用户会直接发图片，请先看图片再回答，不要假设有 OCR 文字。` }, ...visionHistory],
+            0.4,
+            settings.imageModel || settings.textModel
+          );
+          if (answer && answer !== '模型没有返回内容') {
+            return sendJson(res, 200, { ok: true, answer, local: false, vision: true });
+          }
+          visionError = '模型没有返回内容';
+        } catch (error) {
+          visionError = error.message || String(error);
+        }
+      }
+
+      const ocrTexts = [];
+      let imageError = '';
+      for (const image of imageItems) {
+        const file = path.join(CHAT_IMAGE_DIR, path.basename(image.url));
+        if (!fs.existsSync(file)) { imageError = '图片文件不存在'; continue; }
+        const ocr = await runOcr(file);
+        if (ocr.ok && ocr.text) ocrTexts.push(ocr.text);
+        else if (ocr.error) imageError = ocr.error;
+      }
+      let answerLocal = localModuleAnswer(mod, question, settings);
+      if (ocrTexts.length) answerLocal += `\n\n图片里读到：${ocrTexts.join(' / ').slice(0, 300)}`;
+      if (!settings.key || !settings.enabled) {
+        return sendJson(res, 200, {
+          ok: true,
+          answer: answerLocal,
+          local: true,
+          note: imageItems.length && !ocrTexts.length ? '图片收到，但本地没读出文字；可以把关键内容打字发我。' : undefined,
+        });
+      }
+      const imageContext = imageItems.length
+        ? `用户发来 ${imageItems.length} 张图片。${ocrTexts.length ? '本地识别到的文字：\n' + ocrTexts.join('\n---\n').slice(0, 4000) : '本地没有读出文字。'}`
+        : '';
+      const system = imageContext ? `${baseSystem}\n${imageContext}` : baseSystem;
+      try {
+        const answer = await callModel(settings, [{ role: 'system', content: system }, ...history], 0.4);
+        return sendJson(res, 200, {
+          ok: true,
+          answer,
+          local: false,
+          note: imageItems.length ? `图片直读失败${visionError ? `（${visionError}）` : ''}，已改用本地识别文字回答。` : undefined,
+        });
+      } catch (error) {
+        return sendJson(res, 200, {
+          ok: true,
+          answer: answerLocal,
+          local: true,
+          note: `模型调用失败：${error.message}。先用本地说明回答。`,
+        });
+      }
+    }
+
+    if (pathname === '/api/modules' && req.method === 'POST') {
+      const body = await readBody(req);
+      const name = text(body.name);
+      if (!name) return sendJson(res, 400, { ok: false, error: '先填模块名称' });
+      const modules = loadModules();
+      const mod = {
+        id: 'module-' + Date.now().toString(36) + crypto.randomBytes(2).toString('hex'),
+        name,
+        icon: 'grid',
+        status: ['待接入', '进行中', '已接入'].includes(body.status) ? body.status : '待接入',
+        progress: Math.max(0, Math.min(100, toNumber(body.progress))),
+        stage: text(body.stage) || '第 1 步 / 共 1 步',
+        summary: text(body.summary),
+        current: text(body.current) || '刚添加，还没有填写当前情况。',
+        done: [],
+        issues: [],
+        directions: [],
+        actions: [],
+        createdAt: nowIso(),
+      };
+      modules.push(mod);
+      saveModules(modules);
+      return sendJson(res, 200, { ok: true, module: mod, modules });
+    }
+
+    const moduleMatch = pathname.match(/^\/api\/modules\/([^/]+)$/);
+    if (moduleMatch && req.method === 'DELETE') {
+      const modules = loadModules();
+      const index = modules.findIndex((item) => item.id === decodeURIComponent(moduleMatch[1]));
+      if (index < 0) return sendJson(res, 404, { ok: false, error: '没有这个模块' });
+      const removed = modules.splice(index, 1)[0];
+      saveModules(modules);
+      return sendJson(res, 200, { ok: true, removed: removed.id, modules });
+    }
+    if (moduleMatch && req.method === 'PUT') {
+      const modules = loadModules();
+      const mod = modules.find((item) => item.id === decodeURIComponent(moduleMatch[1]));
+      if (!mod) return sendJson(res, 404, { ok: false, error: '没有这个模块' });
+      const body = await readBody(req);
+      if (['待接入', '进行中', '已接入'].includes(body.status)) mod.status = body.status;
+      if (body.progress != null) mod.progress = Math.max(0, Math.min(100, toNumber(body.progress)));
+      if (body.stage != null) mod.stage = text(body.stage);
+      if (body.current != null) mod.current = text(body.current);
+      mod.updatedAt = nowIso();
+      saveModules(modules);
+      return sendJson(res, 200, { ok: true, module: mod });
+    }
+
+    if (pathname === '/api/cases' && req.method === 'POST') {
+      const body = await readBody(req);
+      const name = text(body.name);
+      if (!name) return sendJson(res, 400, { ok: false, error: '先填案例名称' });
+      const id = 'case-' + Date.now().toString(36);
+      const policyIn = body.policy && typeof body.policy === 'object' ? body.policy : {};
+      const invoices = (Array.isArray(body.invoices) ? body.invoices : [])
+        .map((item) => ({
+          no: text(item.no),
+          date: text(item.date),
+          item: text(item.item),
+          amount: toNumber(item.amount),
+        }))
+        .filter((item) => item.no || item.item || item.amount);
+      const caseData = {
+        caseNo: text(body.caseNo) || id,
+        insured: text(body.insured),
+        applicant: text(body.applicant),
+        agent: text(body.agent),
+        caseType: text(body.caseType) || '简易案件',
+        claimType: text(body.claimType) || '意外医疗',
+        hospital: text(body.hospital),
+        occupation: text(body.occupation),
+        occupationCode: text(body.occupationCode),
+        workUnit: text(body.workUnit),
+        address: text(body.address),
+        gender: text(body.gender),
+        birthDate: text(body.birthDate),
+        accidentDate: text(body.accidentDate),
+        selfPay: toNumber(body.selfPay),
+        policy: {
+          policyNo: text(policyIn.policyNo),
+          holder: text(policyIn.holder),
+          insured: text(policyIn.insured) || text(body.insured),
+          agent: text(policyIn.agent),
+          occupation: text(policyIn.occupation),
+          workUnit: text(policyIn.workUnit),
+          address: text(policyIn.address),
+          riderName: text(policyIn.riderName) || '意外伤害医疗',
+          status: text(policyIn.status) || '有效',
+          startDate: text(policyIn.startDate),
+          endDate: text(policyIn.endDate),
+        },
+        invoices,
+        images: { count: toNumber(body.imageCount), unreadable: toNumber(body.unreadable) },
+      };
+      const record = {
+        id,
+        name,
+        tag: text(body.tag) || '自定义',
+        brief: text(body.brief),
+        expectedType: text(body.expectedType),
+        data: caseData,
+      };
+      fs.writeFileSync(path.join(CASE_DIR, `${Date.now()}-${id}.json`), JSON.stringify(record, null, 2), 'utf8');
+      return sendJson(res, 200, {
+        ok: true,
+        case: { id, name, tag: record.tag, brief: record.brief, selfPay: caseData.selfPay, expectedType: record.expectedType },
+      });
+    }
+
+    const caseMatch = pathname.match(/^\/api\/cases\/([^/]+)$/);
+    if (caseMatch && req.method === 'DELETE') {
+      const targetId = decodeURIComponent(caseMatch[1]);
+      for (const file of fs.readdirSync(CASE_DIR)) {
+        if (!file.toLowerCase().endsWith('.json')) continue;
+        const item = readJson(path.join(CASE_DIR, file), null);
+        if (item && item.id === targetId) {
+          fs.unlinkSync(path.join(CASE_DIR, file));
+          return sendJson(res, 200, { ok: true });
+        }
+      }
+      return sendJson(res, 404, { ok: false, error: '没有这个案例' });
+    }
+
+    if (pathname === '/api/runs' && req.method === 'POST') {
+      const body = await readBody(req);
+      let flow = body.flow;
+      if (!flow && body.flowId) flow = loadFlows().find((f) => f.id === body.flowId);
+      if (!flow) return sendJson(res, 400, { ok: false, error: '没有找到要运行的流程' });
+      const run = await startRun({ flow, caseId: body.caseId });
+      return sendJson(res, 200, { ok: true, run });
+    }
+
+    const runMatch = pathname.match(/^\/api\/runs\/([^/]+)\/continue$/);
+    if (runMatch && req.method === 'POST') {
+      const run = RUNS.get(runMatch[1]);
+      if (!run) return sendJson(res, 404, { ok: false, error: '这次运行已经结束或服务重启过' });
+      if (run.status !== 'paused') return sendJson(res, 400, { ok: false, error: '流程现在不在等待确认状态' });
+      const body = await readBody(req);
+      const action = body.action === 'skip' ? 'skip' : 'continue';
+      const waiting = run.steps.find((s) => s.nodeId === run.pausedStep);
+      if (waiting) {
+        waiting.status = action === 'skip' ? 'skipped' : 'done';
+        waiting.summary = action === 'skip' ? '人工跳过确认' : '人工已确认，继续执行';
+        waiting.ms = Date.now();
+      }
+      run.pausedStep = null;
+      run.status = 'running';
+      await advance(run, readSettings());
+      return sendJson(res, 200, { ok: true, run: publicRun(run) });
+    }
+
+    if (pathname === '/api/settings' && req.method === 'POST') {
+      const body = await readBody(req);
+      return sendJson(res, 200, { ok: true, settings: writeSettings(body) });
+    }
+    if (pathname === '/api/settings/test' && req.method === 'POST') {
+      const body = await readBody(req);
+      const settings = { ...readSettings(), ...body };
+      const endpoint = String(settings.endpoint || '').replace(/\/+$/, '');
+      const model = normalizeModel(settings.textModel, 'deepseek-flash');
+      if (!settings.key) return sendJson(res, 200, { ok: false, detail: '还没有填写密钥' });
+      try {
+        const response = await fetch(endpoint + '/chat/completions', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${settings.key}` },
+          body: JSON.stringify({
+            model,
+            messages: [{ role: 'user', content: 'ping' }],
+            max_tokens: 8,
+            stream: false,
+          }),
+          signal: AbortSignal.timeout(20000),
+        });
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) {
+          return sendJson(res, 200, {
+            ok: false,
+            httpStatus: response.status,
+            model,
+            detail: data.error?.message || data.message || `HTTP ${response.status}`,
+          });
+        }
+        if (!Array.isArray(data.choices) || !data.choices.length) {
+          return sendJson(res, 200, {
+            ok: false,
+            httpStatus: response.status,
+            model,
+            detail: data.error?.message || '接口返回格式不对，没有 choices',
+          });
+        }
+        return sendJson(res, 200, { ok: true, model, detail: `模型 ${model} 可用` });
+      } catch (error) {
+        const message = error.name === 'TimeoutError' ? '连接超时（20 秒）' : (error.message || String(error));
+        return sendJson(res, 200, { ok: false, model, detail: message });
+      }
+    }
+
+    if (pathname === '/api/ai/flow' && req.method === 'POST') {
+      const body = await readBody(req);
+      const idea = text(body.idea);
+      if (!idea) return sendJson(res, 400, { ok: false, error: '请先写一句需求' });
+      const settings = readSettings();
+      if (!settings.key || !settings.enabled) return sendJson(res, 400, { ok: false, error: '请先在设置里填写 API 密钥并启用云端模型' });
+      const flow = await generateFlow(idea, settings);
+      return sendJson(res, 200, { ok: true, flow });
+    }
+
+    if (pathname === '/api/runs/recent' && req.method === 'GET') {
+      return sendJson(res, 200, { runs: recentRuns() });
+    }
+
+    if (pathname === '/api/export/flow' && req.method === 'GET') {
+      const id = url.searchParams.get('id') || '';
+      const flow = loadFlows().find((f) => f.id === id);
+      if (!flow) return sendJson(res, 404, { ok: false, error: '没有这个流程' });
+      const body = JSON.stringify(flow, null, 2);
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Content-Disposition': `attachment; filename="flow-${id}.json"` });
+      return res.end(body);
+    }
+
+    if (pathname.startsWith('/api/chat-image/')) {
+      const name = path.basename(decodeURIComponent(pathname));
+      return serveFile(res, path.join(CHAT_IMAGE_DIR, name));
+    }
+
+    if (pathname === '/' || pathname === '/index.html') return serveFile(res, path.join(WEB, 'index.html'));
+    const file = safeJoin(WEB, pathname);
+    if (!file) return sendJson(res, 404, { ok: false, error: 'not found' });
+    return serveFile(res, file);
+  } catch (error) {
+    return sendJson(res, 500, { ok: false, error: error.message || String(error) });
+  }
+});
+
+server.listen(PORT, '127.0.0.1', () => {
+  console.log(`CLAIMS STUDIO running at http://127.0.0.1:${PORT}`);
+  loadFlows();
+  loadAgentTasks();
+});

@@ -1,0 +1,11 @@
+{
+	"dependencies": {
+		"diff": "^9.0.0",
+		"docx": "^9.15.4",
+		"isomorphic-git": "^1.44.16",
+		"mammoth": "^1.13.0",
+		"pdf-parse": "^2.4.5",
+		"playwright-core": "^1.65.1",
+		"xlsx": "^0.18.5"
+	}
+}

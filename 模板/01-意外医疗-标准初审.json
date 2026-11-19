@@ -1,0 +1,36 @@
+{
+  "name": "意外医疗理赔 · 标准初审",
+  "desc": "读案件与保单，比对两层资料，核对险种、职业、地址、票款，判断普通/简易，人工确认后生成台账和通知。",
+  "tag": "标准",
+  "nodes": [
+    { "id": "n1", "type": "start", "title": "新案件进入", "x": 80, "y": 60, "config": { "note": "新案件进入" } },
+    { "id": "n2", "type": "read_case", "title": "读取案件", "x": 400, "y": 60, "config": { "source": "case" } },
+    { "id": "n3", "type": "read_policy", "title": "读取保单", "x": 720, "y": 60, "config": { "source": "case" } },
+    { "id": "n4", "type": "compare", "title": "两层信息比对", "x": 1040, "y": 60, "config": { "compareFields": ["name", "agent", "occupation"], "haltOnIssue": false } },
+    { "id": "n5", "type": "policy_check", "title": "险种与保险期间", "x": 1040, "y": 210, "config": { "riderKeyword": "意外伤害医疗", "statusKeyword": "有效", "haltOnIssue": false } },
+    { "id": "n6", "type": "occupation_check", "title": "职业合理性", "x": 720, "y": 210, "config": { "checkAge": true, "checkWorkUnit": true, "haltOnIssue": false } },
+    { "id": "n7", "type": "address_check", "title": "地址详细度", "x": 400, "y": 210, "config": { "minLength": 6, "haltOnIssue": false } },
+    { "id": "n8", "type": "invoice_ocr", "title": "票据识别", "x": 80, "y": 210, "config": { "source": "case" } },
+    { "id": "n9", "type": "invoice_check", "title": "票款核对", "x": 80, "y": 360, "config": { "tolerance": 0.01, "checkDuplicate": true, "haltOnIssue": false } },
+    { "id": "n10", "type": "classify", "title": "普通 / 简易判断", "x": 400, "y": 360, "config": { "threshold": 4500, "highLabel": "普通案件", "lowLabel": "简易案件" } },
+    { "id": "n11", "type": "human_confirm", "title": "人工确认", "x": 720, "y": 360, "config": { "title": "初审结论确认", "note": "核对各节点结论后继续；保存和提交仍由你在理赔系统里操作。", "checklist": "资料是否一致\n案件类型是否正确\n是否需要补件\n是否已核对影像和票据" } },
+    { "id": "n12", "type": "ledger", "title": "生成台账行", "x": 1040, "y": 360, "config": { "columns": ["caseNo", "insured", "caseType", "claimType", "hospital", "selfPay", "agent"], "clipboard": true } },
+    { "id": "n13", "type": "notify", "title": "飞书通知", "x": 1040, "y": 510, "config": { "template": "【理赔进度】{{insured}}（{{caseNo}}）已按{{caseType}}处理，自付金额 {{selfPay}} 元。{{issuesText}}", "send": false } },
+    { "id": "n14", "type": "end", "title": "结束", "x": 720, "y": 510, "config": { "note": "检查完成，等待人工保存和提交" } }
+  ],
+  "edges": [
+    { "id": "e1", "from": "n1", "to": "n2" },
+    { "id": "e2", "from": "n2", "to": "n3" },
+    { "id": "e3", "from": "n3", "to": "n4" },
+    { "id": "e4", "from": "n4", "to": "n5" },
+    { "id": "e5", "from": "n5", "to": "n6" },
+    { "id": "e6", "from": "n6", "to": "n7" },
+    { "id": "e7", "from": "n7", "to": "n8" },
+    { "id": "e8", "from": "n8", "to": "n9" },
+    { "id": "e9", "from": "n9", "to": "n10" },
+    { "id": "e10", "from": "n10", "to": "n11" },
+    { "id": "e11", "from": "n11", "to": "n12" },
+    { "id": "e12", "from": "n12", "to": "n13" },
+    { "id": "e13", "from": "n13", "to": "n14" }
+  ]
+}

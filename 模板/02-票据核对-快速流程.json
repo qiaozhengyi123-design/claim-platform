@@ -1,0 +1,22 @@
+{
+  "name": "票据与自付 · 快速核对",
+  "desc": "只跑票据识别、票款核对和普通/简易判断，适合先快速看金额和重复票。",
+  "tag": "快速",
+  "nodes": [
+    { "id": "n1", "type": "start", "title": "开始核对", "x": 80, "y": 60, "config": { "note": "开始核对" } },
+    { "id": "n2", "type": "invoice_ocr", "title": "票据识别", "x": 400, "y": 60, "config": { "source": "case" } },
+    { "id": "n3", "type": "invoice_check", "title": "票款核对", "x": 720, "y": 60, "config": { "tolerance": 0.01, "checkDuplicate": true, "haltOnIssue": false } },
+    { "id": "n4", "type": "classify", "title": "普通 / 简易判断", "x": 1040, "y": 60, "config": { "threshold": 4500, "highLabel": "普通案件", "lowLabel": "简易案件" } },
+    { "id": "n5", "type": "human_confirm", "title": "人工确认", "x": 1040, "y": 210, "config": { "title": "金额确认", "note": "核对票据合计和自付金额是否一致。", "checklist": "票据合计是否正确\n是否有重复票\n案件类型是否正确" } },
+    { "id": "n6", "type": "ledger", "title": "生成台账行", "x": 720, "y": 210, "config": { "columns": ["caseNo", "insured", "caseType", "selfPay", "date"], "clipboard": true } },
+    { "id": "n7", "type": "end", "title": "结束", "x": 400, "y": 210, "config": { "note": "金额核对完成，等待人工处理" } }
+  ],
+  "edges": [
+    { "id": "e1", "from": "n1", "to": "n2" },
+    { "id": "e2", "from": "n2", "to": "n3" },
+    { "id": "e3", "from": "n3", "to": "n4" },
+    { "id": "e4", "from": "n4", "to": "n5" },
+    { "id": "e5", "from": "n5", "to": "n6" },
+    { "id": "e6", "from": "n6", "to": "n7" }
+  ]
+}

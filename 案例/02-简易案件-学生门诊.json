@@ -1,0 +1,43 @@
+{
+  "id": "case-simple",
+  "name": "简易案件 · 学生门诊",
+  "tag": "简易",
+  "brief": "自付 1260.30 元，业务员不一致、地址不详细",
+  "expectedType": "简易案件",
+  "data": {
+    "caseNo": "LA202611180002",
+    "insured": "李小雨",
+    "applicant": "李建国",
+    "agent": "王强",
+    "caseType": "普通案件",
+    "claimType": "意外医疗",
+    "hospital": "郑州市中原区秦岭路社区卫生服务中心",
+    "occupation": "一般学生",
+    "occupationCode": "2090114",
+    "workUnit": "郑州市第三中学",
+    "address": "郑州市中原区秦岭路",
+    "gender": "女",
+    "birthDate": "2011-03-02",
+    "accidentDate": "2026-09-20",
+    "selfPay": 1260.3,
+    "policy": {
+      "policyNo": "P2024031500876",
+      "holder": "李建国",
+      "insured": "李小雨",
+      "agent": "王蔷",
+      "occupation": "一般学生",
+      "workUnit": "郑州市第三中学",
+      "address": "郑州市中原区秦岭路12号院",
+      "riderName": "意外伤害医疗",
+      "status": "有效",
+      "startDate": "2024-01-01",
+      "endDate": "2035-12-31"
+    },
+    "invoices": [
+      { "no": "FP101", "date": "2026-09-20", "item": "门诊诊查费", "amount": 60.3 },
+      { "no": "FP102", "date": "2026-09-20", "item": "清创缝合", "amount": 700 },
+      { "no": "FP103", "date": "2026-09-22", "item": "换药及药品", "amount": 500 }
+    ],
+    "images": { "count": 6, "unreadable": 0 }
+  }
+}
