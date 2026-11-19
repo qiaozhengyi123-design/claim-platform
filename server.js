@@ -1453,6 +1453,23 @@ async function toolPyDiagnostics(args) {
   };
 }
 
+async function toolUiaAction(args) {
+  const windowTitle = text(args.window || args.title);
+  const action = text(args.action || 'list');
+  if (!windowTitle) return { ok: false, error: '缺少窗口标题' };
+  const script = path.join(ROOT, '源码', 'UIA工具.ps1');
+  if (!fs.existsSync(script)) return { ok: false, error: '缺少 UIA 工具脚本' };
+  const shell = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  const parameters = [shell, '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script, '-WindowTitle', windowTitle, '-Action', action];
+  if (args.automationId) parameters.push('-AutomationId', text(args.automationId));
+  if (args.name) parameters.push('-Name', text(args.name));
+  if (args.value !== undefined) parameters.push('-Value', text(args.value));
+  const result = await runProcess(parameters[0], parameters.slice(1), ROOT, 60000);
+  let parsed = null;
+  try { parsed = JSON.parse(result.stdout.trim()); } catch (error) { return { ok: false, error: 'UIA 输出解析失败', output: result.stdout.slice(0, 4000), stderr: result.stderr.slice(0, 2000) }; }
+  return parsed;
+}
+
 async function toolDevAcceptance() {
   const shell = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
   const script = path.join(ROOT, '源码', '开发验收.ps1');
@@ -2868,6 +2885,24 @@ const COORDINATOR_TOOLS = [
   {
     type: 'function',
     function: {
+      name: 'uia_action',
+      description: '用 Windows UI Automation 列出控件、调用按钮、读取/设置控件值；不依赖前台键盘焦点',
+      parameters: {
+        type: 'object',
+        properties: {
+          window: { type: 'string' },
+          action: { type: 'string', enum: ['list', 'invoke', 'get', 'set'] },
+          automationId: { type: 'string' },
+          name: { type: 'string' },
+          value: { type: 'string' },
+        },
+        required: ['window', 'action'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
       name: 'desktop_key',
       description: '按一个键，例如 enter、tab、esc、f5',
       parameters: {
@@ -3353,6 +3388,11 @@ async function executeCoordinatorTool(name, args, context = {}) {
     toolLog(name, { title: args.title }, result);
     return result;
   }
+  if (name === 'uia_action') {
+    const result = await toolUiaAction(args);
+    toolLog(name, { window: args.window, action: args.action, automationId: args.automationId, name: args.name }, { ok: result.ok, count: result.count, error: result.error });
+    return result;
+  }
   if (name === 'desktop_key') {
     return toolDesktop('key', args);
   }
@@ -3442,6 +3482,7 @@ function toolActionLabel(name, result) {
   if (name === 'desktop_type') return `输入了 ${result.length || 0} 个字符`;
   if (name === 'desktop_set_text') return `写入控件 ${result.length || 0} 个字符`;
   if (name === 'desktop_close') return `关闭窗口：${result.title || ''}`;
+  if (name === 'uia_action') return `UIA ${result.action || ''}：${result.count || 0} 个控件`;
   if (name === 'desktop_key') return `按键：${result.key || ''}`;
   if (name === 'desktop_hotkey') return `组合键：${(result.keys || []).join('+')}`;
   if (name === 'desktop_scroll') return `滚动 ${result.amount || 0}`;
@@ -3555,7 +3596,7 @@ function permissionDenied(name, permissions) {
   if (!permissions.shell && name === 'run_command') return '权限已关闭 shell，不能执行命令';
   if (!permissions.gitCommit && name === 'git_commit') return '权限已关闭 gitCommit，不能提交';
   if (!permissions.write && ['write_file', 'delete_path', 'write_spreadsheet', 'write_docx'].includes(name)) return '权限已关闭 write，不能写文件';
-  if (!permissions.desktop && ['desktop_click', 'desktop_type', 'desktop_key', 'desktop_hotkey', 'desktop_scroll', 'desktop_activate', 'desktop_set_text', 'desktop_close'].includes(name)) return '权限已关闭 desktop，不能操作鼠标键盘';
+  if (!permissions.desktop && ['desktop_click', 'desktop_type', 'desktop_key', 'desktop_hotkey', 'desktop_scroll', 'desktop_activate', 'desktop_set_text', 'desktop_close', 'uia_action'].includes(name)) return '权限已关闭 desktop，不能操作鼠标键盘';
   return '';
 }
 function appendAgentMemory(text) {
@@ -3565,7 +3606,7 @@ function appendAgentMemory(text) {
 }
 
 const AGENT_SYSTEM = `你叫「我」，是用户自己的本地通用 Agent，运行在用户的 Windows 电脑上。目标是把用户交代的事情真正做完，不是只给建议。
-你可以使用工具：list_directory、search_files、read_file、write_file、delete_path、run_command、repo_map、find_symbols、outline_file、find_references、ts_intel、run_checks、code_diagnostics、py_diagnostics、review_changes、dev_acceptance、list_tools、permission_status、permission_set、list_skills、use_skill、audit_recent、audit_replay、git_status、git_diff、git_commit、git_remote、git_push、github_pr、runtime_diagnostics、node_debug、node_debug_stop、ocr_image、read_spreadsheet、write_spreadsheet、read_docx、write_docx、read_pdf、ocr_pdf、web_search、fetch_url，可以用浏览器打开网页、读页面、点击、填写、下拉、上传文件、下载文件、等待、切换标签页、截图、执行页面脚本，还可以截桌面、切窗口、点鼠标、输入文字、按快捷键，也可以查看和修改本平台的模块、运行流程。任务可以拆成两三个独立子任务时，用 spawn_subagent 派子代理并行做，再用 subagent_wait 收结果；需要延迟执行时用 schedule_task；多个独立任务可以一次用 run_workflow 并行跑。
+你可以使用工具：list_directory、search_files、read_file、write_file、delete_path、run_command、repo_map、find_symbols、outline_file、find_references、ts_intel、run_checks、code_diagnostics、py_diagnostics、review_changes、dev_acceptance、list_tools、permission_status、permission_set、list_skills、use_skill、audit_recent、audit_replay、git_status、git_diff、git_commit、git_remote、git_push、github_pr、runtime_diagnostics、node_debug、node_debug_stop、ocr_image、read_spreadsheet、write_spreadsheet、read_docx、write_docx、read_pdf、ocr_pdf、web_search、fetch_url，可以用浏览器打开网页、读页面、点击、填写、下拉、上传文件、下载文件、等待、切换标签页、截图、执行页面脚本，还可以截桌面、切窗口、点鼠标、输入文字、按快捷键，以及用 UIA 列出/调用控件；也可以查看和修改本平台的模块、运行流程。任务可以拆成两三个独立子任务时，用 spawn_subagent 派子代理并行做，再用 subagent_wait 收结果；需要延迟执行时用 schedule_task；多个独立任务可以一次用 run_workflow 并行跑。
 用户可能随任务发图片，先看图片内容再决定动作。
 需要长期记住的用户偏好或规则，调用 remember；每次开始任务时先参考用户长期记忆。
 全盘路径都可以操作；覆盖已有文件或删除前会自动备份到 数据/文件备份，操作会记录在 数据/文件操作日志.txt。
