@@ -3661,6 +3661,21 @@ const COORDINATOR_TOOLS = [
   {
     type: 'function',
     function: {
+      name: 'memory_maintain',
+      description: '整理长期记忆：去重、可选清理过期条目；默认只预览不改',
+      parameters: {
+        type: 'object',
+        properties: {
+          dryRun: { type: 'boolean' },
+          dedupe: { type: 'boolean' },
+          expireDays: { type: 'number' },
+        },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
       name: 'recall',
       description: '读取本地长期记忆',
       parameters: { type: 'object', properties: {} },
@@ -4816,6 +4831,7 @@ async function executeCoordinatorTool(name, args, context = {}) {
     return result;
   }
   if (name === 'memory_search') return toolMemorySearch(args);
+  if (name === 'memory_maintain') return toolMemoryMaintain(args);
   if (name === 'recall') {
     return { ok: true, memory: readAgentMemory().slice(0, 4000) };
   }
@@ -5076,6 +5092,7 @@ function toolActionLabel(name, result) {
   if (name === 'run_command') return `执行了命令：${String(result.command || '').slice(0, 60)}`;
   if (name === 'remember') return '已写入长期记忆';
   if (name === 'memory_search') return `记忆匹配 ${result.count || 0} 条`;
+  if (name === 'memory_maintain') return `记忆整理：${result.dryRun ? '预览' : '已写回'}，移除 ${result.removed || 0} 条`;
   if (name === 'recall') return '读取了长期记忆';
   if (name === 'ocr_image') return `识别了 ${result.path || ''} 的文字（${String(result.text || '').length} 字）`;
   if (name === 'browser_open') return `打开了 ${result.url || ''}：${result.title || ''}`;
@@ -5237,8 +5254,9 @@ function permissionDenied(name, permissions) {
 }
 function appendAgentMemory(text, kind = '') {
   const tag = kind ? `[${String(kind).trim()}] ` : '';
-  const line = `- [${today()}] ${tag}${String(text || '').trim()}`;
-  if (!line.trim()) return;
+  const clean = String(text || '').replace(/\s+/g, ' ').trim();
+  const line = `- [${today()}] ${tag}${clean}`;
+  if (!clean) return;
   try { fs.appendFileSync(AGENT_MEMORY_FILE, line + '\n', 'utf8'); } catch (error) { /* ignore */ }
 }
 
@@ -5283,6 +5301,33 @@ function recordStuck(task, reason, nextActions = []) {
   const nextText = actions.length ? `下一步动作：\n${actions.map((item) => '- ' + item).join('\n')}` : '下一步：先补信息或换方法，再继续。';
   try { appendAgentMemory(`任务「${String(task.goal || '').slice(0, 120)}」卡住：${String(reason).slice(0, 500)}`, 'lesson'); } catch (error) { /* ignore */ }
   try { appendHandoffSnapshot(task, `卡住：${String(reason).slice(0, 800)}\n${nextText}`); } catch (error) { /* ignore */ }
+}
+
+function toolMemoryMaintain(args) {
+  const dryRun = args.dryRun !== false;
+  const expireDays = Math.max(0, Math.min(3650, Number(args.expireDays) || 0));
+  let raw = '';
+  try { raw = fs.readFileSync(AGENT_MEMORY_FILE, 'utf8'); } catch (error) { return { ok: false, error: '读不到长期记忆' }; }
+  const lines = raw.split(/\r?\n/);
+  const seen = new Set();
+  const kept = [];
+  const removed = [];
+  const cutoff = expireDays ? Date.now() - expireDays * 24 * 60 * 60 * 1000 : 0;
+  for (const line of lines) {
+    const match = line.match(/^-\s*\[(\d{4}-\d{2}-\d{2})\]\s*(.*)$/);
+    if (!match) { kept.push(line); continue; }
+    const text = match[2].trim();
+    const key = text.toLowerCase().replace(/\s+/g, ' ');
+    const old = cutoff && new Date(match[1] + 'T00:00:00').getTime() < cutoff;
+    if (old) { removed.push({ reason: '过期', line }); continue; }
+    if (args.dedupe !== false && seen.has(key)) { removed.push({ reason: '重复', line }); continue; }
+    seen.add(key);
+    kept.push(line);
+  }
+  if (!dryRun) {
+    try { backupTarget(AGENT_MEMORY_FILE); fs.writeFileSync(AGENT_MEMORY_FILE, kept.join('\n'), 'utf8'); } catch (error) { return { ok: false, error: String(error.message || error) }; }
+  }
+  return { ok: true, dryRun, removed: removed.length, removedItems: removed.slice(0, 20), remaining: kept.filter((line) => /^-\s*\[/.test(line)).length, file: AGENT_MEMORY_FILE };
 }
 
 function toolHandoffRead(args) {
@@ -5344,7 +5389,7 @@ function toolMemorySearch(args) {
 }
 
 const AGENT_SYSTEM = `你叫「我」，是用户自己的本地通用 Agent，运行在用户的 Windows 电脑上。目标是把用户交代的事情真正做完，不是只给建议。
-你可以使用工具：list_directory、search_files、read_file、write_file、delete_path、run_command、repo_map、find_symbols、outline_file、find_references、ts_intel、run_checks、run_tests、code_diagnostics、py_diagnostics、review_changes、dev_acceptance、list_tools、permission_status、permission_set、list_skills、use_skill、skill_install、skill_run、remember、memory_search、audit_recent、audit_replay、handoff_update、handoff_read、handoff_resume、git_status、git_diff、git_commit、git_remote、git_push、github_pr、github_actions、claims_status、claims_rules、claims_configure、claims_open、claims_snapshot、claims_review、claims_review_batch、claims_report、claims_compare、claims_decision、task_report、task_archive、maintenance、webapp_smoke、runtime_diagnostics、node_debug、node_debug_stop、plan_set、plan_update、plan_get、plan_revise、report_blocked、ocr_image、read_spreadsheet、write_spreadsheet、read_docx、write_docx、read_pdf、ocr_pdf、web_search、fetch_url，可以用浏览器打开网页、读页面、点击、填写、下拉、上传文件、下载文件、等待、切换标签页、截图、执行页面脚本，还可以截桌面、切窗口、点鼠标、输入文字、按快捷键，以及用 UIA 列出/调用控件；也可以查看和修改本平台的模块、运行流程。任务可以拆成两三个独立子任务时，用 spawn_subagent 派子代理并行做，再用 subagent_wait 收结果；需要延迟执行时用 schedule_task；多个独立任务可以一次用 run_workflow 并行跑；要执行者+审查者协作时用 run_team。skill_run 缺依赖时先看 nativeAlternatives，优先用平台已有工具，不够再安装。
+你可以使用工具：list_directory、search_files、read_file、write_file、delete_path、run_command、repo_map、find_symbols、outline_file、find_references、ts_intel、run_checks、run_tests、code_diagnostics、py_diagnostics、review_changes、dev_acceptance、list_tools、permission_status、permission_set、list_skills、use_skill、skill_install、skill_run、remember、memory_search、memory_maintain、audit_recent、audit_replay、handoff_update、handoff_read、handoff_resume、git_status、git_diff、git_commit、git_remote、git_push、github_pr、github_actions、claims_status、claims_rules、claims_configure、claims_open、claims_snapshot、claims_review、claims_review_batch、claims_report、claims_compare、claims_decision、task_report、task_archive、maintenance、webapp_smoke、runtime_diagnostics、node_debug、node_debug_stop、plan_set、plan_update、plan_get、plan_revise、report_blocked、ocr_image、read_spreadsheet、write_spreadsheet、read_docx、write_docx、read_pdf、ocr_pdf、web_search、fetch_url，可以用浏览器打开网页、读页面、点击、填写、下拉、上传文件、下载文件、等待、切换标签页、截图、执行页面脚本，还可以截桌面、切窗口、点鼠标、输入文字、按快捷键，以及用 UIA 列出/调用控件；也可以查看和修改本平台的模块、运行流程。任务可以拆成两三个独立子任务时，用 spawn_subagent 派子代理并行做，再用 subagent_wait 收结果；需要延迟执行时用 schedule_task；多个独立任务可以一次用 run_workflow 并行跑；要执行者+审查者协作时用 run_team。skill_run 缺依赖时先看 nativeAlternatives，优先用平台已有工具，不够再安装。
 用户可能随任务发图片，先看图片内容再决定动作。
 需要长期记住的用户偏好或规则，调用 remember；每次开始任务时先参考用户长期记忆；用户纠正你时，用 remember 记下教训（kind=lesson）。
 上下文快满、任务要跨对话继续时，先调用 handoff_update 把完成项和下一步写进 会话继承.md；新任务开始时先看 handoff_read 的最近快照；用户说“继续上次任务”时用 handoff_resume 创建续做任务，但恢复出的任务不要再次调用它。
