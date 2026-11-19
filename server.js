@@ -5122,9 +5122,25 @@ function toolRetryCount(name) {
   return /^(read_file|list_directory|grep|glob|find_symbols|find_references|web_search|fetch_url|web_fetch|read_pdf|read_docx|read_spreadsheet|memory_search|recall)$/.test(name) ? 1 : 0;
 }
 
+function stableJson(value) {
+  if (value == null || typeof value !== 'object') return JSON.stringify(value);
+  if (Array.isArray(value)) return '[' + value.map(stableJson).join(',') + ']';
+  return '{' + Object.keys(value).sort().map((key) => JSON.stringify(key) + ':' + stableJson(value[key])).join(',') + '}';
+}
+
+function toolJournalKey(name, args) {
+  const sideEffects = /^(write_file|delete_path|edit|git_commit|git_push|claims_decision|claims_configure|skill_install|skill_prune)$/;
+  return sideEffects.test(name) ? name + ':' + stableJson(args || {}) : '';
+}
+
 async function executeCoordinatorTool(name, args, context = {}, options = {}) {
   const timeoutMs = Math.max(1000, Math.min(600000, Number(options.timeoutMs) || toolTimeoutMs(name)));
   const retries = Number.isFinite(Number(options.retries)) ? Math.max(0, Math.min(3, Number(options.retries))) : toolRetryCount(name);
+  const task = context && context.task;
+  const journalKey = task ? toolJournalKey(name, args) : '';
+  if (journalKey && task.toolJournal && task.toolJournal[journalKey]) {
+    return { ...task.toolJournal[journalKey], replayed: true };
+  }
   let lastError = '';
   for (let attempt = 0; attempt <= retries; attempt += 1) {
     let timer = null;
@@ -5136,6 +5152,14 @@ async function executeCoordinatorTool(name, args, context = {}, options = {}) {
         }),
       ]);
       if (timer) clearTimeout(timer);
+      if (journalKey && result && result.ok !== false) {
+        task.toolJournal = task.toolJournal || {};
+        task.toolJournal[journalKey] = result;
+        const keys = Object.keys(task.toolJournal);
+        if (keys.length > 30) delete task.toolJournal[keys[0]];
+        task.updatedAt = nowIso();
+        saveAgentTasks();
+      }
       return result;
     } catch (error) {
       if (timer) clearTimeout(timer);
