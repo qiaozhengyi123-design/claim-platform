@@ -9027,6 +9027,21 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, { ok: true, markdown: lines.join('\n') });
     }
 
+    if (pathname === '/api/agent/tasks/archive' && req.method === 'GET') {
+      const q = text(url.searchParams.get('q')).toLowerCase();
+      const rows = readArchivedTasks()
+        .filter((task) => !q || String(task.goal || '').toLowerCase().includes(q) || String(task.id || '').toLowerCase().includes(q))
+        .slice(-60)
+        .map((task) => ({ id: task.id, goal: task.goal, status: task.status, createdAt: task.createdAt, updatedAt: task.updatedAt, archiveFile: task.archiveFile }));
+      return sendJson(res, 200, { ok: true, count: rows.length, tasks: rows });
+    }
+
+    const archiveRestoreMatch = pathname.match(/^\/api\/agent\/tasks\/archive\/([^/]+)\/restore$/);
+    if (archiveRestoreMatch && req.method === 'POST') {
+      const result = toolTaskArchive({ action: 'restore', id: decodeURIComponent(archiveRestoreMatch[1]) });
+      return sendJson(res, result.ok ? 200 : 400, result);
+    }
+
     const agentArchiveMatch = pathname.match(/^\/api\/agent\/tasks\/([^/]+)\/archive$/);
     if (agentArchiveMatch && req.method === 'POST') {
       const task = AGENT_TASKS.get(decodeURIComponent(agentArchiveMatch[1]));

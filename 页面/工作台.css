@@ -608,6 +608,11 @@ body { font-family: "Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI", sans-se
 .agent-history-tools { display: flex; gap: 8px; margin-bottom: 10px; }
 .agent-history-tools input, .agent-history-tools select { min-width: 0; padding: 7px 9px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: var(--text); font-size: 11px; }
 .agent-history-tools input { flex: 1; }
+.archive-list { display: flex; flex-direction: column; gap: 8px; max-height: 52vh; overflow: auto; }
+.archive-row { display: flex; align-items: center; gap: 12px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 9px; background: var(--surface); }
+.archive-main { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 4px; }
+.archive-main strong { font-size: 12px; overflow-wrap: anywhere; }
+.archive-main span { color: var(--muted); font-size: 10.5px; }
 .agent-history-row {
   display: flex;
   align-items: center;
