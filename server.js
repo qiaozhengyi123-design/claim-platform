@@ -3708,8 +3708,10 @@ const COORDINATOR_TOOLS = [
       parameters: {
         type: 'object',
         properties: {
-          action: { type: 'string', enum: ['list', 'restore'] },
+          action: { type: 'string', enum: ['list', 'restore', 'cleanup'] },
           index: { type: 'number' },
+          keep: { type: 'number' },
+          confirm: { type: 'boolean' },
         },
       },
     },
@@ -5139,7 +5141,10 @@ function toolActionLabel(name, result) {
   if (name === 'memory_maintain') return `记忆整理：${result.dryRun ? '预览' : '已写回'}，移除 ${result.removed || 0} 条`;
   if (name === 'memory_conflicts') return `P1 冲突候选：${(result.candidates || []).length} 对`;
   if (name === 'memory_edit') return `记忆编辑：${result.dryRun ? '预览' : '已写回'}，匹配 ${result.matched || 0} 条`;
-  if (name === 'memory_restore') return result.restored ? `记忆已恢复：${result.from || ''}` : `记忆备份：${result.count || 0} 个`;
+  if (name === 'memory_restore') {
+    if (result.old) return `记忆备份清理：${result.old.length} 个候选${result.dryRun ? '预览' : '已处理'}`;
+    return result.restored ? `记忆已恢复：${result.from || ''}` : `记忆备份：${result.count || 0} 个`;
+  }
   if (name === 'recall') return '读取了长期记忆';
   if (name === 'ocr_image') return `识别了 ${result.path || ''} 的文字（${String(result.text || '').length} 字）`;
   if (name === 'browser_open') return `打开了 ${result.url || ''}：${result.title || ''}`;
@@ -5382,6 +5387,17 @@ function memoryBackups() {
 function toolMemoryRestore(args) {
   const action = text(args.action || 'list');
   const backups = memoryBackups();
+  if (action === 'cleanup') {
+    const keep = Math.max(1, Math.min(1000, Number(args.keep) || 10));
+    const old = backups.slice(0, Math.max(0, backups.length - keep));
+    const deleted = [];
+    if (args.confirm) {
+      for (const item of old) {
+        try { fs.rmSync(item.file, { force: true }); deleted.push(item.name); } catch (error) { /* ignore */ }
+      }
+    }
+    return { ok: true, dryRun: !args.confirm, keep, total: backups.length, old: old.map((item) => item.name), deleted, dir: BACKUP_DIR };
+  }
   if (action === 'list') {
     return { ok: true, count: backups.length, backups: backups.slice(-10).map((item) => ({ name: item.name, size: item.size })), dir: BACKUP_DIR };
   }
