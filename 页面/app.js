@@ -649,7 +649,7 @@
           : '大脑：本地模型（DSH 接口待接）';
         brainEl.title = brain.note || '';
       }
-      if (tools) tools.textContent = `工具：${product.toolCount || 0} 个 · 任务：${product.taskCount || 0} 个`;
+      if (tools) tools.textContent = `工具：${product.toolCount || 0} 个 · 能力路由：${product.capabilities ? product.capabilities.count || 0 : 0} 条 · 任务：${product.taskCount || 0} 个`;
     } catch (error) {
       const brainEl = $('#agentProductBrain');
       if (brainEl) brainEl.textContent = '大脑：状态读取失败';

@@ -51,6 +51,25 @@ const AGENT_ALERT_LOG_FILE = path.join(DATA, 'Agent告警日志.jsonl');
 const AGENT_ALERT_FIX_PENDING = path.join(DATA, 'Agent告警修复待确认.json');
 const BRAIN_CONFIG_FILE = path.join(DATA, '大脑配置.json');
 const DEFAULT_BRAIN_CONFIG = { mode: 'local', name: '本地模型', endpoint: '', note: 'DSH 作为大脑的桥接配置；未填 endpoint 时用本地模型' };
+const CAPABILITY_ROUTES = [
+  { id: 'files', name: '文件读写/搜索', owner: 'local-first', localTools: ['read_file', 'write_file', 'edit', 'glob', 'grep', 'list_directory', 'search_files'], dshTools: ['read', 'write', 'edit', 'glob', 'grep'], note: '文件直接在本机读写，快且保留备份' },
+  { id: 'command', name: '命令执行', owner: 'local-first', localTools: ['run_command'], dshTools: ['pwsh'], note: '本地命令留在本地；需要 DSH 沙箱时才转' },
+  { id: 'browser', name: '浏览器/网页操作', owner: 'local', localTools: ['browser_open', 'browser_click', 'browser_type', 'browser_download', 'browser_screenshot'], dshTools: [], note: 'DSH 没有浏览器手脚，必须本地' },
+  { id: 'desktop', name: '桌面/UIA/截图', owner: 'local', localTools: ['desktop_screenshot', 'uia_action', 'desktop_windows'], dshTools: [], note: 'Windows 桌面只能本地做' },
+  { id: 'office', name: 'Office/PDF/OCR', owner: 'local-first', localTools: ['read_docx', 'write_docx', 'read_pdf', 'read_spreadsheet', 'ocr_image', 'ocr_pdf'], dshTools: ['office', 'office-docx', 'office-pdf'], note: '本地原生库优先；复杂排版再转 DSH skill' },
+  { id: 'claims', name: '理赔初审/规则/报告', owner: 'local', localTools: ['claims_review', 'claims_report', 'claims_compare', 'claims_decision', 'claims_drill'], dshTools: [], note: '业务规则和本地数据在本地，不能交出去' },
+  { id: 'memory', name: '长期记忆/交接', owner: 'local', localTools: ['remember', 'recall', 'handoff_update', 'handoff_read', 'handoff_resume'], dshTools: [], note: '跨对话状态保存在本地文件' },
+  { id: 'selfcheck', name: '体检/修复/趋势', owner: 'local', localTools: ['agent_health', 'agent_repair', 'agent_selfcheck', 'agent_dashboard', 'agent_trend'], dshTools: [], note: '本地状态只有本地能准确检查' },
+  { id: 'taskstate', name: '任务状态/回放/审计', owner: 'local', localTools: ['audit_replay', 'task_archive', 'task_report'], dshTools: [], note: '任务记录在本机' },
+  { id: 'websearch', name: '网页搜索/抓取', owner: 'local-first', localTools: ['web_search', 'fetch_url'], dshTools: ['web_search', 'web_fetch'], note: '本地搜索可用；需要 DSH 结果再转' },
+  { id: 'skills', name: 'skill 安装/运行/推荐', owner: 'local-first', localTools: ['skill_install', 'use_skill', 'skill_suggest', 'skill_run'], dshTools: ['skill'], note: '本地下载和执行；DSH 负责编排' },
+  { id: 'schedule', name: '定时/排队', owner: 'local-first', localTools: ['claims_schedule', 'schedule_task'], dshTools: ['schedule_create'], note: '本地任务队列优先' },
+  { id: 'subagents', name: '多代理/复杂协作', owner: 'dsh', localTools: ['spawn_subagent', 'run_team'], dshTools: ['subagent', 'subagent_fork', 'workflow'], note: '本地有基础子代理；复杂树和工作流交 DSH' },
+  { id: 'workflow', name: '工作流编排', owner: 'dsh', localTools: [], dshTools: ['workflow'], note: '跨很多子任务的编排交 DSH' },
+  { id: 'goals', name: '跨轮目标/长期推进', owner: 'dsh', localTools: [], dshTools: ['create_goal', 'update_goal'], note: 'DSH 负责跨轮目标' },
+  { id: 'plugins', name: '插件/MCP/扩展', owner: 'dsh', localTools: [], dshTools: ['plugin_manager', 'cordis_inspect_query'], note: '扩展点交 DSH' },
+  { id: 'context', name: '长上下文/会话管理', owner: 'dsh', localTools: [], dshTools: ['goal', 'session'], note: 'DSH 的上下文管理更成熟' },
+];
 const CLAIMS_PLAN_FILE = path.join(DATA, '理赔演练计划.json');
 const CLAIMS_DRILL_LOG = path.join(DATA, '理赔演练日志.jsonl');
 const SKILL_USAGE_FILE = path.join(DATA, '技能使用.json');
@@ -6805,6 +6824,7 @@ function toolMemorySearch(args) {
 const AGENT_SYSTEM = `你叫「我」，是用户自己的本地通用 Agent，运行在用户的 Windows 电脑上。目标是把用户交代的事情真正做完，不是只给建议。
 你可以使用工具：list_directory、search_files、read_file、write_file、delete_path、run_command、repo_map、find_symbols、outline_file、find_references、ts_intel、run_checks、run_tests、code_diagnostics、py_diagnostics、review_changes、dev_acceptance、list_tools、permission_status、permission_set、list_skills、use_skill、skill_suggest、skill_stats、skill_panel、skill_prune、skill_install、skill_run、skill_create、skill_validate、remember、memory_search、memory_maintain、memory_conflicts、memory_edit、memory_restore、agent_health、agent_repair、agent_selfcheck、agent_dashboard、agent_trend、agent_alert_ack、agent_alert_fix、audit_recent、audit_replay、handoff_update、handoff_read、handoff_resume、git_status、git_diff、git_commit、git_remote、git_push、github_pr、github_actions、claims_status、claims_rules、claims_configure、claims_open、claims_snapshot、claims_review、claims_review_batch、claims_report、claims_index、claims_drill、claims_schedule、claims_compare、claims_decision、task_report、task_archive、maintenance、backup_audit、webapp_smoke、runtime_diagnostics、node_debug、node_debug_stop、plan_set、plan_update、plan_get、plan_revise、report_blocked、ocr_image、read_spreadsheet、write_spreadsheet、read_docx、write_docx、read_pdf、ocr_pdf、web_search、fetch_url，可以用浏览器打开网页、读页面、点击、填写、下拉、上传文件、下载文件、等待、切换标签页、截图、执行页面脚本，还可以截桌面、切窗口、点鼠标、输入文字、按快捷键，以及用 UIA 列出/调用控件；也可以查看和修改本平台的模块、运行流程。任务可以拆成两三个独立子任务时，用 spawn_subagent 派子代理并行做，再用 subagent_wait 收结果；需要延迟执行时用 schedule_task；多个独立任务可以一次用 run_workflow 并行跑；要执行者+审查者协作时用 run_team。skill_run 缺依赖时先看 nativeAlternatives，优先用平台已有工具，不够再安装。
 用户可能随任务发图片，先看图片内容再决定动作。
+本地优先：本地工具能做的先做；本地确实没有的能力，明确说“需要切 DSH 大脑”，不要硬编或假装做过。
 需要长期记住的用户偏好或规则，调用 remember；硬偏好/硬规则用 priority=P1，一般经验 P2，临时进度 P3；每次开始任务时先参考用户长期记忆；用户纠正你时，用 remember 记下教训（kind=lesson）。
 上下文快满、任务要跨对话继续时，先调用 handoff_update 把完成项和下一步写进 会话继承.md；新任务开始时先看 handoff_read 的最近快照；用户说“继续上次任务”时用 handoff_resume 创建续做任务，但恢复出的任务不要再次调用它。
 全盘路径都可以操作；覆盖已有文件或删除前会自动备份到 数据/文件备份，操作会记录在 数据/文件操作日志.txt。
@@ -7130,7 +7150,7 @@ function runDshBrainTask(task, settings) {
     child.stderr.on('data', (chunk) => { stderr += chunk.toString().slice(-3000); });
     child.on('error', (error) => { stderr += '\n' + String(error.message || error); finish(-1); });
     child.on('close', (code) => { if (buffer.trim()) handleLine(buffer); finish(code); });
-    child.stdin.write(task.goal + '\n');
+    child.stdin.write('【能力路由】优先使用 mcp__local_agent__ 开头的本地工具；本地能做的（文件、命令、浏览器、桌面、Office/PDF、理赔、记忆、体检）不要用 DSH 自带工具。只有本地没有合适工具时，才用 DSH 自带工具、子代理或工作流。\n\n任务：' + task.goal + '\n');
     child.stdin.end();
   });
 }
@@ -8493,7 +8513,7 @@ async function handleMcp(req, res) {
         protocolVersion: '2024-11-05',
         capabilities: { tools: {} },
         serverInfo: { name: 'local-agent', version: '1.0.0' },
-        instructions: 'DeepSeek 本地 Agent 的工具口；调工具会真实操作本机，权限保持松，但覆盖/删除会备份。',
+        instructions: '本地优先：能用 mcp__local_agent__* 工具就用本地工具，包括文件、命令、浏览器、桌面、Office/PDF、理赔、记忆、体检；本地没有合适工具时再用 DSH 自带的工具或子代理。真实操作本机，覆盖/删除会备份。',
       },
     });
   }
@@ -8631,10 +8651,22 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, { ok: Boolean(result && result.ok !== false), result });
     }
 
+    if (pathname === '/api/agent/capabilities' && req.method === 'GET') {
+      const counts = CAPABILITY_ROUTES.reduce((acc, item) => {
+        acc[item.owner] = (acc[item.owner] || 0) + 1;
+        return acc;
+      }, {});
+      return sendJson(res, 200, { ok: true, count: CAPABILITY_ROUTES.length, counts, routes: CAPABILITY_ROUTES });
+    }
+
     if (pathname === '/api/agent/product' && req.method === 'GET') {
       const tasks = recentAgentTasks();
       const last = tasks[0] || null;
       const brain = { ...DEFAULT_BRAIN_CONFIG, ...readJson(BRAIN_CONFIG_FILE, {}) };
+      const capabilityCounts = CAPABILITY_ROUTES.reduce((acc, item) => {
+        acc[item.owner] = (acc[item.owner] || 0) + 1;
+        return acc;
+      }, {});
       return sendJson(res, 200, {
         ok: true,
         product: {
@@ -8643,6 +8675,7 @@ const server = http.createServer(async (req, res) => {
           brain,
           toolCount: COORDINATOR_TOOLS.length,
           taskCount: tasks.length,
+          capabilities: { count: CAPABILITY_ROUTES.length, counts: capabilityCounts },
           lastTask: last ? { id: last.id, goal: last.goal, status: last.status, updatedAt: last.updatedAt } : null,
           claims: { connected: false, dryRun: true },
         },
