@@ -47,6 +47,7 @@ const AGENT_HEALTH_HISTORY = path.join(DATA, 'Agent体检历史.jsonl');
 const AGENT_REPAIR_PENDING = path.join(DATA, 'Agent修复待确认.json');
 const CLAIMS_PLAN_FILE = path.join(DATA, '理赔演练计划.json');
 const CLAIMS_DRILL_LOG = path.join(DATA, '理赔演练日志.jsonl');
+const SKILL_USAGE_FILE = path.join(DATA, '技能使用.json');
 const DEFAULT_MAINTENANCE = { taskKeep: 100, archiveKeepDays: 30, backupKeepDays: 30, backupMaxMB: 200, memoryBackupKeep: 10 };
 const AGENT_MEMORY_FILE = path.join(DATA, 'agent记忆.md');
 const AGENT_RULES_FILE = path.join(DATA, 'agent行为准则.md');
@@ -3382,6 +3383,14 @@ const COORDINATOR_TOOLS = [
   {
     type: 'function',
     function: {
+      name: 'skill_stats',
+      description: '统计每个已安装 skill 的使用次数和从未使用项，写 数据/技能使用报告.md',
+      parameters: { type: 'object', properties: {} },
+    },
+  },
+  {
+    type: 'function',
+    function: {
       name: 'skill_install',
       description: '从 GitHub raw / 普通 URL 下载 skill 到 数据/技能；支持 SKILL.md 目录回退',
       parameters: {
@@ -5079,14 +5088,23 @@ async function executeCoordinatorTool(name, args, context = {}) {
     return result;
   }
   if (name === 'list_skills') return toolListSkills();
-  if (name === 'use_skill') return toolUseSkill(args);
+  if (name === 'use_skill') {
+    const result = toolUseSkill(args);
+    if (result.ok) recordSkillUse(result.name || args.name, 'use');
+    return result;
+  }
   if (name === 'skill_install') {
     const result = await toolSkillInstall(args);
     toolLog(name, { url: args.url, repo: args.repo, path: args.path }, { ok: result.ok, name: result.name, error: result.error });
     return result;
   }
-  if (name === 'skill_run') return toolSkillRun(args);
+  if (name === 'skill_run') {
+    const result = await toolSkillRun(args);
+    if (result.ok) recordSkillUse(result.skill || args.name, 'run');
+    return result;
+  }
   if (name === 'skill_suggest') return toolSkillSuggest(args);
+  if (name === 'skill_stats') return toolSkillStats();
   if (name === 'audit_recent') return toolAuditRecent(args);
   if (name === 'audit_replay') return toolAuditReplay(args);
   if (name === 'handoff_update') return toolHandoffUpdate(args);
@@ -5399,6 +5417,7 @@ function toolActionLabel(name, result) {
   if (name === 'skill_install') return `安装了技能「${result.name || ''}」`;
   if (name === 'skill_run') return `运行技能脚本：${result.skill || ''}/${result.script || ''}`;
   if (name === 'skill_suggest') return `推荐技能：${(result.suggestions || []).map((item) => item.name).join('、') || '无'}`;
+  if (name === 'skill_stats') return `技能使用：${result.total || 0} 项，${(result.unused || []).length} 项未用`;
   if (name === 'audit_recent') return `审计日志 ${result.fileLogLines ? result.fileLogLines.length : 0} 行`;
   if (name === 'audit_replay') return `回放任务 ${result.id || ''}：${result.steps ? result.steps.length : 0} 步`;
   if (name === 'handoff_update') return `已更新会话继承：${result.path || ''}`;
@@ -5993,6 +6012,43 @@ function suggestSkills(goal, limit = 3) {
     .slice(0, limit);
 }
 
+function recordSkillUse(name, action = 'use') {
+  const skill = text(name);
+  if (!skill) return;
+  const rows = readJson(SKILL_USAGE_FILE, []);
+  rows.push({ name: skill, action, at: nowIso() });
+  writeJson(SKILL_USAGE_FILE, rows.slice(-1000));
+}
+
+function toolSkillStats() {
+  const skills = skillCatalog();
+  const usage = readJson(SKILL_USAGE_FILE, []);
+  const counts = {};
+  const lastUsed = {};
+  for (const item of usage) {
+    counts[item.name] = (counts[item.name] || 0) + 1;
+    lastUsed[item.name] = item.at;
+  }
+  const rows = skills.map((skill) => ({ name: skill.name, description: skill.description, uses: counts[skill.name] || 0, lastUsed: lastUsed[skill.name] || '' }));
+  const unused = rows.filter((row) => row.uses === 0).map((row) => row.name);
+  const lines = [
+    '# 技能使用报告',
+    '',
+    `生成时间：${nowIso()}`,
+    `已安装：${rows.length} 项；从未使用：${unused.length} 项`,
+    '',
+    '| 技能 | 使用次数 | 最近使用 |',
+    '| --- | --- | --- |',
+    ...rows.map((row) => `| ${row.name} | ${row.uses} | ${row.lastUsed || '-'} |`),
+    '',
+    ...(unused.length ? [`从未使用：${unused.join('、')}`, ''] : []),
+    '> 只统计本地 use_skill / skill_run 调用。',
+  ];
+  const report = path.join(DATA, '技能使用报告.md');
+  fs.writeFileSync(report, lines.join('\n'), 'utf8');
+  return { ok: true, report, rows, unused, total: rows.length };
+}
+
 function toolSkillSuggest(args) {
   const goal = text(args.goal);
   if (!goal) return { ok: false, error: '需要 goal' };
@@ -6116,7 +6172,7 @@ function toolMemorySearch(args) {
 }
 
 const AGENT_SYSTEM = `你叫「我」，是用户自己的本地通用 Agent，运行在用户的 Windows 电脑上。目标是把用户交代的事情真正做完，不是只给建议。
-你可以使用工具：list_directory、search_files、read_file、write_file、delete_path、run_command、repo_map、find_symbols、outline_file、find_references、ts_intel、run_checks、run_tests、code_diagnostics、py_diagnostics、review_changes、dev_acceptance、list_tools、permission_status、permission_set、list_skills、use_skill、skill_suggest、skill_install、skill_run、remember、memory_search、memory_maintain、memory_conflicts、memory_edit、memory_restore、agent_health、agent_repair、agent_selfcheck、audit_recent、audit_replay、handoff_update、handoff_read、handoff_resume、git_status、git_diff、git_commit、git_remote、git_push、github_pr、github_actions、claims_status、claims_rules、claims_configure、claims_open、claims_snapshot、claims_review、claims_review_batch、claims_report、claims_index、claims_drill、claims_schedule、claims_compare、claims_decision、task_report、task_archive、maintenance、webapp_smoke、runtime_diagnostics、node_debug、node_debug_stop、plan_set、plan_update、plan_get、plan_revise、report_blocked、ocr_image、read_spreadsheet、write_spreadsheet、read_docx、write_docx、read_pdf、ocr_pdf、web_search、fetch_url，可以用浏览器打开网页、读页面、点击、填写、下拉、上传文件、下载文件、等待、切换标签页、截图、执行页面脚本，还可以截桌面、切窗口、点鼠标、输入文字、按快捷键，以及用 UIA 列出/调用控件；也可以查看和修改本平台的模块、运行流程。任务可以拆成两三个独立子任务时，用 spawn_subagent 派子代理并行做，再用 subagent_wait 收结果；需要延迟执行时用 schedule_task；多个独立任务可以一次用 run_workflow 并行跑；要执行者+审查者协作时用 run_team。skill_run 缺依赖时先看 nativeAlternatives，优先用平台已有工具，不够再安装。
+你可以使用工具：list_directory、search_files、read_file、write_file、delete_path、run_command、repo_map、find_symbols、outline_file、find_references、ts_intel、run_checks、run_tests、code_diagnostics、py_diagnostics、review_changes、dev_acceptance、list_tools、permission_status、permission_set、list_skills、use_skill、skill_suggest、skill_stats、skill_install、skill_run、remember、memory_search、memory_maintain、memory_conflicts、memory_edit、memory_restore、agent_health、agent_repair、agent_selfcheck、audit_recent、audit_replay、handoff_update、handoff_read、handoff_resume、git_status、git_diff、git_commit、git_remote、git_push、github_pr、github_actions、claims_status、claims_rules、claims_configure、claims_open、claims_snapshot、claims_review、claims_review_batch、claims_report、claims_index、claims_drill、claims_schedule、claims_compare、claims_decision、task_report、task_archive、maintenance、webapp_smoke、runtime_diagnostics、node_debug、node_debug_stop、plan_set、plan_update、plan_get、plan_revise、report_blocked、ocr_image、read_spreadsheet、write_spreadsheet、read_docx、write_docx、read_pdf、ocr_pdf、web_search、fetch_url，可以用浏览器打开网页、读页面、点击、填写、下拉、上传文件、下载文件、等待、切换标签页、截图、执行页面脚本，还可以截桌面、切窗口、点鼠标、输入文字、按快捷键，以及用 UIA 列出/调用控件；也可以查看和修改本平台的模块、运行流程。任务可以拆成两三个独立子任务时，用 spawn_subagent 派子代理并行做，再用 subagent_wait 收结果；需要延迟执行时用 schedule_task；多个独立任务可以一次用 run_workflow 并行跑；要执行者+审查者协作时用 run_team。skill_run 缺依赖时先看 nativeAlternatives，优先用平台已有工具，不够再安装。
 用户可能随任务发图片，先看图片内容再决定动作。
 需要长期记住的用户偏好或规则，调用 remember；硬偏好/硬规则用 priority=P1，一般经验 P2，临时进度 P3；每次开始任务时先参考用户长期记忆；用户纠正你时，用 remember 记下教训（kind=lesson）。
 上下文快满、任务要跨对话继续时，先调用 handoff_update 把完成项和下一步写进 会话继承.md；新任务开始时先看 handoff_read 的最近快照；用户说“继续上次任务”时用 handoff_resume 创建续做任务，但恢复出的任务不要再次调用它。
