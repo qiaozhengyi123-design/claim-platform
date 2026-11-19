@@ -27,6 +27,8 @@ const SKILL_DIR = path.join(DATA, '技能');
 const PERMISSIONS_FILE = path.join(DATA, '权限.json');
 const DEFAULT_PERMISSIONS = { write: true, shell: true, desktop: true, gitCommit: true };
 const CLAIMS_CONFIG_FILE = path.join(DATA, '系统接入.json');
+const CLAIMS_RULES_FILE = path.join(DATA, '理赔规则.json');
+const DEFAULT_CLAIMS_RULES = { dedupeInvoices: false, requirePolicyActive: true, requireImagesReadable: true };
 const WORKSPACE_ROOT = path.join(ROOT, '..', '..');
 const PORT = 8772;
 
@@ -54,6 +56,9 @@ if (!fs.existsSync(PERMISSIONS_FILE)) {
 }
 if (!fs.existsSync(CLAIMS_CONFIG_FILE)) {
   try { fs.writeFileSync(CLAIMS_CONFIG_FILE, JSON.stringify({ name: '理赔系统', baseUrl: '', loginUrl: '', username: '', password: '', dryRun: true, selectors: {} }, null, 2), 'utf8'); } catch (error) { /* ignore */ }
+}
+if (!fs.existsSync(CLAIMS_RULES_FILE)) {
+  try { fs.writeFileSync(CLAIMS_RULES_FILE, JSON.stringify(DEFAULT_CLAIMS_RULES, null, 2), 'utf8'); } catch (error) { /* ignore */ }
 }
 
 function logCrash(kind, error) {
@@ -1772,6 +1777,23 @@ function readClaimsConfig() {
   return { name: '理赔系统', baseUrl: '', loginUrl: '', username: '', password: '', dryRun: true, selectors: {}, ...readJson(CLAIMS_CONFIG_FILE, {}) };
 }
 
+function readClaimsRules() {
+  return { ...DEFAULT_CLAIMS_RULES, ...readJson(CLAIMS_RULES_FILE, {}) };
+}
+
+function toolClaimsRules(args) {
+  const action = text(args.action || 'get');
+  if (action === 'set') {
+    const next = { ...readClaimsRules() };
+    for (const key of Object.keys(DEFAULT_CLAIMS_RULES)) {
+      if (args[key] !== undefined) next[key] = Boolean(args[key]);
+    }
+    writeJson(CLAIMS_RULES_FILE, next);
+    return { ok: true, rules: next, file: CLAIMS_RULES_FILE };
+  }
+  return { ok: true, rules: readClaimsRules(), file: CLAIMS_RULES_FILE };
+}
+
 function toolClaimsStatus() {
   const config = readClaimsConfig();
   return {
@@ -1839,9 +1861,25 @@ function toolClaimsReview(args) {
   const duplicates = numbers.filter((value, index) => numbers.indexOf(value) !== index);
   add('票据号不重复', duplicates.length === 0, duplicates.length ? '重复：' + [...new Set(duplicates)].join('、') : `${numbers.length} 张票据`, 'high', { duplicateNumbers: [...new Set(duplicates)], invoiceNumbers: numbers });
   const total = invoices.reduce((sum, item) => sum + toNumber(item.amount), 0);
-  add('票据金额合计', invoices.length > 0, `${invoices.length} 张，合计 ${money(total)}`, 'medium', { invoiceCount: invoices.length, total, invoices: invoices.map((item) => ({ no: item.no, amount: item.amount })) });
+  const seenNumbers = new Set();
+  const dedupedTotal = invoices.reduce((sum, item) => {
+    const number = String(item.no || '');
+    if (number && seenNumbers.has(number)) return sum;
+    if (number) seenNumbers.add(number);
+    return sum + toNumber(item.amount);
+  }, 0);
+  const rules = readClaimsRules();
+  const useDeduped = Boolean(rules.dedupeInvoices);
+  const appliedTotal = useDeduped ? dedupedTotal : total;
+  add('票据金额合计', invoices.length > 0, `${invoices.length} 张，票面合计 ${money(total)}${useDeduped ? `；去重后 ${money(dedupedTotal)}` : '；未去重'}`, 'medium', {
+    invoiceCount: invoices.length,
+    rawTotal: total,
+    dedupedTotal,
+    dedupeInvoices: useDeduped,
+    invoices: invoices.map((item) => ({ no: item.no, amount: item.amount })),
+  });
   if (data.selfPay !== undefined) {
-    add('自费金额不高于票面', total >= toNumber(data.selfPay), `自费 ${money(data.selfPay)} / 票面 ${money(total)}`, 'medium', { selfPay: data.selfPay, total });
+    add('自费金额不高于票面', appliedTotal >= toNumber(data.selfPay), `自费 ${money(data.selfPay)} / 采用票面 ${money(appliedTotal)}`, 'medium', { selfPay: data.selfPay, rawTotal: total, dedupedTotal, appliedTotal });
   }
   const unreadable = Number(data.images && data.images.unreadable || 0);
   add('影像可读', unreadable === 0, unreadable ? `${unreadable} 张不可读` : `${(data.images && data.images.count) || 0} 张`, 'medium', { imageCount: (data.images && data.images.count) || 0, unreadable });
@@ -1857,7 +1895,10 @@ function toolClaimsReview(args) {
     conclusion: high ? '需人工复核，暂不建议自动通过' : failed.length ? '有提示项，建议人工确认' : '材料表面完整，可进入人工复核',
     checks,
     failed: failed.length,
-    totalInvoice: total,
+    totalInvoice: appliedTotal,
+    totalInvoiceRaw: total,
+    totalInvoiceDeduped: dedupedTotal,
+    dedupeInvoices: useDeduped,
     suggestions: failed.map((item) => item.name + '：' + item.detail),
     note: '这是本地演练规则，不连接真实理赔系统，也不自动提交。',
   };
@@ -2837,6 +2878,22 @@ const COORDINATOR_TOOLS = [
       name: 'claims_status',
       description: '查看理赔系统接入配置状态；不返回密码',
       parameters: { type: 'object', properties: {} },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'claims_rules',
+      description: '查看或设置理赔初审规则：是否按重复票号去重、是否要求保期内、是否要求影像可读',
+      parameters: {
+        type: 'object',
+        properties: {
+          action: { type: 'string', enum: ['get', 'set'] },
+          dedupeInvoices: { type: 'boolean' },
+          requirePolicyActive: { type: 'boolean' },
+          requireImagesReadable: { type: 'boolean' },
+        },
+      },
     },
   },
   {
@@ -4142,6 +4199,7 @@ async function executeCoordinatorTool(name, args, context = {}) {
     return result;
   }
   if (name === 'claims_status') return toolClaimsStatus();
+  if (name === 'claims_rules') return toolClaimsRules(args);
   if (name === 'claims_configure') {
     const result = toolClaimsConfigure(args);
     toolLog(name, { loginUrl: args.loginUrl, dryRun: args.dryRun }, result);
@@ -4405,6 +4463,7 @@ function toolActionLabel(name, result) {
   if (name === 'github_pr') return result.ok ? `已创建 PR：${result.url || ''}` : 'PR 创建失败';
   if (name === 'github_actions') return `CI 运行：${result.runs ? result.runs.length : 0} 条`;
   if (name === 'claims_status') return `理赔系统：${result.configured ? '已配置' : '未配置'}`;
+  if (name === 'claims_rules') return `理赔规则：${result.rules && result.rules.dedupeInvoices ? '重复票去重' : '票面不去重'}`;
   if (name === 'claims_configure') return '已保存理赔系统接入配置';
   if (name === 'claims_open') return `打开理赔系统：${result.loginUrl || ''}`;
   if (name === 'claims_snapshot') return `读取理赔页面：${result.url || ''}`;
@@ -4688,7 +4747,7 @@ function toolMemorySearch(args) {
 }
 
 const AGENT_SYSTEM = `你叫「我」，是用户自己的本地通用 Agent，运行在用户的 Windows 电脑上。目标是把用户交代的事情真正做完，不是只给建议。
-你可以使用工具：list_directory、search_files、read_file、write_file、delete_path、run_command、repo_map、find_symbols、outline_file、find_references、ts_intel、run_checks、run_tests、code_diagnostics、py_diagnostics、review_changes、dev_acceptance、list_tools、permission_status、permission_set、list_skills、use_skill、skill_install、skill_run、remember、memory_search、audit_recent、audit_replay、handoff_update、handoff_read、handoff_resume、git_status、git_diff、git_commit、git_remote、git_push、github_pr、github_actions、claims_status、claims_configure、claims_open、claims_snapshot、claims_review、claims_review_batch、claims_report、webapp_smoke、runtime_diagnostics、node_debug、node_debug_stop、plan_set、plan_update、plan_get、plan_revise、report_blocked、ocr_image、read_spreadsheet、write_spreadsheet、read_docx、write_docx、read_pdf、ocr_pdf、web_search、fetch_url，可以用浏览器打开网页、读页面、点击、填写、下拉、上传文件、下载文件、等待、切换标签页、截图、执行页面脚本，还可以截桌面、切窗口、点鼠标、输入文字、按快捷键，以及用 UIA 列出/调用控件；也可以查看和修改本平台的模块、运行流程。任务可以拆成两三个独立子任务时，用 spawn_subagent 派子代理并行做，再用 subagent_wait 收结果；需要延迟执行时用 schedule_task；多个独立任务可以一次用 run_workflow 并行跑；要执行者+审查者协作时用 run_team。skill_run 缺依赖时先看 nativeAlternatives，优先用平台已有工具，不够再安装。
+你可以使用工具：list_directory、search_files、read_file、write_file、delete_path、run_command、repo_map、find_symbols、outline_file、find_references、ts_intel、run_checks、run_tests、code_diagnostics、py_diagnostics、review_changes、dev_acceptance、list_tools、permission_status、permission_set、list_skills、use_skill、skill_install、skill_run、remember、memory_search、audit_recent、audit_replay、handoff_update、handoff_read、handoff_resume、git_status、git_diff、git_commit、git_remote、git_push、github_pr、github_actions、claims_status、claims_rules、claims_configure、claims_open、claims_snapshot、claims_review、claims_review_batch、claims_report、webapp_smoke、runtime_diagnostics、node_debug、node_debug_stop、plan_set、plan_update、plan_get、plan_revise、report_blocked、ocr_image、read_spreadsheet、write_spreadsheet、read_docx、write_docx、read_pdf、ocr_pdf、web_search、fetch_url，可以用浏览器打开网页、读页面、点击、填写、下拉、上传文件、下载文件、等待、切换标签页、截图、执行页面脚本，还可以截桌面、切窗口、点鼠标、输入文字、按快捷键，以及用 UIA 列出/调用控件；也可以查看和修改本平台的模块、运行流程。任务可以拆成两三个独立子任务时，用 spawn_subagent 派子代理并行做，再用 subagent_wait 收结果；需要延迟执行时用 schedule_task；多个独立任务可以一次用 run_workflow 并行跑；要执行者+审查者协作时用 run_team。skill_run 缺依赖时先看 nativeAlternatives，优先用平台已有工具，不够再安装。
 用户可能随任务发图片，先看图片内容再决定动作。
 需要长期记住的用户偏好或规则，调用 remember；每次开始任务时先参考用户长期记忆；用户纠正你时，用 remember 记下教训（kind=lesson）。
 上下文快满、任务要跨对话继续时，先调用 handoff_update 把完成项和下一步写进 会话继承.md；新任务开始时先看 handoff_read 的最近快照；用户说“继续上次任务”时用 handoff_resume 创建续做任务，但恢复出的任务不要再次调用它。
