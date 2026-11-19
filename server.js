@@ -1557,11 +1557,21 @@ function toolClaimsReport(args) {
     medium: results.filter((item) => item.risk === '中').length,
     low: results.filter((item) => item.risk === '低').length,
   };
+  const rules = readClaimsRules();
+  const rulesHash = claimsRulesHash(rules);
   const lines = [
     '# 理赔初审演练报告',
     '',
     `生成时间：${nowIso()}`,
     `案件目录：${dir}`,
+    `规则版本：${rulesHash}`,
+    '',
+    '## 本次规则',
+    '',
+    `- 重复票去重：${rules.dedupeInvoices ? '是' : '否'}`,
+    `- 自费比较：${rules.selfPayCompare === 'deduped' ? '去重后票面' : '原始票面'}`,
+    `- 保期校验：${rules.requirePolicyActive ? '开' : '关'}`,
+    `- 影像可读校验：${rules.requireImagesReadable ? '开' : '关'}`,
     '',
     '## 汇总',
     '',
@@ -1590,7 +1600,7 @@ function toolClaimsReport(args) {
   lines.push('> 本报告是本地演练结果，不连接真实理赔系统，也不自动提交。');
   const report = path.join(DATA, '案件初审报告.md');
   fs.writeFileSync(report, lines.join('\n'), 'utf8');
-  return { ok: true, dir, report, summary, results };
+  return { ok: true, dir, report, summary, rules, rulesHash, results };
 }
 
 async function toolCodeDiagnostics(args) {
@@ -1782,6 +1792,10 @@ function readClaimsRules() {
   return { ...DEFAULT_CLAIMS_RULES, ...readJson(CLAIMS_RULES_FILE, {}) };
 }
 
+function claimsRulesHash(rules) {
+  return crypto.createHash('sha1').update(JSON.stringify(rules || {})).digest('hex').slice(0, 10);
+}
+
 function toolClaimsRules(args) {
   const action = text(args.action || 'get');
   const history = readJson(CLAIMS_RULES_HISTORY_FILE, []);
@@ -1927,6 +1941,8 @@ function toolClaimsReview(args) {
     totalInvoiceRaw: total,
     totalInvoiceDeduped: dedupedTotal,
     dedupeInvoices: useDeduped,
+    rules: rules,
+    rulesHash: claimsRulesHash(rules),
     suggestions: failed.map((item) => item.name + '：' + item.detail),
     note: '这是本地演练规则，不连接真实理赔系统，也不自动提交。',
   };
