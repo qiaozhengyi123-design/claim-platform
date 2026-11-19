@@ -1029,6 +1029,62 @@ async function toolGitCommit(args) {
   return { ok: commit.ok, root, engine: 'git', message, output: (commit.stdout + '\n' + commit.stderr).trim().slice(0, 4000) };
 }
 
+async function toolGitRemote(args) {
+  const root = resolveToolPath(args.path || ROOT);
+  const git = require('isomorphic-git');
+  const fsModule = require('fs');
+  const action = text(args.action || 'list');
+  try {
+    if (action === 'add') {
+      const name = text(args.name || 'origin');
+      const url = text(args.url);
+      if (!url) return { ok: false, error: '缺少远端地址 url' };
+      await git.addRemote({ fs: fsModule, dir: root, remote: name, url });
+      const remotes = await git.listRemotes({ fs: fsModule, dir: root });
+      return { ok: true, root, action, remotes };
+    }
+    if (action === 'remove') {
+      const name = text(args.name || 'origin');
+      await git.deleteRemote({ fs: fsModule, dir: root, remote: name });
+      const remotes = await git.listRemotes({ fs: fsModule, dir: root });
+      return { ok: true, root, action, remotes };
+    }
+    const remotes = await git.listRemotes({ fs: fsModule, dir: root });
+    return { ok: true, root, action: 'list', remotes };
+  } catch (error) {
+    return { ok: false, root, error: String(error.message || error) };
+  }
+}
+
+async function toolGitPush(args) {
+  const root = resolveToolPath(args.path || ROOT);
+  const git = require('isomorphic-git');
+  const http = require('isomorphic-git/http/node');
+  const fsModule = require('fs');
+  try {
+    const remotes = await git.listRemotes({ fs: fsModule, dir: root });
+    if (!remotes.length) return { ok: false, root, error: '没有配置远端；先用 git_remote add 设置 origin' };
+    const remote = text(args.remote || 'origin');
+    const target = remotes.find((item) => item.remote === remote);
+    if (!target) return { ok: false, root, error: '没有这个远端：' + remote, remotes };
+    const branch = await git.currentBranch({ fs: fsModule, dir: root, fullname: false });
+    const ref = text(args.ref || branch || 'master');
+    const token = text(args.token || process.env.GIT_TOKEN || '');
+    if (!token) return { ok: false, root, remote, ref, error: '推送需要 token；传 token 或设置 GIT_TOKEN' };
+    const result = await git.push({
+      fs: fsModule,
+      http,
+      dir: root,
+      remote,
+      ref,
+      onAuth: () => ({ username: text(args.username || 'x-access-token'), password: token }),
+    });
+    return { ok: true, root, remote, ref, result: result && result.refs ? result.refs : result };
+  } catch (error) {
+    return { ok: false, root, error: String(error.message || error) };
+  }
+}
+
 function toolListTools() {
   return {
     ok: true,
@@ -1362,7 +1418,7 @@ function resolveToolPath(input) {
 function auditToolCall(name, args) {
   try {
     const safe = { ...(args || {}) };
-    for (const key of ['content', 'text', 'key', 'value']) delete safe[key];
+    for (const key of ['content', 'text', 'key', 'value', 'token']) delete safe[key];
     fs.appendFileSync(TOOL_LOG, `[${nowIso()}] ${name} ${JSON.stringify(safe).slice(0, 2000)}\n`, 'utf8');
   } catch (error) { /* ignore */ }
 }
@@ -1831,6 +1887,39 @@ const COORDINATOR_TOOLS = [
           path: { type: 'string' },
         },
         required: ['message'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'git_remote',
+      description: '列出、添加或删除 Git 远端（origin）',
+      parameters: {
+        type: 'object',
+        properties: {
+          path: { type: 'string' },
+          action: { type: 'string', enum: ['list', 'add', 'remove'] },
+          name: { type: 'string' },
+          url: { type: 'string' },
+        },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'git_push',
+      description: '推送到已配置的 Git 远端；需要 token，不打印 token',
+      parameters: {
+        type: 'object',
+        properties: {
+          path: { type: 'string' },
+          remote: { type: 'string' },
+          ref: { type: 'string' },
+          token: { type: 'string' },
+          username: { type: 'string' },
+        },
       },
     },
   },
@@ -2639,6 +2728,16 @@ async function executeCoordinatorTool(name, args, context = {}) {
     toolLog(name, { path: resolveToolPath(args.path || ROOT), message: args.message }, { ok: result.ok, error: result.error });
     return result;
   }
+  if (name === 'git_remote') {
+    const result = await toolGitRemote(args);
+    toolLog(name, { path: resolveToolPath(args.path || ROOT), action: args.action, name: args.name }, result);
+    return result;
+  }
+  if (name === 'git_push') {
+    const result = await toolGitPush(args);
+    toolLog(name, { path: resolveToolPath(args.path || ROOT), remote: args.remote, ref: args.ref }, { ok: result.ok, error: result.error });
+    return result;
+  }
   if (name === 'write_file') {
     const result = toolWriteFile(args);
     toolLog(name, { path: resolveToolPath(args.path), bytes: result.bytes, mode: args.mode || 'overwrite' }, result);
@@ -2843,6 +2942,8 @@ function toolActionLabel(name, result) {
   if (name === 'git_init') return `已初始化 Git：${result.root || ''}`;
   if (name === 'git_diff') return `Git 差异：${String(result.stat || '').split('\n').slice(-1)[0] || '无'}`;
   if (name === 'git_commit') return result.ok ? '已提交 Git' : 'Git 提交失败';
+  if (name === 'git_remote') return `Git 远端：${(result.remotes || []).length} 个`;
+  if (name === 'git_push') return result.ok ? '已推送 Git' : 'Git 推送失败';
   if (name === 'write_file') return `写入了 ${result.path || ''}`;
   if (name === 'delete_path') return `删除并备份了 ${result.path || ''}`;
   if (name === 'run_command') return `执行了命令：${String(result.command || '').slice(0, 60)}`;
@@ -3004,7 +3105,7 @@ function appendAgentMemory(text) {
 }
 
 const AGENT_SYSTEM = `你叫「我」，是用户自己的本地通用 Agent，运行在用户的 Windows 电脑上。目标是把用户交代的事情真正做完，不是只给建议。
-你可以使用工具：list_directory、search_files、read_file、write_file、delete_path、run_command、repo_map、find_symbols、outline_file、find_references、run_checks、code_diagnostics、review_changes、list_tools、permission_status、permission_set、list_skills、use_skill、audit_recent、git_status、git_diff、git_commit、ocr_image、read_spreadsheet、write_spreadsheet、read_docx、write_docx、read_pdf、ocr_pdf、web_search、fetch_url，可以用浏览器打开网页、读页面、点击、填写、下拉、上传文件、下载文件、等待、切换标签页、截图、执行页面脚本，还可以截桌面、切窗口、点鼠标、输入文字、按快捷键，也可以查看和修改本平台的模块、运行流程。任务可以拆成两三个独立子任务时，用 spawn_subagent 派子代理并行做，再用 subagent_wait 收结果；需要延迟执行时用 schedule_task；多个独立任务可以一次用 run_workflow 并行跑。
+你可以使用工具：list_directory、search_files、read_file、write_file、delete_path、run_command、repo_map、find_symbols、outline_file、find_references、run_checks、code_diagnostics、review_changes、list_tools、permission_status、permission_set、list_skills、use_skill、audit_recent、git_status、git_diff、git_commit、git_remote、git_push、ocr_image、read_spreadsheet、write_spreadsheet、read_docx、write_docx、read_pdf、ocr_pdf、web_search、fetch_url，可以用浏览器打开网页、读页面、点击、填写、下拉、上传文件、下载文件、等待、切换标签页、截图、执行页面脚本，还可以截桌面、切窗口、点鼠标、输入文字、按快捷键，也可以查看和修改本平台的模块、运行流程。任务可以拆成两三个独立子任务时，用 spawn_subagent 派子代理并行做，再用 subagent_wait 收结果；需要延迟执行时用 schedule_task；多个独立任务可以一次用 run_workflow 并行跑。
 用户可能随任务发图片，先看图片内容再决定动作。
 需要长期记住的用户偏好或规则，调用 remember；每次开始任务时先参考用户长期记忆。
 全盘路径都可以操作；覆盖已有文件或删除前会自动备份到 数据/文件备份，操作会记录在 数据/文件操作日志.txt。
