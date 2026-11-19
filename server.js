@@ -1567,6 +1567,53 @@ async function toolClaimsSnapshot(args) {
   return { ok: true, url: BROWSER.page.url(), snapshot: await browserSnapshot(BROWSER.page, args.maxChars || 5000) };
 }
 
+function toolClaimsReview(args) {
+  let payload = args.case;
+  if (!payload && args.path) {
+    const file = resolveToolPath(args.path);
+    if (!fs.existsSync(file)) return { ok: false, error: '案件文件不存在：' + file };
+    payload = readJson(file, null);
+  }
+  if (!payload) return { ok: false, error: '缺少 case 对象或 path' };
+  const data = payload.data || payload;
+  const checks = [];
+  const add = (name, ok, detail, level = 'medium') => checks.push({ name, ok, detail, level });
+  const required = ['caseNo', 'insured', 'claimType', 'accidentDate'];
+  for (const field of required) add(`字段 ${field}`, Boolean(data[field]), data[field] ? String(data[field]) : '缺失', 'high');
+  const policy = data.policy || {};
+  if (policy.endDate && data.accidentDate) {
+    const expired = String(data.accidentDate) > String(policy.endDate);
+    add('事故日期在保险期间', !expired, `事故 ${data.accidentDate}，保单止期 ${policy.endDate}`, 'high');
+  }
+  const invoices = Array.isArray(data.invoices) ? data.invoices : [];
+  const numbers = invoices.map((item) => String(item.no || '')).filter(Boolean);
+  const duplicates = numbers.filter((value, index) => numbers.indexOf(value) !== index);
+  add('票据号不重复', duplicates.length === 0, duplicates.length ? '重复：' + [...new Set(duplicates)].join('、') : `${numbers.length} 张票据`, 'high');
+  const total = invoices.reduce((sum, item) => sum + toNumber(item.amount), 0);
+  add('票据金额合计', invoices.length > 0, `${invoices.length} 张，合计 ${money(total)}`, 'medium');
+  if (data.selfPay !== undefined) {
+    add('自费金额不高于票面', total >= toNumber(data.selfPay), `自费 ${money(data.selfPay)} / 票面 ${money(total)}`, 'medium');
+  }
+  const unreadable = Number(data.images && data.images.unreadable || 0);
+  add('影像可读', unreadable === 0, unreadable ? `${unreadable} 张不可读` : `${(data.images && data.images.count) || 0} 张`, 'medium');
+  const failed = checks.filter((item) => !item.ok);
+  const high = failed.some((item) => item.level === 'high');
+  const risk = high ? '高' : failed.length ? '中' : '低';
+  return {
+    ok: true,
+    dryRun: true,
+    caseNo: data.caseNo || '',
+    insured: data.insured || '',
+    risk,
+    conclusion: high ? '需人工复核，暂不建议自动通过' : failed.length ? '有提示项，建议人工确认' : '材料表面完整，可进入人工复核',
+    checks,
+    failed: failed.length,
+    totalInvoice: total,
+    suggestions: failed.map((item) => item.name + '：' + item.detail),
+    note: '这是本地演练规则，不连接真实理赔系统，也不自动提交。',
+  };
+}
+
 async function toolDevAcceptance() {
   const shell = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
   const script = path.join(ROOT, '源码', '开发验收.ps1');
@@ -2493,6 +2540,20 @@ const COORDINATOR_TOOLS = [
       parameters: {
         type: 'object',
         properties: { maxChars: { type: 'number' } },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'claims_review',
+      description: '对案件 JSON 做本地演练审核：字段、保单期间、票据重复、金额、影像可读性；不提交',
+      parameters: {
+        type: 'object',
+        properties: {
+          path: { type: 'string' },
+          case: { type: 'object' },
+        },
       },
     },
   },
@@ -3429,6 +3490,7 @@ async function executeCoordinatorTool(name, args, context = {}) {
   }
   if (name === 'claims_open') return toolClaimsOpen();
   if (name === 'claims_snapshot') return toolClaimsSnapshot(args);
+  if (name === 'claims_review') return toolClaimsReview(args);
   if (name === 'runtime_diagnostics') return toolRuntimeDiagnostics();
   if (name === 'node_debug') {
     const result = await toolNodeDebug(args);
@@ -3669,6 +3731,7 @@ function toolActionLabel(name, result) {
   if (name === 'claims_configure') return '已保存理赔系统接入配置';
   if (name === 'claims_open') return `打开理赔系统：${result.loginUrl || ''}`;
   if (name === 'claims_snapshot') return `读取理赔页面：${result.url || ''}`;
+  if (name === 'claims_review') return `案件审核：风险${result.risk || ''}`;
   if (name === 'runtime_diagnostics') return `运行时诊断：${result.health && result.health.ok ? '服务正常' : '服务异常'}`;
   if (name === 'node_debug') return `调试已启动：pid=${result.pid || ''}`;
   if (name === 'node_debug_stop') return `已结束调试进程：${result.pid || ''}`;
@@ -3836,7 +3899,7 @@ function appendAgentMemory(text) {
 }
 
 const AGENT_SYSTEM = `你叫「我」，是用户自己的本地通用 Agent，运行在用户的 Windows 电脑上。目标是把用户交代的事情真正做完，不是只给建议。
-你可以使用工具：list_directory、search_files、read_file、write_file、delete_path、run_command、repo_map、find_symbols、outline_file、find_references、ts_intel、run_checks、run_tests、code_diagnostics、py_diagnostics、review_changes、dev_acceptance、list_tools、permission_status、permission_set、list_skills、use_skill、audit_recent、audit_replay、handoff_update、git_status、git_diff、git_commit、git_remote、git_push、github_pr、github_actions、claims_status、claims_configure、claims_open、claims_snapshot、runtime_diagnostics、node_debug、node_debug_stop、ocr_image、read_spreadsheet、write_spreadsheet、read_docx、write_docx、read_pdf、ocr_pdf、web_search、fetch_url，可以用浏览器打开网页、读页面、点击、填写、下拉、上传文件、下载文件、等待、切换标签页、截图、执行页面脚本，还可以截桌面、切窗口、点鼠标、输入文字、按快捷键，以及用 UIA 列出/调用控件；也可以查看和修改本平台的模块、运行流程。任务可以拆成两三个独立子任务时，用 spawn_subagent 派子代理并行做，再用 subagent_wait 收结果；需要延迟执行时用 schedule_task；多个独立任务可以一次用 run_workflow 并行跑。
+你可以使用工具：list_directory、search_files、read_file、write_file、delete_path、run_command、repo_map、find_symbols、outline_file、find_references、ts_intel、run_checks、run_tests、code_diagnostics、py_diagnostics、review_changes、dev_acceptance、list_tools、permission_status、permission_set、list_skills、use_skill、audit_recent、audit_replay、handoff_update、git_status、git_diff、git_commit、git_remote、git_push、github_pr、github_actions、claims_status、claims_configure、claims_open、claims_snapshot、claims_review、runtime_diagnostics、node_debug、node_debug_stop、ocr_image、read_spreadsheet、write_spreadsheet、read_docx、write_docx、read_pdf、ocr_pdf、web_search、fetch_url，可以用浏览器打开网页、读页面、点击、填写、下拉、上传文件、下载文件、等待、切换标签页、截图、执行页面脚本，还可以截桌面、切窗口、点鼠标、输入文字、按快捷键，以及用 UIA 列出/调用控件；也可以查看和修改本平台的模块、运行流程。任务可以拆成两三个独立子任务时，用 spawn_subagent 派子代理并行做，再用 subagent_wait 收结果；需要延迟执行时用 schedule_task；多个独立任务可以一次用 run_workflow 并行跑。
 用户可能随任务发图片，先看图片内容再决定动作。
 需要长期记住的用户偏好或规则，调用 remember；每次开始任务时先参考用户长期记忆。
 上下文快满、任务要跨对话继续时，先调用 handoff_update 把完成项和下一步写进 会话继承.md。
