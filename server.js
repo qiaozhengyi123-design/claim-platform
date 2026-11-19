@@ -1747,6 +1747,17 @@ function toolClaimsReviewBatch(args) {
   return { ok: results.every((item) => item.ok), dir, report, summary, results };
 }
 
+async function toolWebappSmoke(args) {
+  const url = text(args.url || 'http://127.0.0.1:8772');
+  if (!/^https?:\/\//i.test(url)) return { ok: false, error: 'url 必须 http/https' };
+  const script = path.join(ROOT, '源码', '网页测试.py');
+  if (!fs.existsSync(script)) return { ok: false, error: '缺少网页测试脚本' };
+  const screenshot = args.screenshot ? resolveToolPath(args.screenshot) : path.join(BROWSER_SHOTS, `webapp-${Date.now()}.png`);
+  const result = await runProcess(findPythonPath(), [script, JSON.stringify({ url, screenshot })], ROOT, 120000);
+  if (!result.ok) return { ok: false, error: result.error || result.stderr || '网页测试失败', output: result.stdout.slice(0, 3000) };
+  try { return JSON.parse(result.stdout.trim()); } catch (error) { return { ok: false, error: '网页测试输出解析失败', output: result.stdout.slice(0, 3000) }; }
+}
+
 async function toolDevAcceptance() {
   const shell = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
   const script = path.join(ROOT, '源码', '开发验收.ps1');
@@ -2723,6 +2734,20 @@ const COORDINATOR_TOOLS = [
   {
     type: 'function',
     function: {
+      name: 'webapp_smoke',
+      description: '用 Python Playwright 打开网页，收集标题、正文、控制台错误并截图',
+      parameters: {
+        type: 'object',
+        properties: {
+          url: { type: 'string' },
+          screenshot: { type: 'string' },
+        },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
       name: 'runtime_diagnostics',
       description: '检查本地服务健康、端口、启动日志和崩溃日志，用于调试',
       parameters: { type: 'object', properties: {} },
@@ -3660,6 +3685,11 @@ async function executeCoordinatorTool(name, args, context = {}) {
   if (name === 'claims_snapshot') return toolClaimsSnapshot(args);
   if (name === 'claims_review') return toolClaimsReview(args);
   if (name === 'claims_review_batch') return toolClaimsReviewBatch(args);
+  if (name === 'webapp_smoke') {
+    const result = await toolWebappSmoke(args);
+    toolLog(name, { url: args.url }, { ok: result.ok, title: result.title, errors: result.consoleErrors && result.consoleErrors.length });
+    return result;
+  }
   if (name === 'runtime_diagnostics') return toolRuntimeDiagnostics();
   if (name === 'node_debug') {
     const result = await toolNodeDebug(args);
@@ -3903,6 +3933,7 @@ function toolActionLabel(name, result) {
   if (name === 'claims_snapshot') return `读取理赔页面：${result.url || ''}`;
   if (name === 'claims_review') return `案件审核：风险${result.risk || ''}`;
   if (name === 'claims_review_batch') return `批量审核：${result.summary ? result.summary.total : 0} 件`;
+  if (name === 'webapp_smoke') return `网页测试：${result.title || ''}，控制台错误 ${(result.consoleErrors || []).length} 条`;
   if (name === 'runtime_diagnostics') return `运行时诊断：${result.health && result.health.ok ? '服务正常' : '服务异常'}`;
   if (name === 'node_debug') return `调试已启动：pid=${result.pid || ''}`;
   if (name === 'node_debug_stop') return `已结束调试进程：${result.pid || ''}`;
@@ -4070,7 +4101,7 @@ function appendAgentMemory(text) {
 }
 
 const AGENT_SYSTEM = `你叫「我」，是用户自己的本地通用 Agent，运行在用户的 Windows 电脑上。目标是把用户交代的事情真正做完，不是只给建议。
-你可以使用工具：list_directory、search_files、read_file、write_file、delete_path、run_command、repo_map、find_symbols、outline_file、find_references、ts_intel、run_checks、run_tests、code_diagnostics、py_diagnostics、review_changes、dev_acceptance、list_tools、permission_status、permission_set、list_skills、use_skill、skill_install、audit_recent、audit_replay、handoff_update、git_status、git_diff、git_commit、git_remote、git_push、github_pr、github_actions、claims_status、claims_configure、claims_open、claims_snapshot、claims_review、claims_review_batch、runtime_diagnostics、node_debug、node_debug_stop、ocr_image、read_spreadsheet、write_spreadsheet、read_docx、write_docx、read_pdf、ocr_pdf、web_search、fetch_url，可以用浏览器打开网页、读页面、点击、填写、下拉、上传文件、下载文件、等待、切换标签页、截图、执行页面脚本，还可以截桌面、切窗口、点鼠标、输入文字、按快捷键，以及用 UIA 列出/调用控件；也可以查看和修改本平台的模块、运行流程。任务可以拆成两三个独立子任务时，用 spawn_subagent 派子代理并行做，再用 subagent_wait 收结果；需要延迟执行时用 schedule_task；多个独立任务可以一次用 run_workflow 并行跑。
+你可以使用工具：list_directory、search_files、read_file、write_file、delete_path、run_command、repo_map、find_symbols、outline_file、find_references、ts_intel、run_checks、run_tests、code_diagnostics、py_diagnostics、review_changes、dev_acceptance、list_tools、permission_status、permission_set、list_skills、use_skill、skill_install、audit_recent、audit_replay、handoff_update、git_status、git_diff、git_commit、git_remote、git_push、github_pr、github_actions、claims_status、claims_configure、claims_open、claims_snapshot、claims_review、claims_review_batch、webapp_smoke、runtime_diagnostics、node_debug、node_debug_stop、ocr_image、read_spreadsheet、write_spreadsheet、read_docx、write_docx、read_pdf、ocr_pdf、web_search、fetch_url，可以用浏览器打开网页、读页面、点击、填写、下拉、上传文件、下载文件、等待、切换标签页、截图、执行页面脚本，还可以截桌面、切窗口、点鼠标、输入文字、按快捷键，以及用 UIA 列出/调用控件；也可以查看和修改本平台的模块、运行流程。任务可以拆成两三个独立子任务时，用 spawn_subagent 派子代理并行做，再用 subagent_wait 收结果；需要延迟执行时用 schedule_task；多个独立任务可以一次用 run_workflow 并行跑。
 用户可能随任务发图片，先看图片内容再决定动作。
 需要长期记住的用户偏好或规则，调用 remember；每次开始任务时先参考用户长期记忆。
 上下文快满、任务要跨对话继续时，先调用 handoff_update 把完成项和下一步写进 会话继承.md。
