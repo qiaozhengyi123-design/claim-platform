@@ -3363,6 +3363,23 @@ const COORDINATOR_TOOLS = [
   {
     type: 'function',
     function: {
+      name: 'report_blocked',
+      description: '确实做不下去时，带证据报告卡点：reason、tried、evidence、need；会写入记忆和交接条',
+      parameters: {
+        type: 'object',
+        properties: {
+          reason: { type: 'string' },
+          tried: { type: 'array', items: { type: 'string' } },
+          evidence: { type: 'string' },
+          need: { type: 'string' },
+        },
+        required: ['reason', 'evidence'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
       name: 'desktop_screenshot',
       description: '截取当前 Windows 桌面，保存到本机',
       parameters: {
@@ -3750,6 +3767,29 @@ function toolPlanRevise(args, context) {
   return { ok: true, taskId: task.id, reason: task.planRevision.reason, plan: task.plan };
 }
 
+function toolReportBlocked(args, context) {
+  const task = context && context.task;
+  if (!task) return { ok: false, error: '没有当前任务' };
+  const reason = text(args.reason);
+  const evidence = text(args.evidence);
+  if (!reason || !evidence) return { ok: false, error: '报告卡点必须写 reason 和 evidence' };
+  const tried = Array.isArray(args.tried) ? args.tried.map(text).filter(Boolean) : [text(args.tried)].filter(Boolean);
+  const need = text(args.need) || '需要用户补充信息或换一个可执行的路径';
+  const report = [
+    `卡住：${reason}`,
+    `试过：${tried.length ? tried.join('；') : '暂无'}`,
+    `证据：${evidence}`,
+    `需要：${need}`,
+  ].join('\n');
+  task.status = 'error';
+  task.answer = report;
+  task.blockedReported = true;
+  task.steps.push({ type: 'thought', text: report, time: nowIso() });
+  recordStuck(task, report);
+  saveAgentTasks();
+  return { ok: true, report, blocked: true };
+}
+
 async function executeCoordinatorTool(name, args, context = {}) {
   auditToolCall(name, args);
   const permissions = readPermissions();
@@ -4097,6 +4137,7 @@ async function executeCoordinatorTool(name, args, context = {}) {
   if (name === 'plan_update') return toolPlanUpdate(args, context);
   if (name === 'plan_get') return toolPlanGet(args, context);
   if (name === 'plan_revise') return toolPlanRevise(args, context);
+  if (name === 'report_blocked') return toolReportBlocked(args, context);
   if (name === 'desktop_screenshot') {
     const result = await toolDesktop('screenshot', args);
     toolLog(name, {}, result);
@@ -4236,6 +4277,7 @@ function toolActionLabel(name, result) {
   if (name === 'plan_update') return `计划剩余 ${result.pending || 0} 步`;
   if (name === 'plan_get') return `计划 ${result.steps || 0} 步，剩余 ${result.pending || 0} 步`;
   if (name === 'plan_revise') return `已修正计划：${result.reason || ''}`;
+  if (name === 'report_blocked') return '已带证据报告卡点';
   if (name === 'desktop_screenshot') return `截屏保存到 ${result.path || ''}`;
   if (name === 'desktop_windows') return `列出 ${result.titles ? result.titles.length : 0} 个窗口`;
   if (name === 'desktop_activate') return `切换窗口：${result.title || ''}`;
@@ -4446,7 +4488,7 @@ function toolMemorySearch(args) {
 }
 
 const AGENT_SYSTEM = `你叫「我」，是用户自己的本地通用 Agent，运行在用户的 Windows 电脑上。目标是把用户交代的事情真正做完，不是只给建议。
-你可以使用工具：list_directory、search_files、read_file、write_file、delete_path、run_command、repo_map、find_symbols、outline_file、find_references、ts_intel、run_checks、run_tests、code_diagnostics、py_diagnostics、review_changes、dev_acceptance、list_tools、permission_status、permission_set、list_skills、use_skill、skill_install、remember、memory_search、audit_recent、audit_replay、handoff_update、handoff_read、handoff_resume、git_status、git_diff、git_commit、git_remote、git_push、github_pr、github_actions、claims_status、claims_configure、claims_open、claims_snapshot、claims_review、claims_review_batch、webapp_smoke、runtime_diagnostics、node_debug、node_debug_stop、plan_set、plan_update、plan_get、plan_revise、ocr_image、read_spreadsheet、write_spreadsheet、read_docx、write_docx、read_pdf、ocr_pdf、web_search、fetch_url，可以用浏览器打开网页、读页面、点击、填写、下拉、上传文件、下载文件、等待、切换标签页、截图、执行页面脚本，还可以截桌面、切窗口、点鼠标、输入文字、按快捷键，以及用 UIA 列出/调用控件；也可以查看和修改本平台的模块、运行流程。任务可以拆成两三个独立子任务时，用 spawn_subagent 派子代理并行做，再用 subagent_wait 收结果；需要延迟执行时用 schedule_task；多个独立任务可以一次用 run_workflow 并行跑；要执行者+审查者协作时用 run_team。
+你可以使用工具：list_directory、search_files、read_file、write_file、delete_path、run_command、repo_map、find_symbols、outline_file、find_references、ts_intel、run_checks、run_tests、code_diagnostics、py_diagnostics、review_changes、dev_acceptance、list_tools、permission_status、permission_set、list_skills、use_skill、skill_install、remember、memory_search、audit_recent、audit_replay、handoff_update、handoff_read、handoff_resume、git_status、git_diff、git_commit、git_remote、git_push、github_pr、github_actions、claims_status、claims_configure、claims_open、claims_snapshot、claims_review、claims_review_batch、webapp_smoke、runtime_diagnostics、node_debug、node_debug_stop、plan_set、plan_update、plan_get、plan_revise、report_blocked、ocr_image、read_spreadsheet、write_spreadsheet、read_docx、write_docx、read_pdf、ocr_pdf、web_search、fetch_url，可以用浏览器打开网页、读页面、点击、填写、下拉、上传文件、下载文件、等待、切换标签页、截图、执行页面脚本，还可以截桌面、切窗口、点鼠标、输入文字、按快捷键，以及用 UIA 列出/调用控件；也可以查看和修改本平台的模块、运行流程。任务可以拆成两三个独立子任务时，用 spawn_subagent 派子代理并行做，再用 subagent_wait 收结果；需要延迟执行时用 schedule_task；多个独立任务可以一次用 run_workflow 并行跑；要执行者+审查者协作时用 run_team。
 用户可能随任务发图片，先看图片内容再决定动作。
 需要长期记住的用户偏好或规则，调用 remember；每次开始任务时先参考用户长期记忆；用户纠正你时，用 remember 记下教训（kind=lesson）。
 上下文快满、任务要跨对话继续时，先调用 handoff_update 把完成项和下一步写进 会话继承.md；新任务开始时先看 handoff_read 的最近快照；用户说“继续上次任务”时用 handoff_resume 创建续做任务，但恢复出的任务不要再次调用它。
@@ -4457,7 +4499,8 @@ const AGENT_SYSTEM = `你叫「我」，是用户自己的本地通用 Agent，�
 3. 需要资料就查，不要编造；工具失败就换方法；连续失败停下时，系统会自动把卡点写进记忆和交接条，可用 memory_search/handoff_read 核对；
 4. 写文件、删文件、批量命令前先用一句话说明要做什么，然后执行；
 5. 不要执行明显会毁掉系统的命令；
-6. 完成后用简短中文说明：做了什么、结果如何、还有什么需要用户确认。不要写 Markdown 标题，不要长篇解释。
+6. 确实做不下去时，用 report_blocked 写清卡点、试过什么、证据、需要什么；不要空口说做不到。
+7. 完成后用简短中文说明：做了什么、结果如何、还有什么需要用户确认。不要写 Markdown 标题，不要长篇解释。
 最多执行 40 步。`;
 
 const AGENT_CONTEXT_LIMIT = Math.max(20000, Number(process.env.AGENT_CONTEXT_LIMIT) || 300000);
