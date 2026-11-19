@@ -3840,6 +3840,20 @@ const COORDINATOR_TOOLS = [
   {
     type: 'function',
     function: {
+      name: 'backup_audit',
+      description: '检查备份目录里已删除 skill 的孤儿备份，确认后清理',
+      parameters: {
+        type: 'object',
+        properties: {
+          action: { type: 'string', enum: ['list', 'cleanup'] },
+          confirm: { type: 'boolean' },
+        },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
       name: 'webapp_smoke',
       description: '用 Python Playwright 打开网页，收集标题、正文、控制台错误并截图',
       parameters: {
@@ -5187,6 +5201,7 @@ async function executeCoordinatorTool(name, args, context = {}) {
   if (name === 'task_report') return toolTaskReport(args, context);
   if (name === 'task_archive') return toolTaskArchive(args);
   if (name === 'maintenance') return toolMaintenance(args);
+  if (name === 'backup_audit') return toolBackupAudit(args);
   if (name === 'webapp_smoke') {
     const result = await toolWebappSmoke(args);
     toolLog(name, { url: args.url }, { ok: result.ok, title: result.title, errors: result.consoleErrors && result.consoleErrors.length });
@@ -5488,6 +5503,7 @@ function toolActionLabel(name, result) {
     if (result.oldFiles) return `备份清理：${result.candidates.length} 个候选（${result.totalMB || 0}/${result.maxMB || 0}MB）${result.overLimitAfter ? '，清理后仍超限' : ''}${result.dryRun ? '预览' : '已处理'}`;
     return `运维配置：保留 ${result.config ? result.config.taskKeep : 0} 条，归档 ${result.config ? result.config.archiveKeepDays : 0} 天，备份 ${result.config ? result.config.backupKeepDays : 0} 天 / ${result.config ? result.config.backupMaxMB : 0}MB / 记忆 ${result.config ? result.config.memoryBackupKeep : 0} 份`;
   }
+  if (name === 'backup_audit') return `备份检查：${result.count || 0} 项，孤儿 ${(result.orphans || []).length} 项，清理 ${(result.deleted || []).length} 项`;
   if (name === 'task_report') return `任务报告：${result.count || 0} 条`;
   if (name === 'task_archive') {
     if (result.oldFiles) return `归档清理：${result.oldFiles.length} 个旧文件${result.dryRun ? '（预览）' : '已处理'}`;
@@ -5758,6 +5774,28 @@ function memoryBackups() {
   } catch (error) {
     return [];
   }
+}
+
+function toolBackupAudit(args) {
+  const action = text(args.action || 'list');
+  if (!fs.existsSync(BACKUP_DIR)) return { ok: true, count: 0, orphans: [], dir: BACKUP_DIR };
+  const entries = fs.readdirSync(BACKUP_DIR).map((name) => {
+    const file = path.join(BACKUP_DIR, name);
+    const match = name.match(/-skill-(.+)$/);
+    const skillName = match ? match[1] : '';
+    const skillExists = skillName
+      ? fs.existsSync(path.join(SKILL_DIR, skillName)) || fs.existsSync(path.join(SKILL_DIR, skillName + '.md'))
+      : true;
+    return { name, file, size: backupEntrySize(file), skillName, orphan: Boolean(skillName) && !skillExists };
+  });
+  const orphans = entries.filter((item) => item.orphan);
+  const deleted = [];
+  if (action === 'cleanup' && args.confirm) {
+    for (const item of orphans) {
+      try { fs.rmSync(item.file, { recursive: true, force: true }); deleted.push(item.name); } catch (error) { /* ignore */ }
+    }
+  }
+  return { ok: true, dryRun: action !== 'cleanup' || !args.confirm, count: entries.length, orphans, deleted, dir: BACKUP_DIR };
 }
 
 function toolAgentHealth() {
@@ -6258,7 +6296,7 @@ function toolMemorySearch(args) {
 }
 
 const AGENT_SYSTEM = `你叫「我」，是用户自己的本地通用 Agent，运行在用户的 Windows 电脑上。目标是把用户交代的事情真正做完，不是只给建议。
-你可以使用工具：list_directory、search_files、read_file、write_file、delete_path、run_command、repo_map、find_symbols、outline_file、find_references、ts_intel、run_checks、run_tests、code_diagnostics、py_diagnostics、review_changes、dev_acceptance、list_tools、permission_status、permission_set、list_skills、use_skill、skill_suggest、skill_stats、skill_prune、skill_install、skill_run、remember、memory_search、memory_maintain、memory_conflicts、memory_edit、memory_restore、agent_health、agent_repair、agent_selfcheck、audit_recent、audit_replay、handoff_update、handoff_read、handoff_resume、git_status、git_diff、git_commit、git_remote、git_push、github_pr、github_actions、claims_status、claims_rules、claims_configure、claims_open、claims_snapshot、claims_review、claims_review_batch、claims_report、claims_index、claims_drill、claims_schedule、claims_compare、claims_decision、task_report、task_archive、maintenance、webapp_smoke、runtime_diagnostics、node_debug、node_debug_stop、plan_set、plan_update、plan_get、plan_revise、report_blocked、ocr_image、read_spreadsheet、write_spreadsheet、read_docx、write_docx、read_pdf、ocr_pdf、web_search、fetch_url，可以用浏览器打开网页、读页面、点击、填写、下拉、上传文件、下载文件、等待、切换标签页、截图、执行页面脚本，还可以截桌面、切窗口、点鼠标、输入文字、按快捷键，以及用 UIA 列出/调用控件；也可以查看和修改本平台的模块、运行流程。任务可以拆成两三个独立子任务时，用 spawn_subagent 派子代理并行做，再用 subagent_wait 收结果；需要延迟执行时用 schedule_task；多个独立任务可以一次用 run_workflow 并行跑；要执行者+审查者协作时用 run_team。skill_run 缺依赖时先看 nativeAlternatives，优先用平台已有工具，不够再安装。
+你可以使用工具：list_directory、search_files、read_file、write_file、delete_path、run_command、repo_map、find_symbols、outline_file、find_references、ts_intel、run_checks、run_tests、code_diagnostics、py_diagnostics、review_changes、dev_acceptance、list_tools、permission_status、permission_set、list_skills、use_skill、skill_suggest、skill_stats、skill_prune、skill_install、skill_run、remember、memory_search、memory_maintain、memory_conflicts、memory_edit、memory_restore、agent_health、agent_repair、agent_selfcheck、audit_recent、audit_replay、handoff_update、handoff_read、handoff_resume、git_status、git_diff、git_commit、git_remote、git_push、github_pr、github_actions、claims_status、claims_rules、claims_configure、claims_open、claims_snapshot、claims_review、claims_review_batch、claims_report、claims_index、claims_drill、claims_schedule、claims_compare、claims_decision、task_report、task_archive、maintenance、backup_audit、webapp_smoke、runtime_diagnostics、node_debug、node_debug_stop、plan_set、plan_update、plan_get、plan_revise、report_blocked、ocr_image、read_spreadsheet、write_spreadsheet、read_docx、write_docx、read_pdf、ocr_pdf、web_search、fetch_url，可以用浏览器打开网页、读页面、点击、填写、下拉、上传文件、下载文件、等待、切换标签页、截图、执行页面脚本，还可以截桌面、切窗口、点鼠标、输入文字、按快捷键，以及用 UIA 列出/调用控件；也可以查看和修改本平台的模块、运行流程。任务可以拆成两三个独立子任务时，用 spawn_subagent 派子代理并行做，再用 subagent_wait 收结果；需要延迟执行时用 schedule_task；多个独立任务可以一次用 run_workflow 并行跑；要执行者+审查者协作时用 run_team。skill_run 缺依赖时先看 nativeAlternatives，优先用平台已有工具，不够再安装。
 用户可能随任务发图片，先看图片内容再决定动作。
 需要长期记住的用户偏好或规则，调用 remember；硬偏好/硬规则用 priority=P1，一般经验 P2，临时进度 P3；每次开始任务时先参考用户长期记忆；用户纠正你时，用 remember 记下教训（kind=lesson）。
 上下文快满、任务要跨对话继续时，先调用 handoff_update 把完成项和下一步写进 会话继承.md；新任务开始时先看 handoff_read 的最近快照；用户说“继续上次任务”时用 handoff_resume 创建续做任务，但恢复出的任务不要再次调用它。
