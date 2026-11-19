@@ -2558,7 +2558,7 @@ const COORDINATOR_TOOLS = [
     type: 'function',
     function: {
       name: 'handoff_resume',
-      description: '从最近交接快照创建并启动一个续做任务；恢复出的任务不会再次调用它',
+      description: '从最近交接快照创建并启动续做任务，自动带“核对已完成项/找未完成/继续/自检”四步计划',
       parameters: { type: 'object', properties: {} },
     },
   },
@@ -4381,8 +4381,15 @@ function toolHandoffResume(args, context) {
   ].join('\n');
   const task = createAgentTask(goal, { parentId: null, depth: 0 });
   task.resumed = true;
+  task.resumeFrom = latest.slice(0, 200);
+  task.plan = [
+    { index: 1, text: '读取交接快照，逐项核对“已完成”是否真实（文件/命令/结果）', status: 'pending' },
+    { index: 2, text: '找出未完成项、风险和不能重复做的事', status: 'pending' },
+    { index: 3, text: '按下一步继续执行，并记录证据', status: 'pending' },
+    { index: 4, text: '自检并汇报完成项、未完成项和证据', status: 'pending' },
+  ];
   saveAgentTasks();
-  return { ok: true, taskId: task.id, status: task.status, goal: goal.slice(0, 600) };
+  return { ok: true, taskId: task.id, status: task.status, plan: task.plan, goal: goal.slice(0, 600) };
 }
 
 function toolMemorySearch(args) {
