@@ -42,6 +42,8 @@ const MODULES_FILE = path.join(DATA, '模块.json');
 const RUNS_FILE = path.join(DATA, '运行记录.json');
 const AGENT_TASKS_FILE = path.join(DATA, 'agent任务.json');
 const TASK_ARCHIVE_DIR = path.join(DATA, '任务归档');
+const MAINTENANCE_FILE = path.join(DATA, '运维配置.json');
+const DEFAULT_MAINTENANCE = { taskKeep: 100, archiveKeepDays: 30 };
 const AGENT_MEMORY_FILE = path.join(DATA, 'agent记忆.md');
 const AGENT_RULES_FILE = path.join(DATA, 'agent行为准则.md');
 const AGENT_RULES_SOURCE = path.join(ROOT, '源码', 'Agent行为准则.md');
@@ -64,6 +66,9 @@ if (!fs.existsSync(CLAIMS_CONFIG_FILE)) {
 }
 if (!fs.existsSync(CLAIMS_RULES_FILE)) {
   try { fs.writeFileSync(CLAIMS_RULES_FILE, JSON.stringify(DEFAULT_CLAIMS_RULES, null, 2), 'utf8'); } catch (error) { /* ignore */ }
+}
+if (!fs.existsSync(MAINTENANCE_FILE)) {
+  try { fs.writeFileSync(MAINTENANCE_FILE, JSON.stringify(DEFAULT_MAINTENANCE, null, 2), 'utf8'); } catch (error) { /* ignore */ }
 }
 
 function logCrash(kind, error) {
@@ -1666,6 +1671,21 @@ function toolClaimsCompare(args) {
   };
 }
 
+function readMaintenance() {
+  return { ...DEFAULT_MAINTENANCE, ...readJson(MAINTENANCE_FILE, {}) };
+}
+
+function toolMaintenance(args) {
+  if (text(args.action || 'get') === 'set') {
+    const next = { ...readMaintenance() };
+    if (args.taskKeep !== undefined) next.taskKeep = Math.max(1, Math.min(1000, Number(args.taskKeep) || 100));
+    if (args.archiveKeepDays !== undefined) next.archiveKeepDays = Math.max(1, Math.min(3650, Number(args.archiveKeepDays) || 30));
+    writeJson(MAINTENANCE_FILE, next);
+    return { ok: true, config: next, file: MAINTENANCE_FILE };
+  }
+  return { ok: true, config: readMaintenance(), file: MAINTENANCE_FILE };
+}
+
 function archiveAgentTasks(keep = 100) {
   const keepCount = Math.max(1, Math.min(1000, Number(keep) || 100));
   const sorted = Array.from(AGENT_TASKS.values())
@@ -1726,7 +1746,7 @@ function toolTaskArchive(args) {
     return { ok: true, restored: true, id, task };
   }
   if (action === 'cleanup') {
-    const days = Math.max(1, Math.min(3650, Number(args.days) || 30));
+    const days = Math.max(1, Math.min(3650, Number(args.days) || Number(readMaintenance().archiveKeepDays) || 30));
     const cutoff = Date.now() - days * 24 * 60 * 60 * 1000;
     const files = fs.existsSync(TASK_ARCHIVE_DIR) ? fs.readdirSync(TASK_ARCHIVE_DIR).filter((name) => name.endsWith('.jsonl')) : [];
     const oldFiles = files.filter((name) => {
@@ -3426,6 +3446,21 @@ const COORDINATOR_TOOLS = [
   {
     type: 'function',
     function: {
+      name: 'maintenance',
+      description: '查看或设置运维配置：任务保留条数、归档保留天数',
+      parameters: {
+        type: 'object',
+        properties: {
+          action: { type: 'string', enum: ['get', 'set'] },
+          taskKeep: { type: 'number' },
+          archiveKeepDays: { type: 'number' },
+        },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
       name: 'webapp_smoke',
       description: '用 Python Playwright 打开网页，收集标题、正文、控制台错误并截图',
       parameters: {
@@ -4667,6 +4702,7 @@ async function executeCoordinatorTool(name, args, context = {}) {
   if (name === 'claims_decision') return toolClaimsDecision(args);
   if (name === 'task_report') return toolTaskReport(args, context);
   if (name === 'task_archive') return toolTaskArchive(args);
+  if (name === 'maintenance') return toolMaintenance(args);
   if (name === 'webapp_smoke') {
     const result = await toolWebappSmoke(args);
     toolLog(name, { url: args.url }, { ok: result.ok, title: result.title, errors: result.consoleErrors && result.consoleErrors.length });
@@ -4943,6 +4979,7 @@ function toolActionLabel(name, result) {
     if (result.scheduled) return `已排期待处置任务：${result.taskId || ''}`;
     return `案件处置记录：${result.count || 0} 条`;
   }
+  if (name === 'maintenance') return `运维配置：保留 ${result.config ? result.config.taskKeep : 0} 条，归档 ${result.config ? result.config.archiveKeepDays : 0} 天`;
   if (name === 'task_report') return `任务报告：${result.count || 0} 条`;
   if (name === 'task_archive') {
     if (result.oldFiles) return `归档清理：${result.oldFiles.length} 个旧文件${result.dryRun ? '（预览）' : '已处理'}`;
@@ -5227,7 +5264,7 @@ function toolMemorySearch(args) {
 }
 
 const AGENT_SYSTEM = `你叫「我」，是用户自己的本地通用 Agent，运行在用户的 Windows 电脑上。目标是把用户交代的事情真正做完，不是只给建议。
-你可以使用工具：list_directory、search_files、read_file、write_file、delete_path、run_command、repo_map、find_symbols、outline_file、find_references、ts_intel、run_checks、run_tests、code_diagnostics、py_diagnostics、review_changes、dev_acceptance、list_tools、permission_status、permission_set、list_skills、use_skill、skill_install、skill_run、remember、memory_search、audit_recent、audit_replay、handoff_update、handoff_read、handoff_resume、git_status、git_diff、git_commit、git_remote、git_push、github_pr、github_actions、claims_status、claims_rules、claims_configure、claims_open、claims_snapshot、claims_review、claims_review_batch、claims_report、claims_compare、claims_decision、task_report、task_archive、webapp_smoke、runtime_diagnostics、node_debug、node_debug_stop、plan_set、plan_update、plan_get、plan_revise、report_blocked、ocr_image、read_spreadsheet、write_spreadsheet、read_docx、write_docx、read_pdf、ocr_pdf、web_search、fetch_url，可以用浏览器打开网页、读页面、点击、填写、下拉、上传文件、下载文件、等待、切换标签页、截图、执行页面脚本，还可以截桌面、切窗口、点鼠标、输入文字、按快捷键，以及用 UIA 列出/调用控件；也可以查看和修改本平台的模块、运行流程。任务可以拆成两三个独立子任务时，用 spawn_subagent 派子代理并行做，再用 subagent_wait 收结果；需要延迟执行时用 schedule_task；多个独立任务可以一次用 run_workflow 并行跑；要执行者+审查者协作时用 run_team。skill_run 缺依赖时先看 nativeAlternatives，优先用平台已有工具，不够再安装。
+你可以使用工具：list_directory、search_files、read_file、write_file、delete_path、run_command、repo_map、find_symbols、outline_file、find_references、ts_intel、run_checks、run_tests、code_diagnostics、py_diagnostics、review_changes、dev_acceptance、list_tools、permission_status、permission_set、list_skills、use_skill、skill_install、skill_run、remember、memory_search、audit_recent、audit_replay、handoff_update、handoff_read、handoff_resume、git_status、git_diff、git_commit、git_remote、git_push、github_pr、github_actions、claims_status、claims_rules、claims_configure、claims_open、claims_snapshot、claims_review、claims_review_batch、claims_report、claims_compare、claims_decision、task_report、task_archive、maintenance、webapp_smoke、runtime_diagnostics、node_debug、node_debug_stop、plan_set、plan_update、plan_get、plan_revise、report_blocked、ocr_image、read_spreadsheet、write_spreadsheet、read_docx、write_docx、read_pdf、ocr_pdf、web_search、fetch_url，可以用浏览器打开网页、读页面、点击、填写、下拉、上传文件、下载文件、等待、切换标签页、截图、执行页面脚本，还可以截桌面、切窗口、点鼠标、输入文字、按快捷键，以及用 UIA 列出/调用控件；也可以查看和修改本平台的模块、运行流程。任务可以拆成两三个独立子任务时，用 spawn_subagent 派子代理并行做，再用 subagent_wait 收结果；需要延迟执行时用 schedule_task；多个独立任务可以一次用 run_workflow 并行跑；要执行者+审查者协作时用 run_team。skill_run 缺依赖时先看 nativeAlternatives，优先用平台已有工具，不够再安装。
 用户可能随任务发图片，先看图片内容再决定动作。
 需要长期记住的用户偏好或规则，调用 remember；每次开始任务时先参考用户长期记忆；用户纠正你时，用 remember 记下教训（kind=lesson）。
 上下文快满、任务要跨对话继续时，先调用 handoff_update 把完成项和下一步写进 会话继承.md；新任务开始时先看 handoff_read 的最近快照；用户说“继续上次任务”时用 handoff_resume 创建续做任务，但恢复出的任务不要再次调用它。
@@ -5278,7 +5315,7 @@ function loadAgentTasks() {
 }
 
 function saveAgentTasks() {
-  archiveAgentTasks(100);
+  archiveAgentTasks(readMaintenance().taskKeep);
   const rows = Array.from(AGENT_TASKS.values())
     .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')))
     .slice(0, 100)
