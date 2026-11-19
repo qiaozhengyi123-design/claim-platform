@@ -7363,6 +7363,40 @@ function runDshBrainTask(task, settings, options = {}) {
   });
 }
 
+function buildTaskDiffMarkdown(task) {
+  const { diffLines } = require('diff');
+  const history = Array.isArray(task.answerHistory) ? task.answerHistory : [];
+  const oldAnswer = history.length ? String(history[history.length - 1].answer || '') : '';
+  const newAnswer = String(task.answer || '');
+  const rows = diffLines(oldAnswer, newAnswer);
+  const lines = [
+    `# 任务对比：${task.goal}`,
+    '',
+    `- 任务：${task.id}`,
+    `- 状态：${task.status}`,
+    `- 历史版本：${history.length}`,
+    `- 旧结果时间：${history.length ? history[history.length - 1].at || '' : '无'}`,
+    '',
+    '## 逐行差异',
+    '',
+    '```diff',
+    ...rows.map((row) => {
+      const prefix = row.added ? '+' : row.removed ? '-' : ' ';
+      return String(row.value || '').replace(/\n$/, '').split(/\r?\n/).map((line) => prefix + line).join('\n');
+    }),
+    '```',
+    '',
+    '## 旧结果',
+    '',
+    oldAnswer || '（无历史结果）',
+    '',
+    '## 当前结果',
+    '',
+    newAnswer || '（暂无结果）',
+  ];
+  return lines.join('\n');
+}
+
 function rememberAnswerHistory(task) {
   if (!task || !task.answer) return;
   task.answerHistory = Array.isArray(task.answerHistory) ? task.answerHistory : [];
@@ -9021,6 +9055,13 @@ const server = http.createServer(async (req, res) => {
         .map((item) => ({ url: item.url, name: text(item.name) || path.basename(item.url) }));
       const task = createAgentTask(goal, { runAt: runAt || null, images, autoContinueOnLimit: Boolean(body.autoContinueOnLimit), roundLimit: Number(body.roundLimit) || 40 });
       return sendJson(res, 200, { ok: true, task });
+    }
+
+    const agentExportDiffMatch = pathname.match(/^\/api\/agent\/tasks\/([^/]+)\/export-diff$/);
+    if (agentExportDiffMatch && req.method === 'GET') {
+      const task = AGENT_TASKS.get(decodeURIComponent(agentExportDiffMatch[1]));
+      if (!task) return sendJson(res, 404, { ok: false, error: '没有这个任务' });
+      return sendJson(res, 200, { ok: true, markdown: buildTaskDiffMarkdown(task) });
     }
 
     const agentExportMatch = pathname.match(/^\/api\/agent\/tasks\/([^/]+)\/export$/);

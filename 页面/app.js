@@ -883,7 +883,7 @@
         ${failureHtml}
         ${historyHtml}
         ${answer}
-        <div class="agent-actions">${running ? '<button class="button danger small" id="agentCancelBtn">停止</button>' : ''}${canContinue ? '<button class="button small" id="agentContinueBtn">继续</button>' : ''}${(task.steps || []).length ? '<button class="button small" id="agentReplayBtn">回放</button>' : ''}<button class="button small" id="agentExportBtn">导出</button>${!running ? '<button class="button small" id="agentArchiveBtn">归档</button>' : ''}</div>
+        <div class="agent-actions">${running ? '<button class="button danger small" id="agentCancelBtn">停止</button>' : ''}${canContinue ? '<button class="button small" id="agentContinueBtn">继续</button>' : ''}${(task.steps || []).length ? '<button class="button small" id="agentReplayBtn">回放</button>' : ''}<button class="button small" id="agentExportBtn">导出</button>${answerHistory.length ? '<button class="button small" id="agentExportDiffBtn">导出对比</button>' : ''}${!running ? '<button class="button small" id="agentArchiveBtn">归档</button>' : ''}</div>
       </div>`;
     setAgentBusy(running);
     box.querySelectorAll('[data-copy-path]').forEach((item) => {
@@ -913,6 +913,8 @@
     if (exportBtn) exportBtn.addEventListener('click', exportAgentTask);
     const archiveBtn = $('#agentArchiveBtn');
     if (archiveBtn) archiveBtn.addEventListener('click', archiveAgentTask);
+    const exportDiffBtn = $('#agentExportDiffBtn');
+    if (exportDiffBtn) exportDiffBtn.addEventListener('click', exportAgentDiff);
     const archiveView = $('#agentArchiveViewBtn');
     if (archiveView) archiveView.addEventListener('click', openAgentArchive);
   }
@@ -1023,6 +1025,21 @@
       renderAgentCurrent();
       pollAgent(state.agentTask.id);
     } catch (error) { toast('继续失败：' + error.message); }
+  }
+  async function exportAgentDiff() {
+    if (!state.agentTask) return;
+    try {
+      const data = await api('/api/agent/tasks/' + encodeURIComponent(state.agentTask.id) + '/export-diff');
+      const blob = new Blob([data.markdown || ''], { type: 'text/markdown;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = 'agent-diff-' + state.agentTask.id + '.md';
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 2000);
+    } catch (error) { toast('导出对比失败：' + error.message); }
   }
   async function exportAgentTask() {
     if (!state.agentTask) return;
