@@ -719,6 +719,19 @@
         <span class="agent-history-meta">${task.stepCount || 0} 步 · ${relTime(task.createdAt)}</span>
       </button>`).join('') : `<div class="agent-empty">${all.length ? '没有匹配的任务。' : '还没有任务。上面写一个目标，点「开始执行」。'}</div>`;
   }
+  async function archiveAgentTask() {
+    const task = state.agentTask;
+    if (!task) return;
+    try {
+      await api(`/api/agent/tasks/${encodeURIComponent(task.id)}/archive`, { method: 'POST' });
+      state.agentTask = null;
+      toast('任务已归档');
+      renderAgentCurrent();
+      loadAgentHistory();
+    } catch (error) {
+      toast('归档失败：' + error.message);
+    }
+  }
   function renderAgentCurrent() {
     const box = $('#agentCurrent');
     if (!box) return;
@@ -767,7 +780,7 @@
         ${failureHtml}
         ${artifactHtml}
         ${answer}
-        <div class="agent-actions">${running ? '<button class="button danger small" id="agentCancelBtn">停止</button>' : ''}${canContinue ? '<button class="button small" id="agentContinueBtn">继续</button>' : ''}${(task.steps || []).length ? '<button class="button small" id="agentReplayBtn">回放</button>' : ''}<button class="button small" id="agentExportBtn">导出</button></div>
+        <div class="agent-actions">${running ? '<button class="button danger small" id="agentCancelBtn">停止</button>' : ''}${canContinue ? '<button class="button small" id="agentContinueBtn">继续</button>' : ''}${(task.steps || []).length ? '<button class="button small" id="agentReplayBtn">回放</button>' : ''}<button class="button small" id="agentExportBtn">导出</button>${!running ? '<button class="button small" id="agentArchiveBtn">归档</button>' : ''}</div>
       </div>`;
     setAgentBusy(running);
     box.querySelectorAll('[data-copy-path]').forEach((item) => {
@@ -788,6 +801,8 @@
     if (replay) replay.addEventListener('click', openAgentReplay);
     const exportBtn = $('#agentExportBtn');
     if (exportBtn) exportBtn.addEventListener('click', exportAgentTask);
+    const archiveBtn = $('#agentArchiveBtn');
+    if (archiveBtn) archiveBtn.addEventListener('click', archiveAgentTask);
   }
   async function loadAgentTask(id) {
     try {

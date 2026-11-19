@@ -2018,6 +2018,16 @@ function toolMaintenance(args) {
   return { ok: true, config, file: MAINTENANCE_FILE };
 }
 
+function archiveOneTask(task) {
+  if (!task) return '';
+  try { fs.mkdirSync(TASK_ARCHIVE_DIR, { recursive: true }); } catch (error) { /* ignore */ }
+  const file = path.join(TASK_ARCHIVE_DIR, `任务归档-${today()}.jsonl`);
+  fs.appendFileSync(file, JSON.stringify(task) + '\n', 'utf8');
+  AGENT_TASKS.delete(task.id);
+  saveAgentTasks();
+  return file;
+}
+
 function archiveAgentTasks(keep = 100) {
   const keepCount = Math.max(1, Math.min(1000, Number(keep) || 100));
   const sorted = Array.from(AGENT_TASKS.values())
@@ -9015,6 +9025,15 @@ const server = http.createServer(async (req, res) => {
         }
       });
       return sendJson(res, 200, { ok: true, markdown: lines.join('\n') });
+    }
+
+    const agentArchiveMatch = pathname.match(/^\/api\/agent\/tasks\/([^/]+)\/archive$/);
+    if (agentArchiveMatch && req.method === 'POST') {
+      const task = AGENT_TASKS.get(decodeURIComponent(agentArchiveMatch[1]));
+      if (!task) return sendJson(res, 404, { ok: false, error: '没有这个任务' });
+      if (['queued', 'running'].includes(task.status)) return sendJson(res, 400, { ok: false, error: '任务还在执行，不能归档' });
+      const file = archiveOneTask(task);
+      return sendJson(res, 200, { ok: true, archived: task.id, file });
     }
 
     const agentTaskMatch = pathname.match(/^\/api\/agent\/tasks\/([^/]+)$/);
