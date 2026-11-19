@@ -1,4 +1,4 @@
-param(
+﻿param(
     [string]$WindowTitle,
     [string]$Action = 'list',
     [string]$AutomationId,
@@ -41,6 +41,12 @@ try {
         Write-Result @{ ok = $false; error = "window not found: $WindowTitle" }
         exit 1
     }
+
+    try {
+        $windowPattern = $window.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern)
+        $windowPattern.SetWindowVisualState([System.Windows.Automation.WindowVisualState]::Normal)
+        Start-Sleep -Milliseconds 400
+    } catch { }
 
     if ($Action -eq 'list') {
         $all = $window.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
@@ -126,4 +132,5 @@ try {
     Write-Result @{ ok = $false; error = $_.Exception.Message }
     exit 1
 }
+
 
