@@ -6131,8 +6131,13 @@ function suggestSkills(goal, limit = 3) {
       const suggested = suggestCounts[skill.name] || 0;
       const used = useCounts[skill.name] || 0;
       let feedback = 1;
-      if (suggested >= 3 && used / suggested < 0.2) feedback = 0.5;
-      else if (used > 0) feedback = 1.1;
+      if (suggested >= 3) {
+        const rate = used / suggested;
+        feedback = rate < 0.2 ? 0.5 : Math.min(1.1, 0.5 + (rate - 0.2) * 1.0);
+      } else if (used > 0) {
+        feedback = 1.1;
+      }
+      feedback = Math.round(feedback * 100) / 100;
       const score = Math.round(baseScore * feedback * 10) / 10;
       return { ...skill, nameHits, descriptionHits, baseScore, feedback, suggested, used, score };
     })
