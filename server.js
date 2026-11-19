@@ -5614,7 +5614,7 @@ function toolActionLabel(name, result) {
     if (result.acked) return `已确认告警 ${(result.acked || []).length} 条`;
     return `已确认告警：${result.count || 0} 条`;
   }
-  if (name === 'agent_trend') return `Agent 趋势：${result.days || 0} 天${result.alerts && result.alerts.length ? '，告警 ' + result.alerts.length + ' 条' : result.delta ? '，健康分 ' + (result.delta.score >= 0 ? '+' : '') + result.delta.score : ''}`;
+  if (name === 'agent_trend') return `Agent 趋势：${result.days || 0} 天${result.autoResolved && result.autoResolved.length ? '，自动解除 ' + result.autoResolved.length + ' 条' : ''}${result.alerts && result.alerts.length ? '，告警 ' + result.alerts.length + ' 条' : result.delta ? '，健康分 ' + (result.delta.score >= 0 ? '+' : '') + result.delta.score : ''}`;
   if (name === 'agent_dashboard') return `Agent 总览：健康 ${result.health ? result.health.score : 0} 分，技能 ${result.skills ? result.skills.total : 0} 项`;
   if (name === 'agent_selfcheck') return `自检：${result.after ? result.after.score : 0} 分，${result.repaired ? '已自动修复 ' + (result.repairedItems || []).length + ' 项' : '无需修复'}`;
   if (name === 'agent_health') {
@@ -5959,9 +5959,13 @@ function toolAgentTrend() {
   if (delta && latest.tasks === 0 && previous.tasks > 0) alerts.push('最近任务数归零');
   if (rows.length >= 3 && rows[rows.length - 3].score > rows[rows.length - 2].score && rows[rows.length - 2].score > latest.score) alerts.push('健康分连续下降');
   if (delta && latest.missing && !previous.missing) alerts.push('理赔缺项从无变有');
-  const acknowledged = new Set(readJson(AGENT_ALERT_ACK_FILE, []));
   const rawAlerts = [...alerts];
-  const visibleAlerts = alerts.filter((alert) => !acknowledged.has(alert));
+  const ackList = readJson(AGENT_ALERT_ACK_FILE, []);
+  const autoResolved = ackList.filter((alert) => !rawAlerts.includes(alert));
+  const stillAcknowledged = ackList.filter((alert) => rawAlerts.includes(alert));
+  if (autoResolved.length) writeJson(AGENT_ALERT_ACK_FILE, stillAcknowledged);
+  const acknowledged = new Set(stillAcknowledged);
+  const visibleAlerts = rawAlerts.filter((alert) => !acknowledged.has(alert));
   const lines = [
     '# Agent 趋势',
     '',
@@ -5979,7 +5983,7 @@ function toolAgentTrend() {
   ];
   const report = path.join(DATA, 'Agent趋势.md');
   fs.writeFileSync(report, lines.join('\n'), 'utf8');
-  return { ok: true, report, days: rows.length, latest, previous, delta, alerts: visibleAlerts, acknowledged: [...acknowledged], rawAlerts, rows };
+  return { ok: true, report, days: rows.length, latest, previous, delta, alerts: visibleAlerts, acknowledged: [...acknowledged], autoResolved, rawAlerts, rows };
 }
 
 function toolAgentAlertAck(args) {
