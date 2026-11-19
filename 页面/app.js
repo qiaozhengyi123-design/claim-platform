@@ -808,7 +808,12 @@
     const round = Number(stateInfo.round) || 0;
     const resumeCount = Number(stateInfo.resumeCount) || 0;
     const checkpoint = stateInfo.checkpointAt || task.updatedAt;
-    const stateHtml = `<div class="agent-state"><span>状态：${escapeHtml(phaseText)}</span><span>第 ${round + 1} 轮</span><span>恢复 ${resumeCount} 次</span>${checkpoint ? `<span>检查点 ${relTime(checkpoint)}</span>` : ''}</div>`;
+    const plan = Array.isArray(task.plan) ? task.plan : [];
+    const planDone = plan.filter((item) => item.status === 'done' || item.status === 'skipped').length;
+    const planText = plan.length ? `计划 ${planDone}/${plan.length}` : '';
+    const autoText = task.autoContinueOnLimit ? `自动续跑 ${Number(task.limitContinueCount) || 0}/2` : '';
+    const progress = plan.length ? Math.round((planDone / plan.length) * 100) : 0;
+    const stateHtml = `<div class="agent-state"><span>状态：${escapeHtml(phaseText)}</span><span>第 ${round + 1} 轮</span><span>恢复 ${resumeCount} 次</span>${planText ? `<span>${planText}</span>` : ''}${autoText ? `<span>${autoText}</span>` : ''}${checkpoint ? `<span>检查点 ${relTime(checkpoint)}</span>` : ''}</div>${plan.length ? `<div class="agent-progress"><span style="width:${progress}%"></span></div>` : ''}`;
     const steps = (task.steps || []).map((step) => {
       if (step.type === 'thought') {
         return `<div class="agent-step thought"><span class="step-dot"></span><div class="step-main">${escapeHtml(step.text || '')}</div></div>`;
