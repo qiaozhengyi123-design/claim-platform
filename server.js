@@ -1697,21 +1697,24 @@ function toolMaintenance(args) {
     const files = entries.map((name) => {
       const file = path.join(BACKUP_DIR, name);
       const match = name.match(/(\d{4}-\d{2}-\d{2})/);
-      const time = match ? new Date(match[1] + 'T00:00:00').getTime() : fs.statSync(file).mtimeMs;
-      return { name, file, time, size: backupEntrySize(file) };
+      const stat = fs.statSync(file);
+      const time = match ? new Date(match[1] + 'T00:00:00').getTime() : stat.mtimeMs;
+      return { name, file, time, mtime: stat.mtimeMs, size: backupEntrySize(file) };
     });
     const oldFiles = files.filter((item) => item.time < cutoff).map((item) => item.name);
+    const newest = [...files].sort((a, b) => b.mtime - a.mtime)[0];
+    const protectedFiles = args.protectNewest === false || !newest ? [] : [newest.name];
     const totalBytes = files.reduce((sum, item) => sum + item.size, 0);
     const maxBytes = maxMB * 1024 * 1024;
     let excess = Math.max(0, totalBytes - maxBytes);
     const sizeFiles = [];
     for (const item of [...files].sort((a, b) => a.time - b.time)) {
       if (excess <= 0) break;
-      if (oldFiles.includes(item.name)) continue;
+      if (oldFiles.includes(item.name) || protectedFiles.includes(item.name)) continue;
       sizeFiles.push(item.name);
       excess -= item.size;
     }
-    const candidates = [...new Set([...oldFiles, ...sizeFiles])];
+    const candidates = [...new Set([...oldFiles.filter((name) => !protectedFiles.includes(name)), ...sizeFiles])];
     const deleted = [];
     if (args.confirm) {
       for (const name of candidates) {
@@ -1726,6 +1729,8 @@ function toolMaintenance(args) {
       totalMB: Math.round(totalBytes / 1024 / 1024 * 100) / 100,
       oldFiles,
       sizeFiles,
+      protectedFiles,
+      overLimit: Math.max(0, totalBytes - maxBytes) > 0,
       candidates,
       deleted,
       dir: BACKUP_DIR,
@@ -3515,6 +3520,7 @@ const COORDINATOR_TOOLS = [
           backupMaxMB: { type: 'number' },
           days: { type: 'number' },
           maxMB: { type: 'number' },
+          protectNewest: { type: 'boolean' },
           confirm: { type: 'boolean' },
         },
       },
