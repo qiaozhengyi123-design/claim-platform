@@ -28,6 +28,7 @@ const PERMISSIONS_FILE = path.join(DATA, '权限.json');
 const DEFAULT_PERMISSIONS = { write: true, shell: true, desktop: true, gitCommit: true };
 const CLAIMS_CONFIG_FILE = path.join(DATA, '系统接入.json');
 const CLAIMS_RULES_FILE = path.join(DATA, '理赔规则.json');
+const CLAIMS_RULES_HISTORY_FILE = path.join(DATA, '理赔规则历史.json');
 const DEFAULT_CLAIMS_RULES = { dedupeInvoices: false, selfPayCompare: 'raw', requirePolicyActive: true, requireImagesReadable: true };
 const WORKSPACE_ROOT = path.join(ROOT, '..', '..');
 const PORT = 8772;
@@ -1783,16 +1784,38 @@ function readClaimsRules() {
 
 function toolClaimsRules(args) {
   const action = text(args.action || 'get');
+  const history = readJson(CLAIMS_RULES_HISTORY_FILE, []);
+  if (action === 'history') {
+    return { ok: true, count: history.length, history: history.slice(-30), file: CLAIMS_RULES_HISTORY_FILE };
+  }
+  if (action === 'rollback') {
+    if (!history.length) return { ok: false, error: '没有可回退的规则历史' };
+    const index = Math.max(1, Math.min(history.length, Number(args.index) || history.length));
+    const entry = history[index - 1];
+    if (!entry || !entry.before) return { ok: false, error: '历史记录不完整' };
+    const before = readClaimsRules();
+    const next = { ...DEFAULT_CLAIMS_RULES, ...entry.before };
+    history.push({ at: nowIso(), before, after: next, source: 'rollback', fromEntry: entry.at });
+    writeJson(CLAIMS_RULES_FILE, next);
+    writeJson(CLAIMS_RULES_HISTORY_FILE, history.slice(-100));
+    return { ok: true, rules: next, rolledBackTo: entry.at, file: CLAIMS_RULES_FILE };
+  }
   if (action === 'set') {
-    const next = { ...readClaimsRules() };
+    const before = readClaimsRules();
+    const next = { ...before };
     for (const key of ['dedupeInvoices', 'requirePolicyActive', 'requireImagesReadable']) {
       if (args[key] !== undefined) next[key] = Boolean(args[key]);
     }
     if (args.selfPayCompare !== undefined) {
       next.selfPayCompare = args.selfPayCompare === 'deduped' ? 'deduped' : 'raw';
     }
-    writeJson(CLAIMS_RULES_FILE, next);
-    return { ok: true, rules: next, file: CLAIMS_RULES_FILE };
+    const changed = Object.keys(DEFAULT_CLAIMS_RULES).filter((key) => JSON.stringify(before[key]) !== JSON.stringify(next[key]));
+    if (changed.length) {
+      history.push({ at: nowIso(), before, after: next, source: 'claims_rules', changed });
+      writeJson(CLAIMS_RULES_HISTORY_FILE, history.slice(-100));
+      writeJson(CLAIMS_RULES_FILE, next);
+    }
+    return { ok: true, rules: next, changed, historyCount: history.length, file: CLAIMS_RULES_FILE };
   }
   return { ok: true, rules: readClaimsRules(), file: CLAIMS_RULES_FILE };
 }
@@ -2893,7 +2916,8 @@ const COORDINATOR_TOOLS = [
       parameters: {
         type: 'object',
         properties: {
-          action: { type: 'string', enum: ['get', 'set'] },
+          action: { type: 'string', enum: ['get', 'set', 'history', 'rollback'] },
+          index: { type: 'number' },
           dedupeInvoices: { type: 'boolean' },
           selfPayCompare: { type: 'string', enum: ['raw', 'deduped'] },
           requirePolicyActive: { type: 'boolean' },
@@ -4469,7 +4493,11 @@ function toolActionLabel(name, result) {
   if (name === 'github_pr') return result.ok ? `已创建 PR：${result.url || ''}` : 'PR 创建失败';
   if (name === 'github_actions') return `CI 运行：${result.runs ? result.runs.length : 0} 条`;
   if (name === 'claims_status') return `理赔系统：${result.configured ? '已配置' : '未配置'}`;
-  if (name === 'claims_rules') return `理赔规则：${result.rules && result.rules.dedupeInvoices ? '重复票去重' : '票面不去重'}`;
+  if (name === 'claims_rules') {
+    if (result.history) return `规则历史：${result.count || 0} 条`;
+    if (result.rolledBackTo) return `规则已回退到 ${result.rolledBackTo}`;
+    return `理赔规则：${result.rules && result.rules.dedupeInvoices ? '重复票去重' : '票面不去重'}`;
+  }
   if (name === 'claims_configure') return '已保存理赔系统接入配置';
   if (name === 'claims_open') return `打开理赔系统：${result.loginUrl || ''}`;
   if (name === 'claims_snapshot') return `读取理赔页面：${result.url || ''}`;
