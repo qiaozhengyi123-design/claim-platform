@@ -1665,9 +1665,11 @@ function toolClaimsCompare(args) {
   };
 }
 
-function toolTaskReport(args) {
+function toolTaskReport(args, context) {
   const limit = Math.max(1, Math.min(50, Number(args.limit) || 10));
+  const currentId = context && context.task ? context.task.id : '';
   const tasks = Array.from(AGENT_TASKS.values())
+    .filter((task) => task.id !== currentId)
     .sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')))
     .slice(0, limit);
   const counts = {};
@@ -4557,7 +4559,7 @@ async function executeCoordinatorTool(name, args, context = {}) {
   if (name === 'claims_report') return toolClaimsReport(args);
   if (name === 'claims_compare') return toolClaimsCompare(args);
   if (name === 'claims_decision') return toolClaimsDecision(args);
-  if (name === 'task_report') return toolTaskReport(args);
+  if (name === 'task_report') return toolTaskReport(args, context);
   if (name === 'webapp_smoke') {
     const result = await toolWebappSmoke(args);
     toolLog(name, { url: args.url }, { ok: result.ok, title: result.title, errors: result.consoleErrors && result.consoleErrors.length });
@@ -5165,7 +5167,7 @@ function loadAgentTasks() {
 function saveAgentTasks() {
   const rows = Array.from(AGENT_TASKS.values())
     .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')))
-    .slice(0, 30)
+    .slice(0, 100)
     .map((task) => ({
       ...task,
       steps: (task.steps || []).slice(-80),
