@@ -2828,11 +2828,29 @@ const COORDINATOR_TOOLS = [
     type: 'function',
     function: {
       name: 'remember',
-      description: '把用户长期偏好、规则或重要事实写入本地记忆文件',
+      description: '把用户长期偏好、规则、教训写入本地记忆文件',
       parameters: {
         type: 'object',
-        properties: { text: { type: 'string' } },
+        properties: {
+          text: { type: 'string' },
+          kind: { type: 'string', description: 'preference/rule/lesson/fact' },
+        },
         required: ['text'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'memory_search',
+      description: '在长期记忆里按关键词搜索',
+      parameters: {
+        type: 'object',
+        properties: {
+          query: { type: 'string' },
+          limit: { type: 'number' },
+        },
+        required: ['query'],
       },
     },
   },
@@ -3715,11 +3733,12 @@ async function executeCoordinatorTool(name, args, context = {}) {
   if (name === 'remember') {
     const content = String(args.text || '').trim().slice(0, 1000);
     if (!content) return { ok: false, error: '没有要记住的内容' };
-    appendAgentMemory(content);
-    const result = { ok: true, remembered: content };
-    toolLog(name, { length: content.length }, result);
+    appendAgentMemory(content, text(args.kind || ''));
+    const result = { ok: true, remembered: content, kind: text(args.kind || '') };
+    toolLog(name, { length: content.length, kind: args.kind }, result);
     return result;
   }
+  if (name === 'memory_search') return toolMemorySearch(args);
   if (name === 'recall') {
     return { ok: true, memory: readAgentMemory().slice(0, 4000) };
   }
@@ -3941,6 +3960,7 @@ function toolActionLabel(name, result) {
   if (name === 'delete_path') return `删除并备份了 ${result.path || ''}`;
   if (name === 'run_command') return `执行了命令：${String(result.command || '').slice(0, 60)}`;
   if (name === 'remember') return '已写入长期记忆';
+  if (name === 'memory_search') return `记忆匹配 ${result.count || 0} 条`;
   if (name === 'recall') return '读取了长期记忆';
   if (name === 'ocr_image') return `识别了 ${result.path || ''} 的文字（${String(result.text || '').length} 字）`;
   if (name === 'browser_open') return `打开了 ${result.url || ''}：${result.title || ''}`;
@@ -4094,16 +4114,27 @@ function permissionDenied(name, permissions) {
   if (!permissions.desktop && ['desktop_click', 'desktop_type', 'desktop_key', 'desktop_hotkey', 'desktop_scroll', 'desktop_activate', 'desktop_set_text', 'desktop_close', 'uia_action'].includes(name)) return '权限已关闭 desktop，不能操作鼠标键盘';
   return '';
 }
-function appendAgentMemory(text) {
-  const line = `- [${today()}] ${String(text || '').trim()}`;
+function appendAgentMemory(text, kind = '') {
+  const tag = kind ? `[${String(kind).trim()}] ` : '';
+  const line = `- [${today()}] ${tag}${String(text || '').trim()}`;
   if (!line.trim()) return;
   try { fs.appendFileSync(AGENT_MEMORY_FILE, line + '\n', 'utf8'); } catch (error) { /* ignore */ }
 }
 
+function toolMemorySearch(args) {
+  const query = text(args.query);
+  if (!query) return { ok: false, error: '缺少搜索词' };
+  const limit = Math.max(1, Math.min(100, Number(args.limit) || 20));
+  let content = '';
+  try { content = fs.readFileSync(AGENT_MEMORY_FILE, 'utf8'); } catch (error) { return { ok: true, query, count: 0, matches: [] }; }
+  const matches = content.split(/\r?\n/).filter((line) => line.toLowerCase().includes(query.toLowerCase())).slice(-limit);
+  return { ok: true, query, count: matches.length, matches };
+}
+
 const AGENT_SYSTEM = `你叫「我」，是用户自己的本地通用 Agent，运行在用户的 Windows 电脑上。目标是把用户交代的事情真正做完，不是只给建议。
-你可以使用工具：list_directory、search_files、read_file、write_file、delete_path、run_command、repo_map、find_symbols、outline_file、find_references、ts_intel、run_checks、run_tests、code_diagnostics、py_diagnostics、review_changes、dev_acceptance、list_tools、permission_status、permission_set、list_skills、use_skill、skill_install、audit_recent、audit_replay、handoff_update、git_status、git_diff、git_commit、git_remote、git_push、github_pr、github_actions、claims_status、claims_configure、claims_open、claims_snapshot、claims_review、claims_review_batch、webapp_smoke、runtime_diagnostics、node_debug、node_debug_stop、ocr_image、read_spreadsheet、write_spreadsheet、read_docx、write_docx、read_pdf、ocr_pdf、web_search、fetch_url，可以用浏览器打开网页、读页面、点击、填写、下拉、上传文件、下载文件、等待、切换标签页、截图、执行页面脚本，还可以截桌面、切窗口、点鼠标、输入文字、按快捷键，以及用 UIA 列出/调用控件；也可以查看和修改本平台的模块、运行流程。任务可以拆成两三个独立子任务时，用 spawn_subagent 派子代理并行做，再用 subagent_wait 收结果；需要延迟执行时用 schedule_task；多个独立任务可以一次用 run_workflow 并行跑。
+你可以使用工具：list_directory、search_files、read_file、write_file、delete_path、run_command、repo_map、find_symbols、outline_file、find_references、ts_intel、run_checks、run_tests、code_diagnostics、py_diagnostics、review_changes、dev_acceptance、list_tools、permission_status、permission_set、list_skills、use_skill、skill_install、remember、memory_search、audit_recent、audit_replay、handoff_update、git_status、git_diff、git_commit、git_remote、git_push、github_pr、github_actions、claims_status、claims_configure、claims_open、claims_snapshot、claims_review、claims_review_batch、webapp_smoke、runtime_diagnostics、node_debug、node_debug_stop、ocr_image、read_spreadsheet、write_spreadsheet、read_docx、write_docx、read_pdf、ocr_pdf、web_search、fetch_url，可以用浏览器打开网页、读页面、点击、填写、下拉、上传文件、下载文件、等待、切换标签页、截图、执行页面脚本，还可以截桌面、切窗口、点鼠标、输入文字、按快捷键，以及用 UIA 列出/调用控件；也可以查看和修改本平台的模块、运行流程。任务可以拆成两三个独立子任务时，用 spawn_subagent 派子代理并行做，再用 subagent_wait 收结果；需要延迟执行时用 schedule_task；多个独立任务可以一次用 run_workflow 并行跑。
 用户可能随任务发图片，先看图片内容再决定动作。
-需要长期记住的用户偏好或规则，调用 remember；每次开始任务时先参考用户长期记忆。
+需要长期记住的用户偏好或规则，调用 remember；每次开始任务时先参考用户长期记忆；用户纠正你时，用 remember 记下教训（kind=lesson）。
 上下文快满、任务要跨对话继续时，先调用 handoff_update 把完成项和下一步写进 会话继承.md。
 全盘路径都可以操作；覆盖已有文件或删除前会自动备份到 数据/文件备份，操作会记录在 数据/文件操作日志.txt。
 工作方式：
