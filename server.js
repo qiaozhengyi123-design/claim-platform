@@ -5495,7 +5495,7 @@ function toolActionLabel(name, result) {
   if (name === 'skill_validate') return `skill 验证：${result.name || ''}，${result.steps || 0} 步`;
   if (name === 'skill_suggest') return `推荐技能：${(result.suggestions || []).map((item) => item.name).join('、') || '无'}`;
   if (name === 'skill_stats') return `技能使用：${result.total || 0} 项，${(result.unused || []).length} 项未用`;
-  if (name === 'skill_panel') return `技能面板：${result.total || 0} 项`;
+  if (name === 'skill_panel') return `技能面板：${result.total || 0} 项，清理建议 ${(result.cleanupCandidates || []).length} 项`;
   if (name === 'skill_prune') {
     if (result.confirmed) return `已清理 skill：${(result.removed || []).length} 项${result.blocked && result.blocked.length ? '，跳过 ' + result.blocked.length + ' 项被引用' : ''}`;
     if (result.canceled) return '已取消 skill 清理';
@@ -6299,6 +6299,9 @@ function toolSkillPanel(args) {
       reasons: suggested ? suggested.reasons : [],
     };
   });
+  const cleanupCandidates = rows
+    .filter((row) => row.status === 'validated' && row.suggested >= 3 && row.uses === 0)
+    .map((row) => row.name);
   const lines = [
     '# 技能面板',
     '',
@@ -6309,11 +6312,12 @@ function toolSkillPanel(args) {
     '| --- | --- | --- | --- | --- | --- | --- |',
     ...rows.map((row) => `| ${row.name} | ${row.status} | ${row.suggested} | ${row.uses} | ${row.useRate === null ? '-' : row.useRate + '%'} | ${row.recommendScore === null ? '-' : row.recommendScore} | ${(row.reasons || []).join('；') || '-'} |`),
     '',
+    ...(cleanupCandidates.length ? [`## 清理建议`, '', ...cleanupCandidates.map((name) => `- ${name}：推荐多次但从未使用，建议先 \`skill_prune names=[${name}]\` 预览。`), ''] : []),
     '> 推荐分仅在给出目标时计算；使用率来自本地 use_skill / skill_run。',
   ];
   const report = path.join(DATA, '技能面板.md');
   fs.writeFileSync(report, lines.join('\n'), 'utf8');
-  return { ok: true, report, goal, total: rows.length, rows };
+  return { ok: true, report, goal, total: rows.length, cleanupCandidates, rows };
 }
 
 function toolSkillStats() {
