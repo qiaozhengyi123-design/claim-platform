@@ -645,7 +645,7 @@
       if (entry) entry.textContent = '入口：本地 App';
       if (brainEl) {
         brainEl.textContent = brain.mode === 'dsh'
-          ? '大脑：DSH（命令行已接）'
+          ? (brain.hasSession ? '大脑：DSH（复用会话）' : '大脑：DSH（新会话）')
           : '大脑：本地模型（DSH 接口待接）';
         brainEl.title = brain.note || '';
       }
@@ -665,6 +665,15 @@
       await loadAgentProduct();
     } catch (error) {
       toast('切换失败：' + error.message);
+    }
+  }
+  async function resetAgentBrainSession() {
+    try {
+      await api('/api/agent/brain/reset', { method: 'POST' });
+      toast('DSH 会话已清，下一次用新会话');
+      await loadAgentProduct();
+    } catch (error) {
+      toast('清会话失败：' + error.message);
     }
   }
   function renderAgent() {
@@ -976,6 +985,8 @@
     if (productRefresh) productRefresh.addEventListener('click', loadAgentProduct);
     const brainToggle = $('#agentBrainToggle');
     if (brainToggle) brainToggle.addEventListener('click', toggleAgentBrain);
+    const brainReset = $('#agentBrainReset');
+    if (brainReset) brainReset.addEventListener('click', resetAgentBrainSession);
     const scheduleBtn = $('#agentScheduleBtn');
     const scheduleInput = $('#agentScheduleAt');
     if (scheduleBtn && scheduleInput) {
