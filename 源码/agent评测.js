@@ -8,6 +8,7 @@ const RESULT_JSON = path.join(ROOT, '数据', 'Agent评测结果.json');
 const RESULT_MD = path.join(ROOT, '数据', 'Agent评测报告.md');
 const args = process.argv.slice(2);
 const smoke = args.includes('--smoke');
+const hard = args.includes('--hard');
 const keepTasks = args.includes('--keep-tasks');
 const onlyArg = args.find((item) => item.startsWith('--only='));
 const only = onlyArg ? new Set(onlyArg.slice('--only='.length).split(',')) : null;
@@ -30,6 +31,15 @@ function setupFixtures() {
   fs.writeFileSync(path.join(BENCH_DIR, 'notes.md'), '# 评测笔记\n\n项目代号：蓝色鲸鱼。\n负责人：本地 Agent。\n', 'utf8');
   fs.writeFileSync(path.join(BENCH_DIR, 'keyword.txt'), '这段话里藏着一个校验词：海盐柠檬。\n', 'utf8');
   fs.writeFileSync(path.join(BENCH_DIR, 'edit.txt'), '旧内容\n', 'utf8');
+  const hardDir = path.join(BENCH_DIR, 'hard');
+  fs.mkdirSync(hardDir, { recursive: true });
+  fs.writeFileSync(path.join(hardDir, 'a.md'), '# 项目 A\n\n颜色：红色。\n', 'utf8');
+  fs.writeFileSync(path.join(hardDir, 'b.md'), '# 项目 B\n\n颜色：绿色。\n', 'utf8');
+  fs.writeFileSync(path.join(hardDir, 'c.md'), '# 项目 C\n\n颜色：蓝色。\n', 'utf8');
+  fs.writeFileSync(path.join(hardDir, 'bug.js'), 'function add(a, b) { return a - b; }\nconsole.log(add(2, 3));\n', 'utf8');
+  for (const [name, value] of [['n1.txt', 11], ['n2.txt', 22], ['n3.txt', 33], ['n4.txt', 44], ['n5.txt', 55]]) {
+    fs.writeFileSync(path.join(hardDir, name), String(value) + '\n', 'utf8');
+  }
 }
 
 function fileText(name) {
@@ -99,10 +109,41 @@ const tasks = [
     goal: `先读取 ${path.join(BENCH_DIR, '不存在的文件.txt')}；如果失败，再读取 ${path.join(BENCH_DIR, 'notes.md')}，最后回答项目代号。`,
     check: (task) => /蓝色鲸鱼/.test(task.answer || ''),
   },
+  {
+    id: 'hard-summary',
+    goal: `读取 ${path.join(BENCH_DIR, 'hard', 'a.md')}、b.md、c.md，把三个颜色汇总写到 ${path.join(BENCH_DIR, 'hard', '汇总.md')}，然后回答写好了。`,
+    check: () => ['红色', '绿色', '蓝色'].every((word) => fileText(path.join('hard', '汇总.md')).includes(word)),
+  },
+  {
+    id: 'hard-codefix',
+    goal: `修复 ${path.join(BENCH_DIR, 'hard', 'bug.js')}：add(2, 3) 现在输出 -1，应该输出 5；改完运行 node 验证，并回答输出。`,
+    check: (task) => /5/.test(task.answer || '') && /a \+ b/.test(fileText(path.join('hard', 'bug.js'))),
+  },
+  {
+    id: 'hard-fail',
+    goal: `先读取 ${path.join(BENCH_DIR, 'hard', '不存在.md')}；失败后再读取 ${path.join(BENCH_DIR, 'hard', 'a.md')}，最后回答里面的颜色。`,
+    check: (task) => /红色/.test(task.answer || ''),
+  },
+  {
+    id: 'hard-sum',
+    goal: `读取 ${path.join(BENCH_DIR, 'hard')} 里的 n1.txt 到 n5.txt，计算这五个数字的总和，只回答数字。`,
+    check: (task) => /165/.test(task.answer || ''),
+  },
+  {
+    id: 'hard-search-edit',
+    goal: `在 ${path.join(BENCH_DIR, 'hard')} 里搜索“绿色”，找到文件后把“绿色”改成“绿色（已核对）”，最后回答文件名。`,
+    check: (task) => /b\.md/.test(task.answer || '') && fileText(path.join('hard', 'b.md')).includes('已核对'),
+  },
+  {
+    id: 'hard-plan',
+    goal: `为“整理三个项目颜色”建一个 3 步计划，执行完把结果写到 ${path.join(BENCH_DIR, 'hard', '计划.md')}，然后回答完成。`,
+    check: () => fileText(path.join('hard', '计划.md')).length > 5,
+  },
 ];
 
 function selectTasks() {
   if (only) return tasks.filter((item) => only.has(item.id));
+  if (hard) return tasks.filter((item) => item.id.startsWith('hard-'));
   if (smoke) return tasks.filter((item) => ['list', 'read', 'write', 'health'].includes(item.id));
   return tasks;
 }
@@ -110,6 +151,8 @@ function selectTasks() {
 async function main() {
   const product = await api('/api/agent/product');
   const originalBrain = product.product.brain && product.product.brain.mode ? product.product.brain.mode : 'local';
+  const resultJson = hard ? path.join(ROOT, '数据', 'Agent评测结果-难题.json') : RESULT_JSON;
+  const resultMd = hard ? path.join(ROOT, '数据', 'Agent评测报告-难题.md') : RESULT_MD;
   let taskIds = [];
   const rows = [];
   const started = Date.now();
@@ -157,8 +200,8 @@ async function main() {
     }
   }
   const passed = rows.filter((item) => item.passed).length;
-  const result = { at: new Date().toISOString(), base: BASE, total: rows.length, passed, seconds: Math.round((Date.now() - started) / 1000), rows };
-  fs.writeFileSync(RESULT_JSON, JSON.stringify(result, null, 2), 'utf8');
+  const result = { at: new Date().toISOString(), base: BASE, mode: hard ? 'hard' : (smoke ? 'smoke' : 'normal'), total: rows.length, passed, seconds: Math.round((Date.now() - started) / 1000), rows };
+  fs.writeFileSync(resultJson, JSON.stringify(result, null, 2), 'utf8');
   const lines = [
     '# 通用 Agent 评测报告',
     '',
@@ -172,9 +215,9 @@ async function main() {
     '',
     '> 只测通用 Agent 能力，不测理赔业务规则。',
   ];
-  fs.writeFileSync(RESULT_MD, lines.join('\n'), 'utf8');
+  fs.writeFileSync(resultMd, lines.join('\n'), 'utf8');
   console.log(`\n结果：${passed}/${rows.length}`);
-  console.log(`报告：${RESULT_MD}`);
+  console.log(`报告：${resultMd}`);
 }
 
 main().catch((error) => {
