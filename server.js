@@ -3348,6 +3348,21 @@ const COORDINATOR_TOOLS = [
   {
     type: 'function',
     function: {
+      name: 'plan_revise',
+      description: '核对发现原计划对不上时，用新证据重写步骤；必须写 reason',
+      parameters: {
+        type: 'object',
+        properties: {
+          reason: { type: 'string' },
+          steps: { type: 'array', items: { type: 'string' } },
+        },
+        required: ['reason', 'steps'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
       name: 'desktop_screenshot',
       description: '截取当前 Windows 桌面，保存到本机',
       parameters: {
@@ -3716,6 +3731,19 @@ function toolPlanGet(args, context) {
   };
 }
 
+function toolPlanRevise(args, context) {
+  const task = context && context.task;
+  if (!task) return { ok: false, error: '没有当前任务' };
+  const reason = text(args.reason);
+  const steps = (Array.isArray(args.steps) ? args.steps : []).map((step) => text(step)).filter(Boolean).slice(0, 20);
+  if (!reason) return { ok: false, error: '修正计划必须写 reason，说明哪里对不上' };
+  if (!steps.length) return { ok: false, error: '修正计划缺少新步骤' };
+  task.plan = steps.map((step, index) => ({ index: index + 1, text: step, status: 'pending' }));
+  task.planRevision = { reason: reason.slice(0, 500), at: nowIso() };
+  saveAgentTasks();
+  return { ok: true, taskId: task.id, reason: task.planRevision.reason, plan: task.plan };
+}
+
 async function executeCoordinatorTool(name, args, context = {}) {
   auditToolCall(name, args);
   const permissions = readPermissions();
@@ -4062,6 +4090,7 @@ async function executeCoordinatorTool(name, args, context = {}) {
   if (name === 'plan_set') return toolPlanSet(args, context);
   if (name === 'plan_update') return toolPlanUpdate(args, context);
   if (name === 'plan_get') return toolPlanGet(args, context);
+  if (name === 'plan_revise') return toolPlanRevise(args, context);
   if (name === 'desktop_screenshot') {
     const result = await toolDesktop('screenshot', args);
     toolLog(name, {}, result);
@@ -4200,6 +4229,7 @@ function toolActionLabel(name, result) {
   if (name === 'plan_set') return `建立了 ${result.plan ? result.plan.length : 0} 步计划`;
   if (name === 'plan_update') return `计划剩余 ${result.pending || 0} 步`;
   if (name === 'plan_get') return `计划 ${result.steps || 0} 步，剩余 ${result.pending || 0} 步`;
+  if (name === 'plan_revise') return `已修正计划：${result.reason || ''}`;
   if (name === 'desktop_screenshot') return `截屏保存到 ${result.path || ''}`;
   if (name === 'desktop_windows') return `列出 ${result.titles ? result.titles.length : 0} 个窗口`;
   if (name === 'desktop_activate') return `切换窗口：${result.title || ''}`;
@@ -4403,13 +4433,13 @@ function toolMemorySearch(args) {
 }
 
 const AGENT_SYSTEM = `你叫「我」，是用户自己的本地通用 Agent，运行在用户的 Windows 电脑上。目标是把用户交代的事情真正做完，不是只给建议。
-你可以使用工具：list_directory、search_files、read_file、write_file、delete_path、run_command、repo_map、find_symbols、outline_file、find_references、ts_intel、run_checks、run_tests、code_diagnostics、py_diagnostics、review_changes、dev_acceptance、list_tools、permission_status、permission_set、list_skills、use_skill、skill_install、remember、memory_search、audit_recent、audit_replay、handoff_update、handoff_read、handoff_resume、git_status、git_diff、git_commit、git_remote、git_push、github_pr、github_actions、claims_status、claims_configure、claims_open、claims_snapshot、claims_review、claims_review_batch、webapp_smoke、runtime_diagnostics、node_debug、node_debug_stop、plan_set、plan_update、plan_get、ocr_image、read_spreadsheet、write_spreadsheet、read_docx、write_docx、read_pdf、ocr_pdf、web_search、fetch_url，可以用浏览器打开网页、读页面、点击、填写、下拉、上传文件、下载文件、等待、切换标签页、截图、执行页面脚本，还可以截桌面、切窗口、点鼠标、输入文字、按快捷键，以及用 UIA 列出/调用控件；也可以查看和修改本平台的模块、运行流程。任务可以拆成两三个独立子任务时，用 spawn_subagent 派子代理并行做，再用 subagent_wait 收结果；需要延迟执行时用 schedule_task；多个独立任务可以一次用 run_workflow 并行跑；要执行者+审查者协作时用 run_team。
+你可以使用工具：list_directory、search_files、read_file、write_file、delete_path、run_command、repo_map、find_symbols、outline_file、find_references、ts_intel、run_checks、run_tests、code_diagnostics、py_diagnostics、review_changes、dev_acceptance、list_tools、permission_status、permission_set、list_skills、use_skill、skill_install、remember、memory_search、audit_recent、audit_replay、handoff_update、handoff_read、handoff_resume、git_status、git_diff、git_commit、git_remote、git_push、github_pr、github_actions、claims_status、claims_configure、claims_open、claims_snapshot、claims_review、claims_review_batch、webapp_smoke、runtime_diagnostics、node_debug、node_debug_stop、plan_set、plan_update、plan_get、plan_revise、ocr_image、read_spreadsheet、write_spreadsheet、read_docx、write_docx、read_pdf、ocr_pdf、web_search、fetch_url，可以用浏览器打开网页、读页面、点击、填写、下拉、上传文件、下载文件、等待、切换标签页、截图、执行页面脚本，还可以截桌面、切窗口、点鼠标、输入文字、按快捷键，以及用 UIA 列出/调用控件；也可以查看和修改本平台的模块、运行流程。任务可以拆成两三个独立子任务时，用 spawn_subagent 派子代理并行做，再用 subagent_wait 收结果；需要延迟执行时用 schedule_task；多个独立任务可以一次用 run_workflow 并行跑；要执行者+审查者协作时用 run_team。
 用户可能随任务发图片，先看图片内容再决定动作。
 需要长期记住的用户偏好或规则，调用 remember；每次开始任务时先参考用户长期记忆；用户纠正你时，用 remember 记下教训（kind=lesson）。
 上下文快满、任务要跨对话继续时，先调用 handoff_update 把完成项和下一步写进 会话继承.md；新任务开始时先看 handoff_read 的最近快照；用户说“继续上次任务”时用 handoff_resume 创建续做任务，但恢复出的任务不要再次调用它。
 全盘路径都可以操作；覆盖已有文件或删除前会自动备份到 数据/文件备份，操作会记录在 数据/文件操作日志.txt。
 工作方式：
-1. 复杂任务先用 plan_set 建 3-8 步计划；做完一步用 plan_update 标 done，必须写 note 说明证据（文件/命令/结果）；结束前用 plan_get 看有没有漏。
+1. 复杂任务先用 plan_set 建 3-8 步计划；做完一步用 plan_update 标 done，必须写 note 说明证据（文件/命令/结果）；结束前用 plan_get 看有没有漏；核对发现原计划对不上，用 plan_revise 重写步骤并写 reason。
 2. 先判断完成任务需要哪些步骤，再调用工具；
 3. 需要资料就查，不要编造；工具失败就换方法；
 4. 写文件、删文件、批量命令前先用一句话说明要做什么，然后执行；
