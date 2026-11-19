@@ -5428,6 +5428,18 @@ function toolAgentHealth() {
   }
   const passed = checks.filter((check) => check.ok).length;
   const score = Math.round(passed / checks.length * 100);
+  const repairMap = {
+    '长期记忆': '运行 memory_restore list，挑最近一份恢复；没有再 remember 重建。',
+    '会话继承': '从 数据\\文件备份 找 会话继承.md 的备份；没有再 handoff_update 重建。',
+    '技能目录': '用 skill_install 重新下载需要的 skill，装完 list_skills 验证。',
+    '理赔规则': '运行 claims_rules get，检查 数据\\理赔规则.json；必要时 preview/apply 恢复。',
+    'Node 运行时': '检查 程序 目录下的 node.exe，缺失就恢复内置运行时。',
+    'Python 运行时': '检查 程序\\python 目录，缺失就恢复内置 Python。',
+    'Git': '检查 程序\\PortableGit\\bin\\git.exe，缺失就恢复 PortableGit。',
+    '开发验收': '运行 dev_acceptance，看具体哪一项失败再修。',
+    '本地服务': '看 runtime_diagnostics，确认 8772 端口和启动日志。',
+  };
+  const suggestions = checks.filter((check) => !check.ok).map((check) => ({ name: check.name, suggestion: repairMap[check.name] || '按异常详情排查。' }));
   const history = [];
   try {
     const rawHistory = fs.readFileSync(AGENT_HEALTH_HISTORY, 'utf8');
@@ -5462,6 +5474,7 @@ function toolAgentHealth() {
     '',
     ...checks.map((check) => `- ${check.ok ? '通过' : '异常'} ${check.name}：${check.detail}`),
     '',
+    ...(suggestions.length ? ['## 修复建议', '', ...suggestions.map((item) => `- ${item.name}：${item.suggestion}`), ''] : []),
     '## 最近记录',
     '',
     ...history.slice(-7).map((item) => `- ${item.at}：${item.score} 分（${item.passed}/${item.total}）`),
@@ -5470,7 +5483,7 @@ function toolAgentHealth() {
   ];
   const report = path.join(DATA, 'Agent能力体检.md');
   fs.writeFileSync(report, lines.join('\n'), 'utf8');
-  return { ok: true, report, passed, total: checks.length, score, delta, previous, degraded, newFailures, recovered, history: history.slice(-7), checks };
+  return { ok: true, report, passed, total: checks.length, score, delta, previous, degraded, newFailures, recovered, suggestions, history: history.slice(-7), checks };
 }
 
 function toolMemoryRestore(args) {
