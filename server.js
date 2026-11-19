@@ -30,6 +30,8 @@ const CLAIMS_CONFIG_FILE = path.join(DATA, '系统接入.json');
 const CLAIMS_RULES_FILE = path.join(DATA, '理赔规则.json');
 const CLAIMS_RULES_HISTORY_FILE = path.join(DATA, '理赔规则历史.json');
 const CLAIMS_PENDING_FILE = path.join(DATA, '规则待确认.json');
+const CLAIMS_DECISION_FILE = path.join(DATA, '案件处置记录.json');
+const CLAIMS_DECISION_PENDING_FILE = path.join(DATA, '案件待确认.json');
 const DEFAULT_CLAIMS_RULES = { dedupeInvoices: false, selfPayCompare: 'raw', requirePolicyActive: true, requireImagesReadable: true };
 const WORKSPACE_ROOT = path.join(ROOT, '..', '..');
 const PORT = 8772;
@@ -1663,6 +1665,59 @@ function toolClaimsCompare(args) {
   };
 }
 
+function toolClaimsDecision(args) {
+  const action = text(args.action || 'preview');
+  const records = readJson(CLAIMS_DECISION_FILE, []);
+  if (action === 'list') {
+    return { ok: true, count: records.length, records: records.slice(-20), file: CLAIMS_DECISION_FILE };
+  }
+  if (action === 'preview') {
+    const file = resolveToolPath(args.path || '');
+    if (!file || !fs.existsSync(file)) return { ok: false, error: '案件文件不存在：' + file };
+    const review = toolClaimsReview({ path: file });
+    const token = crypto.randomBytes(4).toString('hex');
+    const pending = { token, at: nowIso(), file, review };
+    writeJson(CLAIMS_DECISION_PENDING_FILE, pending);
+    return {
+      ok: true,
+      preview: true,
+      token,
+      file,
+      caseNo: review.caseNo,
+      insured: review.insured,
+      risk: review.risk,
+      conclusion: review.conclusion,
+      failed: review.suggestions,
+      note: '高风险必须先人工确认；确认后用 action=confirm + token 记录处置，不会提交真实系统。',
+    };
+  }
+  if (action === 'confirm') {
+    const pending = readJson(CLAIMS_DECISION_PENDING_FILE, null);
+    if (!pending) return { ok: false, error: '没有待确认的案件处置' };
+    if (text(args.token) !== pending.token) return { ok: false, error: '确认 token 不匹配' };
+    const decision = text(args.decision) || 'manual';
+    const record = {
+      at: nowIso(),
+      file: pending.file,
+      caseNo: pending.review.caseNo || '',
+      insured: pending.review.insured || '',
+      risk: pending.review.risk || '',
+      decision,
+      note: text(args.note) || '',
+      submitted: false,
+    };
+    records.push(record);
+    writeJson(CLAIMS_DECISION_FILE, records.slice(-200));
+    try { fs.rmSync(CLAIMS_DECISION_PENDING_FILE, { force: true }); } catch (error) { /* ignore */ }
+    return { ok: true, confirmed: true, record, file: CLAIMS_DECISION_FILE, note: '只写本地处置记录，没有提交真实系统。' };
+  }
+  if (action === 'cancel') {
+    try { fs.rmSync(CLAIMS_DECISION_PENDING_FILE, { force: true }); } catch (error) { /* ignore */ }
+    return { ok: true, canceled: true };
+  }
+  return { ok: false, error: 'action 支持 preview/confirm/cancel/list' };
+}
+
 async function toolCodeDiagnostics(args) {
   const root = resolveToolPath(args.path || ROOT);
   const limit = Math.max(1, Math.min(80, Number(args.limit) || 30));
@@ -3141,6 +3196,23 @@ const COORDINATOR_TOOLS = [
   {
     type: 'function',
     function: {
+      name: 'claims_decision',
+      description: '高风险案件处置前预览并确认；确认只写本地记录，不提交真实系统',
+      parameters: {
+        type: 'object',
+        properties: {
+          action: { type: 'string', enum: ['preview', 'confirm', 'cancel', 'list'] },
+          path: { type: 'string' },
+          token: { type: 'string' },
+          decision: { type: 'string', enum: ['approve', 'reject', 'manual'] },
+          note: { type: 'string' },
+        },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
       name: 'webapp_smoke',
       description: '用 Python Playwright 打开网页，收集标题、正文、控制台错误并截图',
       parameters: {
@@ -4379,6 +4451,7 @@ async function executeCoordinatorTool(name, args, context = {}) {
   if (name === 'claims_review_batch') return toolClaimsReviewBatch(args);
   if (name === 'claims_report') return toolClaimsReport(args);
   if (name === 'claims_compare') return toolClaimsCompare(args);
+  if (name === 'claims_decision') return toolClaimsDecision(args);
   if (name === 'webapp_smoke') {
     const result = await toolWebappSmoke(args);
     toolLog(name, { url: args.url }, { ok: result.ok, title: result.title, errors: result.consoleErrors && result.consoleErrors.length });
@@ -4647,6 +4720,12 @@ function toolActionLabel(name, result) {
   if (name === 'claims_review_batch') return `批量审核：${result.summary ? result.summary.total : 0} 件`;
   if (name === 'claims_report') return `初审报告：${result.report || ''}`;
   if (name === 'claims_compare') return `规则对比：${result.changed || 0} 件有变化`;
+  if (name === 'claims_decision') {
+    if (result.preview) return `案件处置预览：${result.risk || ''}风险，待确认`;
+    if (result.confirmed) return '案件处置已记录（未提交）';
+    if (result.canceled) return '已取消案件处置';
+    return `案件处置记录：${result.count || 0} 条`;
+  }
   if (name === 'webapp_smoke') return `网页测试：${result.title || ''}，控制台错误 ${(result.consoleErrors || []).length} 条`;
   if (name === 'runtime_diagnostics') return `运行时诊断：${result.health && result.health.ok ? '服务正常' : '服务异常'}`;
   if (name === 'node_debug') return `调试已启动：pid=${result.pid || ''}`;
@@ -4924,7 +5003,7 @@ function toolMemorySearch(args) {
 }
 
 const AGENT_SYSTEM = `你叫「我」，是用户自己的本地通用 Agent，运行在用户的 Windows 电脑上。目标是把用户交代的事情真正做完，不是只给建议。
-你可以使用工具：list_directory、search_files、read_file、write_file、delete_path、run_command、repo_map、find_symbols、outline_file、find_references、ts_intel、run_checks、run_tests、code_diagnostics、py_diagnostics、review_changes、dev_acceptance、list_tools、permission_status、permission_set、list_skills、use_skill、skill_install、skill_run、remember、memory_search、audit_recent、audit_replay、handoff_update、handoff_read、handoff_resume、git_status、git_diff、git_commit、git_remote、git_push、github_pr、github_actions、claims_status、claims_rules、claims_configure、claims_open、claims_snapshot、claims_review、claims_review_batch、claims_report、claims_compare、webapp_smoke、runtime_diagnostics、node_debug、node_debug_stop、plan_set、plan_update、plan_get、plan_revise、report_blocked、ocr_image、read_spreadsheet、write_spreadsheet、read_docx、write_docx、read_pdf、ocr_pdf、web_search、fetch_url，可以用浏览器打开网页、读页面、点击、填写、下拉、上传文件、下载文件、等待、切换标签页、截图、执行页面脚本，还可以截桌面、切窗口、点鼠标、输入文字、按快捷键，以及用 UIA 列出/调用控件；也可以查看和修改本平台的模块、运行流程。任务可以拆成两三个独立子任务时，用 spawn_subagent 派子代理并行做，再用 subagent_wait 收结果；需要延迟执行时用 schedule_task；多个独立任务可以一次用 run_workflow 并行跑；要执行者+审查者协作时用 run_team。skill_run 缺依赖时先看 nativeAlternatives，优先用平台已有工具，不够再安装。
+你可以使用工具：list_directory、search_files、read_file、write_file、delete_path、run_command、repo_map、find_symbols、outline_file、find_references、ts_intel、run_checks、run_tests、code_diagnostics、py_diagnostics、review_changes、dev_acceptance、list_tools、permission_status、permission_set、list_skills、use_skill、skill_install、skill_run、remember、memory_search、audit_recent、audit_replay、handoff_update、handoff_read、handoff_resume、git_status、git_diff、git_commit、git_remote、git_push、github_pr、github_actions、claims_status、claims_rules、claims_configure、claims_open、claims_snapshot、claims_review、claims_review_batch、claims_report、claims_compare、claims_decision、webapp_smoke、runtime_diagnostics、node_debug、node_debug_stop、plan_set、plan_update、plan_get、plan_revise、report_blocked、ocr_image、read_spreadsheet、write_spreadsheet、read_docx、write_docx、read_pdf、ocr_pdf、web_search、fetch_url，可以用浏览器打开网页、读页面、点击、填写、下拉、上传文件、下载文件、等待、切换标签页、截图、执行页面脚本，还可以截桌面、切窗口、点鼠标、输入文字、按快捷键，以及用 UIA 列出/调用控件；也可以查看和修改本平台的模块、运行流程。任务可以拆成两三个独立子任务时，用 spawn_subagent 派子代理并行做，再用 subagent_wait 收结果；需要延迟执行时用 schedule_task；多个独立任务可以一次用 run_workflow 并行跑；要执行者+审查者协作时用 run_team。skill_run 缺依赖时先看 nativeAlternatives，优先用平台已有工具，不够再安装。
 用户可能随任务发图片，先看图片内容再决定动作。
 需要长期记住的用户偏好或规则，调用 remember；每次开始任务时先参考用户长期记忆；用户纠正你时，用 remember 记下教训（kind=lesson）。
 上下文快满、任务要跨对话继续时，先调用 handoff_update 把完成项和下一步写进 会话继承.md；新任务开始时先看 handoff_read 的最近快照；用户说“继续上次任务”时用 handoff_resume 创建续做任务，但恢复出的任务不要再次调用它。
