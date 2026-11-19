@@ -5179,7 +5179,7 @@ function toolActionLabel(name, result) {
   }
   if (name === 'agent_repair') {
     if (result.preview) return `自动修复预览：${(result.repairs || []).length} 项，待确认`;
-    if (result.confirmed) return `已修复：${(result.applied || []).length} 项`;
+    if (result.confirmed) return `已修复：${(result.applied || []).length} 项，复检${result.verified ? '通过' : '仍有异常'}`;
     return '已取消自动修复';
   }
   if (name === 'recall') return '读取了长期记忆';
@@ -5504,7 +5504,7 @@ function toolAgentHealth() {
   ];
   const report = path.join(DATA, 'Agent能力体检.md');
   fs.writeFileSync(report, lines.join('\n'), 'utf8');
-  return { ok: true, report, passed, total: checks.length, score, delta, previous, degraded, newFailures, recovered, suggestions, history: history.slice(-7), checks };
+  return { ok: true, report, passed, total: checks.length, score, delta, previous, degraded, newFailures, recovered, suggestions, failed: failedNames, history: history.slice(-7), checks };
 }
 
 function toolAgentRepair(args) {
@@ -5536,7 +5536,15 @@ function toolAgentRepair(args) {
       } catch (error) { /* ignore */ }
     }
     try { fs.rmSync(AGENT_REPAIR_PENDING, { force: true }); } catch (error) { /* ignore */ }
-    return { ok: true, confirmed: true, applied, report: pending.report };
+    const after = toolAgentHealth();
+    return {
+      ok: true,
+      confirmed: true,
+      applied,
+      report: pending.report,
+      verified: Array.isArray(after.failed) && after.failed.length === 0,
+      after: { score: after.score, passed: after.passed, total: after.total, failed: after.failed || [] },
+    };
   }
   const health = toolAgentHealth();
   const repairs = [];
