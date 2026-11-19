@@ -1130,6 +1130,35 @@ async function toolGithubPr(args) {
   }
 }
 
+async function toolGithubActions(args) {
+  const repo = text(args.repo);
+  if (!repo) return { ok: false, error: '缺少 repo（owner/name）' };
+  const token = text(args.token || process.env.GITHUB_TOKEN || '');
+  try {
+    const headers = { Accept: 'application/vnd.github+json', 'User-Agent': 'local-agent' };
+    if (token) headers.Authorization = `Bearer ${token}`;
+    const response = await fetch(`https://api.github.com/repos/${repo}/actions/runs?per_page=5`, { headers });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) return { ok: false, status: response.status, error: data.message || 'GitHub API error' };
+    return {
+      ok: true,
+      repo,
+      authenticated: Boolean(token),
+      runs: (data.workflow_runs || []).map((run) => ({
+        id: run.id,
+        name: run.name,
+        branch: run.head_branch,
+        status: run.status,
+        conclusion: run.conclusion,
+        url: run.html_url,
+        createdAt: run.created_at,
+      })),
+    };
+  } catch (error) {
+    return { ok: false, error: String(error.message || error) };
+  }
+}
+
 async function toolRuntimeDiagnostics() {
   const result = {
     ok: true,
@@ -2324,6 +2353,21 @@ const COORDINATOR_TOOLS = [
   {
     type: 'function',
     function: {
+      name: 'github_actions',
+      description: '查询 GitHub Actions 最近运行；公开仓库免 token，私有仓库需要 token',
+      parameters: {
+        type: 'object',
+        properties: {
+          repo: { type: 'string' },
+          token: { type: 'string' },
+        },
+        required: ['repo'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
       name: 'runtime_diagnostics',
       description: '检查本地服务健康、端口、启动日志和崩溃日志，用于调试',
       parameters: { type: 'object', properties: {} },
@@ -3236,6 +3280,11 @@ async function executeCoordinatorTool(name, args, context = {}) {
     toolLog(name, { repo: args.repo, head: args.head, base: args.base }, { ok: result.ok, status: result.status, error: result.error });
     return result;
   }
+  if (name === 'github_actions') {
+    const result = await toolGithubActions(args);
+    toolLog(name, { repo: args.repo }, { ok: result.ok, count: result.runs && result.runs.length, error: result.error });
+    return result;
+  }
   if (name === 'runtime_diagnostics') return toolRuntimeDiagnostics();
   if (name === 'node_debug') {
     const result = await toolNodeDebug(args);
@@ -3470,6 +3519,7 @@ function toolActionLabel(name, result) {
   if (name === 'git_remote') return `Git 远端：${(result.remotes || []).length} 个`;
   if (name === 'git_push') return result.ok ? '已推送 Git' : 'Git 推送失败';
   if (name === 'github_pr') return result.ok ? `已创建 PR：${result.url || ''}` : 'PR 创建失败';
+  if (name === 'github_actions') return `CI 运行：${result.runs ? result.runs.length : 0} 条`;
   if (name === 'runtime_diagnostics') return `运行时诊断：${result.health && result.health.ok ? '服务正常' : '服务异常'}`;
   if (name === 'node_debug') return `调试已启动：pid=${result.pid || ''}`;
   if (name === 'node_debug_stop') return `已结束调试进程：${result.pid || ''}`;
@@ -3637,7 +3687,7 @@ function appendAgentMemory(text) {
 }
 
 const AGENT_SYSTEM = `你叫「我」，是用户自己的本地通用 Agent，运行在用户的 Windows 电脑上。目标是把用户交代的事情真正做完，不是只给建议。
-你可以使用工具：list_directory、search_files、read_file、write_file、delete_path、run_command、repo_map、find_symbols、outline_file、find_references、ts_intel、run_checks、code_diagnostics、py_diagnostics、review_changes、dev_acceptance、list_tools、permission_status、permission_set、list_skills、use_skill、audit_recent、audit_replay、handoff_update、git_status、git_diff、git_commit、git_remote、git_push、github_pr、runtime_diagnostics、node_debug、node_debug_stop、ocr_image、read_spreadsheet、write_spreadsheet、read_docx、write_docx、read_pdf、ocr_pdf、web_search、fetch_url，可以用浏览器打开网页、读页面、点击、填写、下拉、上传文件、下载文件、等待、切换标签页、截图、执行页面脚本，还可以截桌面、切窗口、点鼠标、输入文字、按快捷键，以及用 UIA 列出/调用控件；也可以查看和修改本平台的模块、运行流程。任务可以拆成两三个独立子任务时，用 spawn_subagent 派子代理并行做，再用 subagent_wait 收结果；需要延迟执行时用 schedule_task；多个独立任务可以一次用 run_workflow 并行跑。
+你可以使用工具：list_directory、search_files、read_file、write_file、delete_path、run_command、repo_map、find_symbols、outline_file、find_references、ts_intel、run_checks、code_diagnostics、py_diagnostics、review_changes、dev_acceptance、list_tools、permission_status、permission_set、list_skills、use_skill、audit_recent、audit_replay、handoff_update、git_status、git_diff、git_commit、git_remote、git_push、github_pr、github_actions、runtime_diagnostics、node_debug、node_debug_stop、ocr_image、read_spreadsheet、write_spreadsheet、read_docx、write_docx、read_pdf、ocr_pdf、web_search、fetch_url，可以用浏览器打开网页、读页面、点击、填写、下拉、上传文件、下载文件、等待、切换标签页、截图、执行页面脚本，还可以截桌面、切窗口、点鼠标、输入文字、按快捷键，以及用 UIA 列出/调用控件；也可以查看和修改本平台的模块、运行流程。任务可以拆成两三个独立子任务时，用 spawn_subagent 派子代理并行做，再用 subagent_wait 收结果；需要延迟执行时用 schedule_task；多个独立任务可以一次用 run_workflow 并行跑。
 用户可能随任务发图片，先看图片内容再决定动作。
 需要长期记住的用户偏好或规则，调用 remember；每次开始任务时先参考用户长期记忆。
 上下文快满、任务要跨对话继续时，先调用 handoff_update 把完成项和下一步写进 会话继承.md。
