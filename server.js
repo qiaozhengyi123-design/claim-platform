@@ -1803,6 +1803,8 @@ function toolClaimsIndex(args = {}) {
     } catch (error) { /* ignore */ }
     return { ...item, exists, size, updated };
   });
+  const report = path.join(DATA, '演练总索引.md');
+  const lastDrill = readLastClaimsDrillLog();
   const lines = [
     '# 理赔初审演练总索引',
     '',
@@ -1812,11 +1814,22 @@ function toolClaimsIndex(args = {}) {
     '| --- | --- | --- | --- |',
     ...rows.map((row) => `| ${row.name} | ${row.exists ? '有' : '缺'} | ${row.size} 字节 | ${row.updated || '-'} |`),
     '',
+    '## 最近演练',
+    '',
+    ...(lastDrill
+      ? [
+          `- 时间：${lastDrill.at}`,
+          `- 触发：${lastDrill.trigger}`,
+          `- 状态：${lastDrill.status}`,
+          ...(lastDrill.error ? [`- 失败原因：${lastDrill.error}`] : []),
+          `- 任务：${lastDrill.taskId}`,
+        ]
+      : ['- 暂无演练记录']),
+    '',
     '> 只索引本地演练文件，不连接真实理赔系统。',
   ];
-  const report = path.join(DATA, '演练总索引.md');
   fs.writeFileSync(report, lines.join('\n'), 'utf8');
-  return { ok: true, report, rows, filled, missing: rows.filter((row) => !row.exists).map((row) => row.name) };
+  return { ok: true, report, rows, filled, lastDrill, missing: rows.filter((row) => !row.exists).map((row) => row.name) };
 }
 
 function toolClaimsCompare(args) {
