@@ -11,7 +11,10 @@ const smoke = args.includes('--smoke');
 const hard = args.includes('--hard');
 const keepTasks = args.includes('--keep-tasks');
 const onlyArg = args.find((item) => item.startsWith('--only='));
+const brainArg = args.find((item) => item.startsWith('--brain='));
 const only = onlyArg ? new Set(onlyArg.slice('--only='.length).split(',')) : null;
+const brainMode = brainArg ? brainArg.slice('--brain='.length) : 'local';
+const fresh = args.includes('--fresh');
 
 function sleep(ms) { return new Promise((resolve) => setTimeout(resolve, ms)); }
 
@@ -151,14 +154,16 @@ function selectTasks() {
 async function main() {
   const product = await api('/api/agent/product');
   const originalBrain = product.product.brain && product.product.brain.mode ? product.product.brain.mode : 'local';
-  const resultJson = hard ? path.join(ROOT, '数据', 'Agent评测结果-难题.json') : RESULT_JSON;
-  const resultMd = hard ? path.join(ROOT, '数据', 'Agent评测报告-难题.md') : RESULT_MD;
+  const suffix = (hard ? '-难题' : '') + (brainMode === 'dsh' ? '-DSH' : '');
+  const resultJson = path.join(ROOT, '数据', `Agent评测结果${suffix}.json`);
+  const resultMd = path.join(ROOT, '数据', `Agent评测报告${suffix}.md`);
   let taskIds = [];
   const rows = [];
   const started = Date.now();
   try {
     setupFixtures();
-    if (originalBrain !== 'local') await api('/api/agent/brain', { method: 'POST', body: JSON.stringify({ mode: 'local' }) });
+    if (brainMode !== originalBrain) await api('/api/agent/brain', { method: 'POST', body: JSON.stringify({ mode: brainMode }) });
+    if (brainMode === 'dsh' && fresh) await api('/api/agent/brain/reset', { method: 'POST' });
     const selected = selectTasks();
     for (const item of selected) {
       const begin = Date.now();
@@ -190,7 +195,7 @@ async function main() {
       console.log(`${passed ? 'PASS' : 'FAIL'} ${item.id} ${task ? task.status : 'error'} ${Math.round((Date.now() - begin) / 1000)}s`);
     }
   } finally {
-    if (originalBrain !== 'local') {
+    if (originalBrain !== brainMode) {
       try { await api('/api/agent/brain', { method: 'POST', body: JSON.stringify({ mode: originalBrain }) }); } catch (error) { /* ignore */ }
     }
     if (!keepTasks) {
@@ -200,12 +205,13 @@ async function main() {
     }
   }
   const passed = rows.filter((item) => item.passed).length;
-  const result = { at: new Date().toISOString(), base: BASE, mode: hard ? 'hard' : (smoke ? 'smoke' : 'normal'), total: rows.length, passed, seconds: Math.round((Date.now() - started) / 1000), rows };
+  const result = { at: new Date().toISOString(), base: BASE, brain: brainMode, mode: hard ? 'hard' : (smoke ? 'smoke' : 'normal'), total: rows.length, passed, seconds: Math.round((Date.now() - started) / 1000), rows };
   fs.writeFileSync(resultJson, JSON.stringify(result, null, 2), 'utf8');
   const lines = [
     '# 通用 Agent 评测报告',
     '',
     `- 时间：${result.at}`,
+    `- 大脑：${brainMode}`,
     `- 结果：${passed}/${rows.length} 通过`,
     `- 总耗时：${result.seconds} 秒`,
     '',
