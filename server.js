@@ -4740,6 +4740,20 @@ async function runAgentTask(task, options = {}) {
         step.status = result && result.ok === false ? 'error' : 'done';
         step.label = toolActionLabel(call.function.name, result);
         step.detail = JSON.stringify(result).slice(0, 1200);
+        const failureKey = call.function.name + ':' + JSON.stringify(args).slice(0, 500);
+        if (result && result.ok === false) {
+          task.failureStreak = task.lastFailureKey === failureKey ? (Number(task.failureStreak) || 0) + 1 : 1;
+          task.lastFailureKey = failureKey;
+          if (task.failureStreak >= 3) {
+            const stuckText = `同一操作连续失败 ${task.failureStreak} 次，停下来换方法：先说明卡点，换工具/参数/路径；仍不行就报告卡在哪，不要原样再试。`;
+            task.steps.push({ type: 'thought', text: stuckText, time: nowIso() });
+            task.pendingStuckPrompt = stuckText;
+            task.failureStreak = 0;
+          }
+        } else {
+          task.failureStreak = 0;
+          task.lastFailureKey = '';
+        }
         messages.push({ role: 'tool', tool_call_id: call.id, content: JSON.stringify(compactToolResult(result)) });
         task.updatedAt = nowIso();
         saveAgentTasks();
@@ -4748,6 +4762,11 @@ async function runAgentTask(task, options = {}) {
           task.answer = '已停止。';
           break;
         }
+      }
+      if (task.pendingStuckPrompt) {
+        messages.push({ role: 'user', content: task.pendingStuckPrompt });
+        task.pendingStuckPrompt = '';
+        saveAgentTasks();
       }
       if (task.status === 'cancelled') break;
     }
