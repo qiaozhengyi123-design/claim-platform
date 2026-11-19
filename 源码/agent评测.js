@@ -9,6 +9,7 @@ const RESULT_MD = path.join(ROOT, '数据', 'Agent评测报告.md');
 const args = process.argv.slice(2);
 const smoke = args.includes('--smoke');
 const hard = args.includes('--hard');
+const open = args.includes('--open');
 const keepTasks = args.includes('--keep-tasks');
 const onlyArg = args.find((item) => item.startsWith('--only='));
 const brainArg = args.find((item) => item.startsWith('--brain='));
@@ -142,10 +143,26 @@ const tasks = [
     goal: `为“整理三个项目颜色”建一个 3 步计划，执行完把结果写到 ${path.join(BENCH_DIR, 'hard', '计划.md')}，然后回答完成。`,
     check: () => fileText(path.join('hard', '计划.md')).length > 5,
   },
+  {
+    id: 'open-summary',
+    goal: `看看 ${path.join(BENCH_DIR, 'hard')} 下三个项目文件，把三个颜色整理成一句话写到 ${path.join(BENCH_DIR, 'hard', '综合.md')}，然后回答整理好了。`,
+    check: () => ['红色', '绿色', '蓝色'].every((word) => fileText(path.join('hard', '综合.md')).includes(word)),
+  },
+  {
+    id: 'open-debug',
+    goal: `检查 ${path.join(BENCH_DIR, 'hard', 'bug.js')} 为什么输出 -1，修好后运行一遍，并把原因写到 ${path.join(BENCH_DIR, 'hard', '修复说明.md')}，最后回答输出。`,
+    check: (task) => /5/.test(task.answer || '') && /a \+ b/.test(fileText(path.join('hard', 'bug.js'))) && fileText(path.join('hard', '修复说明.md')).includes('减'),
+  },
+  {
+    id: 'open-pattern',
+    goal: `看 ${path.join(BENCH_DIR, 'hard')} 里的 n1.txt 到 n5.txt，找出规律并算出下一个数字，只回答数字。`,
+    check: (task) => /66/.test(task.answer || ''),
+  },
 ];
 
 function selectTasks() {
   if (only) return tasks.filter((item) => only.has(item.id));
+  if (open) return tasks.filter((item) => item.id.startsWith('open-'));
   if (hard) return tasks.filter((item) => item.id.startsWith('hard-'));
   if (smoke) return tasks.filter((item) => ['list', 'read', 'write', 'health'].includes(item.id));
   return tasks;
@@ -154,7 +171,7 @@ function selectTasks() {
 async function main() {
   const product = await api('/api/agent/product');
   const originalBrain = product.product.brain && product.product.brain.mode ? product.product.brain.mode : 'local';
-  const suffix = (hard ? '-难题' : '') + (brainMode === 'dsh' ? '-DSH' : '');
+  const suffix = (hard ? '-难题' : '') + (open ? '-开放' : '') + (brainMode === 'dsh' ? '-DSH' : '');
   const resultJson = path.join(ROOT, '数据', `Agent评测结果${suffix}.json`);
   const resultMd = path.join(ROOT, '数据', `Agent评测报告${suffix}.md`);
   let taskIds = [];
@@ -205,7 +222,7 @@ async function main() {
     }
   }
   const passed = rows.filter((item) => item.passed).length;
-  const result = { at: new Date().toISOString(), base: BASE, brain: brainMode, mode: hard ? 'hard' : (smoke ? 'smoke' : 'normal'), total: rows.length, passed, seconds: Math.round((Date.now() - started) / 1000), rows };
+  const result = { at: new Date().toISOString(), base: BASE, brain: brainMode, mode: open ? 'open' : (hard ? 'hard' : (smoke ? 'smoke' : 'normal')), total: rows.length, passed, seconds: Math.round((Date.now() - started) / 1000), rows };
   fs.writeFileSync(resultJson, JSON.stringify(result, null, 2), 'utf8');
   const lines = [
     '# 通用 Agent 评测报告',

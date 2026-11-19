@@ -7154,6 +7154,8 @@ function spawnDshChild(sessionId, settings) {
   const dsh = findDshCommand();
   if (!dsh) return null;
   const dshHome = path.join(DATA, 'dsh-home');
+  const dshTemp = path.join(DATA, '临时');
+  try { fs.mkdirSync(dshTemp, { recursive: true }); } catch (error) { /* ignore */ }
   const args = ['--expose-internals', dsh.cli, '--profile', 'headless', '--json', '--approval-policy', 'never'];
   if (sessionId) args.push('--session-id', sessionId);
   args.push('-');
@@ -7166,6 +7168,9 @@ function spawnDshChild(sessionId, settings) {
       DSH_HOME: dshHome,
       DSH_PROFILE: 'headless',
       DSH_PROFILE_DIR: path.join(dshHome, 'profiles', 'headless'),
+      TEMP: dshTemp,
+      TMP: dshTemp,
+      TMPDIR: dshTemp,
     },
     windowsHide: true,
   });
@@ -8288,17 +8293,36 @@ async function chatCompletion(settings, messages, options = {}) {
     body.tools = options.tools;
     body.tool_choice = 'auto';
   }
-  const response = await fetch(endpoint + '/chat/completions', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${settings.key}` },
-    body: JSON.stringify(body),
-    signal: AbortSignal.timeout(90000),
-  });
-  const data = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(data.error?.message || data.message || `HTTP ${response.status}`);
-  const message = data.choices?.[0]?.message;
-  if (!message) throw new Error('模型没有返回消息');
-  return message;
+  let lastError = null;
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    try {
+      const response = await fetch(endpoint + '/chat/completions', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${settings.key}` },
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(90000),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        const message = data.error?.message || data.message || `HTTP ${response.status}`;
+        if ((response.status === 429 || response.status >= 500) && attempt < 2) {
+          lastError = new Error(message);
+          await new Promise((resolve) => setTimeout(resolve, 800 * (attempt + 1)));
+          continue;
+        }
+        throw new Error(message);
+      }
+      const message = data.choices?.[0]?.message;
+      if (!message) throw new Error('模型没有返回消息');
+      return message;
+    } catch (error) {
+      lastError = error;
+      const retryable = /fetch failed|network|ECONNRESET|ECONNREFUSED|ETIMEDOUT|timeout|aborted/i.test(String(error.message || error));
+      if (!retryable || attempt >= 2) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 800 * (attempt + 1)));
+    }
+  }
+  throw lastError || new Error('模型调用失败');
 }
 
 async function callModel(settings, messages, temperature = 0.4, modelOverride) {

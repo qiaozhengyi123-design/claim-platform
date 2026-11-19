@@ -30,6 +30,13 @@
 程序\node.exe 源码\agent评测.js --hard
 ```
 
+跑开放式题：
+
+```powershell
+程序\node.exe 源码\agent评测.js --open --brain=local
+程序\node.exe 源码\agent评测.js --open --brain=dsh --fresh
+```
+
 用 DSH 大脑跑：
 
 ```powershell
@@ -64,10 +71,17 @@
 5. 搜索后改文件
 6. 先建计划再写结果
 
+## 开放式 3 条
+
+1. 自己找三个项目文件并汇总颜色
+2. 自己查 bug 原因、修好、写说明
+3. 自己找数字规律并预测下一个
+
 ## 当前结果
 
 - 基础 10/10，约 30 秒，报告：`数据\Agent评测报告.md`
 - 难题 6/6，约 60 秒，报告：`数据\Agent评测报告-难题.md`
+- 开放式：本地 3/3；DSH 3/3（修掉临时目录权限后）。
 - 全量 16 条：本地 16/16、97 秒；DSH 16/16、149 秒。
 - 对比报告：`数据\Agent评测对比.md`
 - 明细：`数据\Agent评测结果.json`、`数据\Agent评测结果-DSH.json`
