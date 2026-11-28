@@ -462,7 +462,7 @@ button { cursor: pointer; }
 .run-title { font-size: 12.5px; font-weight: 700; }
 .run-sub { color: var(--muted); font-size: 11px; }
 .run-head-actions { margin-left: auto; display: flex; gap: 7px; align-items: center; }
-.run-body { display: grid; grid-template-columns: 250px minmax(0, 1fr); min-height: 0; flex: 1; overflow: hidden; }
+.run-body { display: grid; grid-template-columns: 132px minmax(0, 1fr); min-height: 0; flex: 1; overflow: hidden; }
 .run-steps { overflow-y: auto; border-right: 1px solid var(--line); padding: 8px; background: #fbfbff; }
 .run-step {
   display: flex;
@@ -644,3 +644,37 @@ button { cursor: pointer; }
   .topbar { padding: 0 14px; }
   .brand-text { display: none; }
 }
+
+
+/* 技能节点：两栏对照与问题清单 */
+.skill-compare { width: 100%; border-collapse: collapse; font-size: 12.5px; margin-bottom: 12px; table-layout: fixed; }
+.skill-compare th:nth-child(1) { width: 96px; }
+.skill-compare th:nth-child(2), .skill-compare th:nth-child(3) { width: calc((100% - 96px) / 2); }
+.skill-compare td { white-space: normal; word-break: break-word; overflow-wrap: anywhere; line-height: 1.6; }
+.skill-compare th { text-align: left; font-weight: 600; background: #f3f4f8; padding: 6px 8px; border: 1px solid #e5e7ef; }
+.skill-compare td { padding: 6px 8px; border: 1px solid #e5e7ef; vertical-align: top; word-break: break-all; }
+.skill-compare td.k { color: #6b7280; width: 90px; }
+.skill-compare tr.bad td { color: #8b1e1e; font-weight: 700; background: #fff1f1; }
+.skill-problems h5 { margin: 10px 0 6px; font-size: 13px; color: #374151; }
+.skill-problems p { margin: 4px 0; font-size: 12.5px; line-height: 1.6; }
+.skill-problems .bad-line { color: #8b1e1e; font-weight: 700; }
+
+/* 技能右键菜单 */
+.skill-menu { position: fixed; z-index: 3000; min-width: 132px; background: #fff; border: 1px solid #e5e7ef; border-radius: 8px; box-shadow: 0 8px 24px rgba(15,23,42,.12); padding: 4px; font-size: 13px; }
+.skill-menu-title { padding: 6px 8px; color: #6b7280; font-size: 12px; border-bottom: 1px solid #eef0f5; margin-bottom: 4px; max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.skill-menu button { display: block; width: 100%; text-align: left; padding: 7px 10px; border: 0; background: transparent; border-radius: 6px; cursor: pointer; }
+.skill-menu button:hover { background: #f3f4f8; }
+.skill-menu button.danger { color: #b91c1c; }
+
+
+/* 画布框选与批量操作 */
+.canvas-shell { position: relative; }
+.marquee { position: fixed; z-index: 2500; border: 1px solid #5b54e8; background: rgba(91, 84, 232, 0.10); pointer-events: none; border-radius: 2px; }
+.node.multi-selected { outline: 2px solid #5b54e8; outline-offset: 2px; }
+.multi-bar { position: absolute; left: 14px; top: 64px; z-index: 40; display: flex; align-items: center; gap: 8px; background: #fff; border: 1px solid var(--line); border-radius: 10px; padding: 7px 10px; font-size: 12px; box-shadow: 0 8px 20px rgba(30,32,56,.12); }
+
+/* 运行面板展开/收起 */
+.dock-toggle { margin-left: auto; border: 1px solid #d7d9e6; background: #fff; border-radius: 10px; width: 40px; height: 34px; line-height: 1; cursor: pointer; color: #4b5563; font-size: 20px; font-weight: 700; flex: none; box-shadow: 0 1px 3px rgba(30,32,56,.10); }
+.dock-toggle:hover { color: #fff; background: #5b54e8; border-color: #5b54e8; }
+.dock-toggle:hover { color: var(--primary); border-color: #c8c5f5; }
+.run-dock.dock-expanded { position: absolute; left: 0; right: 0; top: 54px; bottom: 0; max-height: none; min-height: 0; z-index: 35; box-shadow: 0 -12px 30px rgba(30,32,56,.12); }

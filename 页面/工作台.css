@@ -673,3 +673,39 @@ body { font-family: "Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI", sans-se
   .brand-text small { display: none; }
   .brand-text strong { font-size: 18px; }
 }
+
+:root { --primary:#17675e; --primary-deep:#11534c; --primary-soft:#e1f3ef; --primary-softer:#f0f8f5; --topbar-h:64px; }
+.brand .brand-text {display:flex}.brand-mark {background:#174e48}.brand-text strong{font-size:17px}
+.desk {display:grid;grid-template-columns:205px minmax(0,1fr);height:calc(100vh - var(--topbar-h));background:#f6f8f6;color:#172f2b}
+.desk-rail {background:#193c37;color:white;padding:38px 14px;display:flex;flex-direction:column;gap:7px}
+.desk-rail strong{font-size:12px;color:#b3cdc5;margin:0 12px 17px}
+.desk button{font:inherit;cursor:pointer}
+.desk-rail button {text-align:left;padding:12px 15px;border:0;border-radius:7px;color:#e4edea;background:transparent;font-size:14px}
+.desk-rail button[aria-current="page"],.desk-rail button:hover{background:#30574f}
+.desk-scroll{overflow:auto}.desk-body{max-width:1020px;margin:auto;padding:clamp(25px,5vw,76px)}
+.desk h1{font-size:clamp(28px,3.2vw,44px);letter-spacing:-.05em;margin:0 0 25px}
+#deskForm{background:white;border:1px solid #c5d6cf;border-radius:15px;padding:22px 24px;box-shadow:0 5px 18px #193c3709}
+#deskForm label{font-size:16px;font-weight:700}#deskGoal{display:block;width:100%;margin:14px 0;border:none;background:transparent;font:inherit;font-size:15px;color:inherit;resize:vertical;min-height:64px}
+.desk-form-foot,.desk-section{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.desk-form-foot button,.desk-section button{border:0;border-radius:7px;padding:9px 14px;background:#e6eeea;color:#244c42;font-size:13px;font-weight:600}
+.desk-form-foot .desk-primary{background:#175f54;color:white}
+.desk-section{margin:36px 0 12px}.desk h2{font-size:20px;margin:0}
+.desk-flow{display:grid;grid-template-columns:minmax(0,1fr) auto auto;align-items:center;text-align:left;gap:24px;width:100%;padding:18px 12px;background:transparent;border:0;border-bottom:1px solid #d7e0da;color:inherit}
+.desk-flow:hover{background:#eaf2ed}.desk-flow span{font-size:12px;color:#4f645b}.desk-flow small{background:#e3eee8;color:#355b4d;padding:4px 9px;border-radius:5px}
+@media(max-width:800px){.desk{grid-template-columns:145px minmax(0,1fr)}.home-workspace:not(.hidden){grid-template-columns:145px minmax(0,1fr)}.home-sidebar{display:flex}}
+@media(max-width:600px){.desk{display:flex;flex-direction:column}.desk-rail{flex-direction:row;padding:5px;overflow:auto;flex-shrink:0}.desk-rail strong{display:none}.desk-rail button{white-space:nowrap;font-size:12px;padding:8px}.desk-flow{gap:8px}.desk-body{padding:18px}}
+
+.directory-actions {display:flex;flex-wrap:wrap;gap:8px;margin:0 0 20px}
+#directoryPage .cap-main {min-width:0}
+#directoryPage .cap-main span {overflow-wrap:anywhere}
+.topbar-center .crumbs {min-width:0}
+.topbar-center .crumb-link {white-space:nowrap;color:#245b52}
+@media(max-width:950px){.topbar{flex-wrap:wrap;height:auto;gap:6px;padding-block:6px}.topbar-center{order:3;flex-basis:100%}.topbar-actions{margin-left:auto}}
+
+#homeView .home-sidebar {display:flex;background:var(--surface);border:1px solid #c5d6cf;border-radius:14px;overflow:hidden}
+#homeView .module-list {display:flex;flex-direction:row;flex-wrap:wrap;gap:6px;padding:8px 16px 12px;overflow:visible}
+#homeView .module-item {width:auto;flex:none;margin:0;padding:7px 10px;border-radius:7px}
+#homeView .module-item.active,#homeView .module-item[aria-selected=true] {background:var(--primary-soft);color:var(--primary)}
+#homeView .module-detail {padding:24px 0;overflow:visible}
+#homeView .detail-content {max-width:none}
+#homeView .sidebar-footer {padding:6px 18px 12px}

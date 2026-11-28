@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>自动理赔搭建平台</title>
+  <title>智能体工作台</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='15' fill='%235b54e8'/%3E%3Cpath d='M20 44V20h10.5c6 0 9.5 3 9.5 8s-3.7 8.2-9.8 8.2H27V44z' fill='white'/%3E%3C/svg%3E" />
   <link rel="stylesheet" href="./styles.css" />
   <link rel="stylesheet" href="./工作台.css" />
@@ -11,18 +11,32 @@
 <body>
   <div class="app">
     <header class="topbar">
-      <button class="brand" id="brandBtn" title="回到流程列表">
-        <span class="brand-mark">理</span>
+      <button class="brand" id="brandBtn" title="返回工作台">
+        <span class="brand-mark">⌘</span>
         <span class="brand-text">
-          <strong>自动理赔搭建</strong>
-          <small>CLAIMS AUTOMATION · 模块、进度与整改</small>
+          <strong>智能体工作台</strong>
+          
         </span>
       </button>
       <div class="topbar-center" id="topbarCenter"></div>
       <div class="topbar-actions" id="topbarActions"></div>
     </header>
 
-    <main id="homeView" class="home-workspace">
+    <main id="deskView" class="desk hidden">
+      <nav class="desk-rail" aria-label="工作区导航">
+                <button id="deskTask">任务工作台</button>
+        <button id="deskLibrary">工作流库</button>
+        <button id="deskTools">工具与能力</button>
+              </nav>
+      <div class="desk-scroll"><section class="desk-body" id="deskStart">
+        <h1>任务工作台</h1>
+        <form id="deskForm"><label for="deskGoal">交给 Agent</label>
+          <textarea id="deskGoal" rows="2" placeholder="描述任务目标，或说明你要继续哪项工作"></textarea>
+          <div class="desk-form-foot"><button type="button" id="deskHistory">查看 Agent 任务</button><button class="desk-primary">在 Agent 中继续 →</button></div>
+        </form>
+        <header class="desk-section"><h2>我的工作流</h2><button id="deskCreate">＋ 新建流程</button></header>
+        <div id="deskFlows"></div>
+      </section><section id="directoryPage" class="desk-body hidden"></section>    <section id="homeView" class="desk-body hidden"><h1>理赔业务模块</h1>
       <aside class="home-sidebar">
         <div class="sidebar-head">
           <span>理赔模块</span>
@@ -35,13 +49,15 @@
         <div class="sidebar-footer">选择模块看进度 · 拖动可排序</div>
       </aside>
       <section id="moduleDetail" class="module-detail"></section>
+    </section></div>
     </main>
+
 
     <main id="builderView" class="view builder-view hidden">
       <aside class="palette">
         <div class="palette-head">
           <span>节点库</span>
-          <span class="palette-hint">点击添加</span>
+          <span class="palette-hint">点击或拖入画布</span>
         </div>
         <div class="palette-scroll" id="palette"></div>
         <div class="palette-foot">

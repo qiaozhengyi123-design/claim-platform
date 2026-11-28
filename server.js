@@ -5218,11 +5218,11 @@ async function executeCoordinatorToolInner(name, args, context = {}) {
   if (name === 'list_flows') {
     return {
       ok: true,
-      flows: loadFlows().map((flow) => ({ id: flow.id, name: flow.name, nodeCount: (flow.nodes || []).length, desc: flow.desc })),
+      flows: loadFlows().map(publishedFlow).filter(Boolean).map((flow) => ({ id: flow.id, name: flow.name, nodeCount: (flow.nodes || []).length, desc: flow.desc })),
     };
   }
   if (name === 'run_flow') {
-    const flow = loadFlows().find((item) => item.id === text(args.flowId) || item.name === text(args.flowId));
+    const flow = loadFlows().map(publishedFlow).filter(Boolean).find((item) => item.id === text(args.flowId) || item.name === text(args.flowId));
     if (!flow) return { ok: false, error: '没有这个流程' };
     const cases = loadCases();
     const caseId = text(args.caseId) || (cases[0] ? cases[0].id : '');
@@ -8375,8 +8375,233 @@ const NODE_TYPES = {
   },
 };
 
+// —— 动态技能节点（技能清单.json 里的技能自动变成可拖入的节点）——
+try {
+  const skillFile = path.join(DATA, '技能清单.json');
+  if (fs.existsSync(skillFile)) {
+    const skillList = JSON.parse(fs.readFileSync(skillFile, 'utf8'));
+    const python = findPythonPath();
+    skillList.forEach((sk, idx) => {
+      if (!sk || !sk.name || !sk.exec) return;
+      const type = 'skill-' + (sk.id || idx);
+      NODE_TYPES[type] = {
+        name: sk.name,
+        skillId: sk.id || '',
+        group: '技能',
+        icon: 'tool',
+        color: '#0f766e',
+        desc: sk.detail || '技能节点',
+        fields: [{ key: 'args', label: '参数（可选）', type: 'text', default: '' }],
+        run(ctx, cfg) {
+          const { spawnSync } = require('child_process');
+          const rawArgs = String(cfg && cfg.args || '').trim();
+          if (!rawArgs && sk.kind !== 'ego') {
+            return { summary: sk.name + ' 未执行：请在本节点参数里填写（文件路径 / 案件号）', fields: [{ label: '提示', value: '没有参数不执行，避免误操作。' }] };
+          }
+          // 真实操作类技能：参数里没有案件号就先不执行，避免试跑直接开浏览器
+          if (sk['需要案件号'] && !/LA\d{6,}/i.test(String(cfg && cfg.args || ''))) {
+            return { summary: sk.name + ' 未执行：请在本节点参数里填案件号（LA…）', fields: [{ label: '提示', value: '真实操作类技能必须有案件号才执行；试跑不会开浏览器。' }] };
+          }
+          let bin, argv;
+          if (sk.kind === 'python') { bin = python; argv = [sk.exec]; }
+          else if (sk.kind === 'ego') { bin = 'pwsh.exe'; argv = ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', 'C:\\Users\\qzy\\Desktop\\智能体平台总工作区\\工作流模块\\队列执行.ps1', '-Kind', 'ego', '-Script', sk.exec]; }
+          else if (sk.id === 'oneclick' || sk['需要控制台']) {
+            // 脚本内部会驱动 ego，必须由带控制台的队列执行器来跑
+            bin = 'pwsh.exe';
+            argv = ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', 'C:\\Users\\qzy\\Desktop\\智能体平台总工作区\\工作流模块\\队列执行.ps1', '-Kind', 'pwsh', '-Script', sk.exec];
+          } else { bin = 'pwsh.exe'; argv = ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', sk.exec]; }
+          const extra = String(cfg && cfg.args || '').trim();
+          const queueMode = (sk.kind === 'ego' || sk.id === 'oneclick' || sk['需要控制台']) ? true : false;
+          if (queueMode) {
+            argv = argv.concat(['-Args', extra]);
+          } else if (extra) {
+            // 支持带引号的参数：把 "a b" 当一个参数，引号本身去掉
+            const tokens = [];
+            const re = /"([^"]*)"|'([^']*)'|(\S+)/g;
+            let m;
+            while ((m = re.exec(extra)) !== null) tokens.push(m[1] !== undefined ? m[1] : (m[2] !== undefined ? m[2] : m[3]));
+            argv = argv.concat(tokens);
+          }
+          const r = spawnSync(bin, argv, { cwd: ROOT, encoding: 'utf8', timeout: 300000 });
+          const raw = String((r.stdout || '') + (r.stderr || '')).trim();
+          let okRun = r.status === 0;
+          if (/打开案件失败|CASE_NOT_FOUND|NO_CURRENT_DETAIL_PAGE|bootstrap|本批完成：0\/|QUEUE_TIMEOUT|执行失败/.test(raw)) okRun = false;
+          const fsx = require('fs');
+          const readJsonSafe = (file) => { try { return JSON.parse(fsx.readFileSync(file, 'utf8')); } catch (e) { return null; } };
+          const fields = [{ label: '状态', value: okRun ? '执行成功' : '执行失败' }];
+          const pick = (re) => { const m = raw.match(re); return m ? m[1] : ''; };
+          const push = (label, value) => { if (value !== undefined && value !== null && String(value).trim() !== '') fields.push({ label, value: String(value) }); };
+          const plainRule = (desc) => {
+            const raw = String(desc || '');
+            const m = raw.match(/^([A-Za-z]{1,4}-[^：:]{1,24}-\d+|R\d+)[：:]\s*/);
+            const map = { 'R1': '案件类型', 'R2': '职业', 'R3': '地址', 'R4': '未成年关系', 'R5': '险种', 'R6': '既往赔案' };
+            if (!m) return raw;
+            const code = m[1];
+            let name = map[code] || '';
+            if (!name && /^C-职业/.test(code)) name = '职业';
+            if (!name && /^C-医院/.test(code)) name = '医院';
+            if (!name && /^C-发票/.test(code)) name = '发票';
+            if (!name && /^C-影像/.test(code)) name = '影像';
+            if (!name && /^C-材料/.test(code)) name = '材料';
+            if (!name && /^C-分页/.test(code)) name = '分页';
+            const rest = raw.slice(m[0].length);
+            return name ? (name + '：' + rest) : rest;
+          };
+          const argsText = String(cfg && cfg.args || '');
+
+          if (!okRun) {
+            const errLines = raw.split(/\r?\n/).filter(Boolean).slice(-4).join(' ');
+            fields.push({ label: '失败原因', value: errLines || ('退出码 ' + r.status) });
+          } else if (sk.id === 'capture') {
+            const dirIn = pick(/DIR=([^\r\n]+)/) || pick(/目录[：:]\s*([^\r\n]+)/);
+            let dir = dirIn ? dirIn.trim().replace(/^CASE=.*? /, '') : '';
+            const caseNo = pick(/CASE=(LA\d+)/) || pick(/detail case=(LA\d+)/);
+            if (!dir && caseNo) dir = 'C:\\Users\\qzy\\Desktop\\智能体平台总工作区\\保单层与理赔层信息对比\\原始\\案件-' + caseNo;
+            if (!dir || !fsx.existsSync(dir)) {
+              try {
+                const root = 'C:\\Users\\qzy\\Desktop\\智能体平台总工作区\\保单层与理赔层信息对比\\原始';
+                const dirs = fsx.readdirSync(root).filter((n) => n.startsWith('案件-')).map((n) => ({ n, t: fsx.statSync(root + '\\' + n).mtimeMs })).sort((a, b) => b.t - a.t);
+                if (dirs.length) dir = root + '\\' + dirs[0].n;
+              } catch (e) { /* ignore */ }
+            }
+            if (dir) {
+              const findFile = (prefix) => { try { const names = fsx.readdirSync(dir).filter((n) => n.startsWith(prefix) && n.endsWith('.json')); if (!names.length) return null; return path.join(dir, names.sort().pop()); } catch (e) { return null; } };
+              const pol = readJsonSafe(findFile('Ego-07-保单客户信息-') || '');
+              const occ = readJsonSafe(findFile('Ego-07-保单职业-') || '');
+              const sup = readJsonSafe(findFile('Ego-07-补采2-') || '');
+              const real = readJsonSafe(findFile('Ego-07-真实-') || '');
+              const ins = pol && pol.被保人 ? pol.被保人 : {};
+              const holder = pol && pol.投保人 ? pol.投保人 : {};
+              const cust = (sup && sup.customer) || {};
+              const want = String((cfg && cfg.args || '').match(/LA\d{6,}/) || [''])[0];
+              if (want && caseNo && want !== caseNo) {
+                fields.push({ label: '注意', value: '采集到的案件(' + caseNo + ')与请求(' + want + ')不一致，已停止展示细节' });
+                return { summary: sk.name + '：案件不匹配', fields };
+              }
+              if (caseNo) push('立案号', caseNo);
+              if (cust.name) push('被保人姓名', cust.name);
+              if (cust.id_no) push('身份证号', cust.id_no);
+              if (cust.id_type) push('证件类型', cust.id_type);
+              if (cust.birth_date) push('出生日期', cust.birth_date);
+              if (cust.occupation_raw) push('职业（理赔层）', cust.occupation_raw);
+              if (cust.address_full) push('联系地址', cust.address_full);
+              if (ins.姓名) push('保单层-被保人', ins.姓名);
+              if (ins.证件号码) push('保单层-证件号', ins.证件号码);
+              if (ins.证件有效起期) push('保单层-证件有效期', ins.证件有效起期 + ' 至 ' + (ins.证件有效止期 || ''));
+              if (ins.职业) push('保单层-职业', ins.职业 + '　工作单位：' + (ins.工作单位 || '无'));
+              if (holder.姓名) push('保单层-投保人', holder.姓名 + '　职业：' + (holder.职业 || ''));
+              if (occ && occ.是否一致) push('职业是否一致', occ.是否一致 + (occ.不一致说明 ? '（' + occ.不一致说明 + '）' : ''));
+              const riders = (sup && sup.policies) || [];
+              const valid = riders.filter((x) => x && x.status === '有效').slice(0, 3);
+              valid.forEach((x, i) => push('有效险种' + (i + 1), (x.rider_name || '') + '｜' + (x.policy_no || '') + '｜' + (x.period || '')));
+            }
+            if (!fields.some((f) => f.label === '立案号')) fields.push({ label: '提示', value: '采集完成，但没解析到案件目录：' + (raw.split('\n').slice(-2).join(' ') || '') });
+          } else if (sk.id === 'compare') {
+            const outIn = (argsText.match(/--out\s+"?([^"]+)"?/) || [])[1] || '';
+            const outDir = outIn.trim();
+            const result = outDir ? readJsonSafe(outDir + '\\对比结果.json') : null;
+            if (result) {
+              const ci = result.案件信息 || {};
+              const cl = result.客户层信息 || {};
+              push('立案号', ci.case_no);
+              push('被保人姓名', cl.客户姓名);
+              push('身份证号', cl.证件号码);
+              push('证件类型', cl.证件类型);
+              push('证件有效期', (cl.证件有效起期 || '') + ' 至 ' + (cl.证件有效止期 || ''));
+              push('出生日期', cl.出生日期);
+              push('职业（理赔层）', cl.职业);
+              push('联系地址', cl.联系地址);
+              push('手机', cl.联系电话);
+              const po = result.保单职业 || {};
+              if (po.被保人) push('保单层-被保人职业', (po.被保人.职业代码 || '') + '-' + (po.被保人.职业名称 || '') + '　工作单位：' + (po.被保人.工作单位 || ''));
+              if (po.是否一致) push('职业是否一致', po.是否一致);
+              if (result.影像材料识别) push('影像材料识别', '已登记 ' + (result.影像材料识别.已识别数量 || 0) + ' 类');
+              const hits = Array.isArray(result.规则命中项) ? result.规则命中项 : [];
+              hits.forEach((h, i) => push('问题' + (i + 1), plainRule((h.编号 ? h.编号 + '：' : '') + (h.说明 || ''))));
+              const pends = Array.isArray(result.待核项) ? result.待核项 : [];
+              pends.forEach((h, i) => push('待核' + (i + 1), plainRule((h.编号 ? h.编号 + '：' : '') + (h.说明 || ''))));
+              if (result.统计) push('统计', '规则 ' + result.统计.规则总数 + ' 条；命中 ' + result.统计.命中 + '；通过 ' + result.统计.通过 + '；待核 ' + result.统计.待核);
+              if (result.结论) push('结论', String(result.结论).slice(0, 120));
+            } else {
+              const total = pick(/规则\s*(\d+)\s*条/);
+              const hit = pick(/命中\s*(\d+)/);
+              const pass = pick(/通过\s*(\d+)/);
+              const pend = pick(/待核\s*(\d+)/);
+              const concl = pick(/结论：([^\n]+)/);
+              if (total) push('规则总数', total + ' 条');
+              if (hit) push('命中项', hit + ' 项');
+              if (pass) push('通过', pass + ' 项');
+              if (pend) push('待核', pend + ' 项');
+              if (concl) push('结论', concl.trim());
+            }
+          } else if (sk.id === 'oneclick') {
+            const caseNo = (String(cfg && cfg.args || '').match(/LA\d{6,}/) || [''])[0];
+            const root = 'C:\\Users\\qzy\\Desktop\\智能体平台总工作区\\保单层与理赔层信息对比\\原始';
+            let result = null;
+            if (caseNo) result = readJsonSafe(root + '\\案件-' + caseNo + '\\对比结果.json');
+            if (!result) {
+              try {
+                const dirs = fsx.readdirSync(root).filter((n) => n.startsWith('案件-')).map((n) => ({ n, t: fsx.statSync(root + '\\' + n).mtimeMs })).sort((a, b) => b.t - a.t);
+                if (dirs.length) result = readJsonSafe(root + '\\' + dirs[0].n + '\\对比结果.json');
+              } catch (e) { /* ignore */ }
+            }
+            if (result) {
+              const ci = result.案件信息 || {};
+              const cl = result.客户层信息 || {};
+              push('立案号', ci.case_no || caseNo);
+              push('被保人姓名', cl.客户姓名);
+              push('身份证号', cl.证件号码);
+              push('证件有效期', (cl.证件有效起期 || '') + ' 至 ' + (cl.证件有效止期 || ''));
+              push('职业（理赔层）', cl.职业);
+              push('联系地址', cl.联系地址);
+              const po = result.保单职业 || {};
+              const caseDirForPol = caseNo ? (root + '\\案件-' + caseNo) : '';
+              let polInfo = null;
+              if (caseDirForPol) {
+                try {
+                  const names = fsx.readdirSync(caseDirForPol).filter((n) => n.startsWith('Ego-07-保单客户信息-') && n.endsWith('.json'));
+                  if (names.length) polInfo = readJsonSafe(path.join(caseDirForPol, names.sort().pop()));
+                } catch (e) { /* ignore */ }
+              }
+              const insP = polInfo && polInfo.被保人 ? polInfo.被保人 : {};
+              const holderP = polInfo && polInfo.投保人 ? polInfo.投保人 : {};
+              if (insP.姓名) push('保单层-被保人', insP.姓名);
+              if (insP.证件号码) push('保单层-证件号', insP.证件号码);
+              if (insP.证件有效起期) push('保单层-证件有效期', insP.证件有效起期 + ' 至 ' + (insP.证件有效止期 || ''));
+              if (insP.职业) push('保单层-职业', insP.职业 + '　工作单位：' + (insP.工作单位 || '无'));
+              if (holderP.姓名) push('保单层-投保人', holderP.姓名 + '　职业：' + (holderP.职业 || ''));
+              if (po.被保人 && !insP.职业) push('保单层-职业', (po.被保人.职业名称 || '') + '　工作单位：' + (po.被保人.工作单位 || '无'));
+              if (po.是否一致) push('职业是否一致', po.是否一致);
+              const hits = Array.isArray(result.规则命中项) ? result.规则命中项 : [];
+              hits.forEach((h, i) => push('问题' + (i + 1), plainRule((h.编号 ? h.编号 + '：' : '') + (h.说明 || ''))));
+              const pends = Array.isArray(result.待核项) ? result.待核项 : [];
+              pends.forEach((h, i) => push('待核' + (i + 1), plainRule((h.编号 ? h.编号 + '：' : '') + (h.说明 || ''))));
+              if (result.统计) push('统计', '规则 ' + result.统计.规则总数 + ' 条；命中 ' + result.统计.命中 + '；通过 ' + result.统计.通过 + '；待核 ' + result.统计.待核);
+            } else {
+              const total = pick(/规则\s*(\d+)\s*条/); const hit = pick(/命中\s*(\d+)/); const pass = pick(/通过\s*(\d+)/); const pend = pick(/待核\s*(\d+)/);
+              if (total) push('规则总数', total + ' 条'); if (hit) push('命中项', hit + ' 项'); if (pass) push('通过', pass + ' 项'); if (pend) push('待核', pend + ' 项');
+            }
+          } else if (sk.id === 'nav') {
+            const c = pick(/detail case=(LA\d+)/);
+            const ok = pick(/ok=(true|false)/);
+            if (c) push('进入案件', c);
+            push('详情页', ok === 'true' ? '已进入' : '未进入');
+          } else if (sk.id === 'fill') {
+            push('台账', raw.split(/\r?\n/).filter(Boolean).slice(0, 4).join(' '));
+          }
+
+          const summaryMap = { compare: '对比完成', capture: '采集完成', nav: '已进入案件详情', oneclick: '跑批完成', fill: '台账处理完成' };
+          const key = sk.id;
+          return { summary: sk.name + (okRun ? '：' + (summaryMap[key] || '执行完成') : '：执行失败'), fields };
+        },
+      };
+    });
+  }
+} catch (error) { /* 技能节点加载失败不影响原节点 */ }
+
 const CATALOG = Object.entries(NODE_TYPES).map(([type, def]) => ({
   type,
+  skillId: def.skillId || '',
   name: def.name,
   group: def.group,
   icon: def.icon,
@@ -8484,6 +8709,14 @@ function runOcr(file) {
 
 /* ---------------------------------------------------------------- 流程与案例 */
 
+function snapshotFlow(flow) {
+  const { id, name, desc, tag, nodes, edges } = flow;
+  return { id, name, desc, tag, nodes, edges };
+}
+function publishedFlow(flow) {
+  if (!flow || !Array.isArray(flow.versions)) return flow;
+  return flow.versions.find(v => v.number === flow.activeVersion)?.flow;
+}
 function loadFlows() {
   let flows = readJson(FLOWS_FILE, null);
   if (!Array.isArray(flows) || !flows.length) {
@@ -8545,8 +8778,8 @@ function normalizeFlow(input) {
       id: text(n.id) || 'n' + (index + 1),
       type: n.type,
       title: text(n.title) || NODE_TYPES[n.type].name,
-      x: Number(n.x) || 80 + (index % 4) * 300,
-      y: Number(n.y) || 80 + Math.floor(index / 4) * 160,
+      x: n.x != null && n.x !== '' && Number.isFinite(Number(n.x)) ? Number(n.x) : 80 + (index % 4) * 300,
+      y: n.y != null && n.y !== '' && Number.isFinite(Number(n.y)) ? Number(n.y) : 80 + Math.floor(index / 4) * 160,
       config: n.config && typeof n.config === 'object' ? n.config : {},
     }));
   const ids = new Set(nodes.map((n) => n.id));
@@ -8571,21 +8804,19 @@ function orderNodes(flow) {
     next.get(edge.from).push(edge.to);
     indegree.set(edge.to, indegree.get(edge.to) + 1);
   }
-  const start = nodes.find((n) => n.type === 'start') || nodes.find((n) => indegree.get(n.id) === 0) || nodes[0];
-  const seen = new Set();
+  if (map.size !== nodes.length) throw new Error('流程有重复的节点编号');
+  const queue = nodes.filter((node) => indegree.get(node.id) === 0);
   const order = [];
-  const queue = start ? [start] : [];
-  while (queue.length) {
-    const node = queue.shift();
-    if (!node || seen.has(node.id)) continue;
-    seen.add(node.id);
+  for (let index = 0; index < queue.length; index++) {
+    const node = queue[index];
     order.push(node);
-    for (const id of next.get(node.id) || []) {
-      const child = map.get(id);
-      if (child && !seen.has(child.id)) queue.push(child);
+    for (const id of next.get(node.id)) {
+      const remaining = indegree.get(id) - 1;
+      indegree.set(id, remaining);
+      if (remaining === 0) queue.push(map.get(id));
     }
   }
-  for (const node of nodes) if (!seen.has(node.id)) order.push(node);
+  if (order.length !== nodes.length) throw new Error('流程包含循环连线，请调整后再试跑');
   return order;
 }
 
@@ -8704,10 +8935,17 @@ function recentRuns() {
   return Array.isArray(saved) ? saved.slice(0, 8) : [];
 }
 
-async function startRun({ flow, caseId }) {
-  const cases = loadCases();
-  const caseItem = cases.find((c) => c.id === caseId) || cases[0];
-  if (!caseItem) throw new Error('案例库是空的，请先添加一个案例');
+async function startRun({ flow, caseId, caseData }) {
+  let caseItem = null;
+  if (caseData && typeof caseData === 'object') {
+    // 允许不带案例库直接用一条临时案例试跑
+    caseItem = { id: 'inline-case', name: caseData.caseNo || '临时案例', data: caseData };
+  } else {
+    const cases = loadCases();
+    caseItem = caseId ? cases.find((c) => c.id === caseId) : cases[0];
+    if (caseId && !caseItem) throw new Error('所选案例已不存在，请刷新案例库');
+    if (!caseItem) throw new Error('案例库是空的，请先添加一个案例');
+  }
   const normalized = normalizeFlow(flow);
   if (!normalized.nodes.length) throw new Error('流程里还没有节点');
   const ordered = orderNodes(normalized);
@@ -8803,6 +9041,17 @@ function capabilities() {
     { name: '台账自动填写', detail: '自动填表 18版', file: path.join(ROOT, '..', '..', '自动填表', '18版', 'CaseClipboardAssistant.exe') },
     { name: '飞书通知 / 桌面助手', detail: 'ddg.exe', file: path.join(ROOT, '..', '..', '小狗桌面图片', 'build', 'ddg.exe') },
   ];
+  // 追加「技能清单.json」里登记的能力（我们自己做好的技能，供工作流调用）
+  try {
+    const skillFile = path.join(DATA, '技能清单.json');
+    if (fs.existsSync(skillFile)) {
+      const skills = JSON.parse(fs.readFileSync(skillFile, 'utf8'));
+      for (const sk of skills) {
+        if (!sk || !sk.name) continue;
+        items.push({ name: sk.name, detail: sk.detail || '', file: sk.exec || '', skill: true, skillId: sk.id || '', kind: sk.kind || '', status: sk.status || '已接入' });
+      }
+    }
+  } catch (error) { /* 技能清单异常不影响原有能力 */ }
   return items.map((item) => {
     let exists = false;
     try { exists = fs.existsSync(item.file); } catch (error) { exists = false; }
@@ -8818,6 +9067,31 @@ function extractJson(raw) {
   return JSON.parse(match[0]);
 }
 
+function validateDraftGraph(data) {
+  if (!Array.isArray(data?.nodes) || !Array.isArray(data.edges)) throw new Error('草稿缺少节点或连线列表');
+  const links = new Map();
+  for (const node of data.nodes) {
+    if (!node || typeof node.id !== 'string' || !node.id.trim() || node.id.trim() !== node.id || links.has(node.id)) throw new Error('节点编号为空、含首尾空格或重复');
+    if (!Object.hasOwn(NODE_TYPES, node.type)) throw new Error('草稿使用了未知节点类型');
+    links.set(node.id, { incoming: 0, outgoing: new Set() });
+  }
+  for (const type of ['start', 'end']) {
+    if (data.nodes.filter(node => node.type === type).length !== 1) throw new Error('草稿需要一个起点和一个终点');
+  }
+  for (const edge of data.edges) {
+    const source = links.get(edge?.from);
+    const target = links.get(edge?.to);
+    if (!source || !target || source === target || source.outgoing.has(edge.to)) throw new Error('连线端点无效、自连或重复');
+    source.outgoing.add(edge.to);
+    target.incoming++;
+  }
+  for (const node of data.nodes) {
+    const { incoming, outgoing } = links.get(node.id);
+    if ((incoming === 0) !== (node.type === 'start') || (outgoing.size === 0) !== (node.type === 'end')) throw new Error('草稿存在未接通的节点或错误的起止连线');
+  }
+  orderNodes(data);
+}
+
 async function generateFlow(idea, settings) {
   const catalog = CATALOG.map((item) => `- ${item.type}（${item.name}）：${item.desc}`).join('\n');
   const system = `你是「自动理赔搭建平台」的流程设计助手。根据老板的一句话需求，设计一条可执行的理赔自动化流程。
@@ -8827,7 +9101,7 @@ ${catalog}
 输出要求：
 1. 只输出一个 JSON 对象，不要 markdown 代码块，不要解释。
 2. 结构：{"name":"流程名","desc":"一句话说明","nodes":[{"id":"n1","type":"start","title":"...", "x":80,"y":80,"config":{}}],"edges":[{"from":"n1","to":"n2"}]}
-3. 必须从 start 开始、以 end 结束，按直线顺序连接，不要分支。
+3. 必须从 start 开始、以 end 结束，按依赖连接；独立检查可分支，到汇总节点合流。每个节点都必须位于起点到终点的路径上，不得有环。
 4. 节点坐标按从左到右、从上到下排成每行 4 个，间距 x+300、y+150。
 5. config 只填节点需要的字段；不确定就用默认值或空对象。
 6. 流程要符合真实理赔初审：读取案件和保单 → 核对 → 判断 → 人工确认 → 生成台账/通知。`;
@@ -8836,7 +9110,8 @@ ${catalog}
     { role: 'user', content: `老板的需求：${idea}` },
   ], 0.2);
   const data = extractJson(answer);
-  const flow = normalizeFlow({ nodes: data.nodes, edges: data.edges });
+  validateDraftGraph(data);
+  const flow = normalizeFlow({ nodes: data.nodes, edges: data.edges.map(({from, to}) => ({from, to})) });
   if (!flow.nodes.length) throw new Error('模型生成的流程里没有可用节点');
   return { name: data.name || 'AI 生成的流程', desc: data.desc || '', tag: 'AI 生成', nodes: flow.nodes, edges: flow.edges };
 }
@@ -8938,7 +9213,65 @@ const server = http.createServer(async (req, res) => {
     if (pathname === '/api/health') return sendJson(res, 200, { ok: true, port: PORT });
     if (pathname === '/mcp') return handleMcp(req, res);
 
-    if (pathname === '/api/bootstrap' && req.method === 'GET') {
+    const SKILL_FILE = path.join(DATA, '技能清单.json');
+  const readSkills = () => { try { return JSON.parse(fs.readFileSync(SKILL_FILE, 'utf8')); } catch (e) { return []; } };
+  const writeSkills = (list) => { try { fs.writeFileSync(SKILL_FILE, JSON.stringify(list, null, 2), 'utf8'); } catch (e) { /* ignore */ } };
+  const skillUsage = (id) => {
+    const type = 'skill-' + id;
+    const used = [];
+    for (const flow of loadFlows()) {
+      const hit = (flow.nodes || []).some((n) => n && n.type === type);
+      if (hit) used.push({ id: flow.id, name: flow.name });
+    }
+    return used;
+  };
+  const skillMatch = pathname.match(/^\/api\/skills\/([^/]+)$/);
+  if (skillMatch && (req.method === 'PUT' || req.method === 'DELETE')) {
+    const id = decodeURIComponent(skillMatch[1]);
+    const list = readSkills();
+    const index = list.findIndex((x) => x && x.id === id);
+    if (index < 0) return sendJson(res, 404, { ok: false, error: '没有这个技能' });
+    const used = skillUsage(id);
+    if (req.method === 'PUT') {
+      const body = await readBody(req);
+      const oldName = list[index].name;
+      if (body.name) list[index].name = String(body.name).trim();
+      if (body.detail !== undefined) list[index].detail = String(body.detail);
+      writeSkills(list);
+      if (body.name && list[index].name !== oldName) {
+        const flows = loadFlows();
+        let changed = false;
+        for (const flow of flows) {
+          for (const node of flow.nodes || []) {
+            if (node && node.type === 'skill-' + id && node.title === oldName) { node.title = list[index].name; changed = true; }
+          }
+        }
+        if (changed) saveFlows(flows);
+      }
+      return sendJson(res, 200, { ok: true, skill: list[index], used });
+    }
+    const body = await readBody(req);
+    const force = body && (body.force === true || body.force === '1');
+    if (used.length && !force) {
+      return sendJson(res, 409, { ok: false, error: '本技能在被工作流使用', used });
+    }
+    const removed = list.splice(index, 1)[0];
+    writeSkills(list);
+    if (used.length) {
+      const flows = loadFlows();
+      for (const flow of flows) {
+        const nodes = flow.nodes || [];
+        const bad = new Set(nodes.filter((n) => n && n.type === 'skill-' + id).map((n) => n.id));
+        if (!bad.size) continue;
+        flow.nodes = nodes.filter((n) => !bad.has(n.id));
+        flow.edges = (flow.edges || []).filter((e) => !bad.has(e.from) && !bad.has(e.to));
+      }
+      saveFlows(flows);
+    }
+    return sendJson(res, 200, { ok: true, removed: { id, name: removed.name }, used });
+  }
+
+  if (pathname === '/api/bootstrap' && req.method === 'GET') {
       return sendJson(res, 200, {
         flows: loadFlows().map((flow) => ({ ...flow, nodeCount: flow.nodes.length })),
         templates: loadTemplates(),
@@ -8951,23 +9284,79 @@ const server = http.createServer(async (req, res) => {
       });
     }
 
+    const flowPutMatch = pathname.match(/^\/api\/flows\/([^/]+)$/);
+    if (flowPutMatch && req.method === 'PUT') {
+      const id = decodeURIComponent(flowPutMatch[1]);
+      const body = await readBody(req);
+      const flows = loadFlows();
+      const flow = flows.find((f) => f.id === id);
+      if (!flow) return sendJson(res, 404, { ok: false, error: '没有这个流程' });
+      if (body.name !== undefined) flow.name = String(body.name).trim() || flow.name;
+      if (body.desc !== undefined) flow.desc = String(body.desc);
+      saveFlows(flows);
+      return sendJson(res, 200, { ok: true, flow: { id: flow.id, name: flow.name } });
+    }
+
+    const flowDelMatch = pathname.match(/^\/api\/flows\/([^/]+)$/);
+    if (flowDelMatch && req.method === 'DELETE') {
+      const id = decodeURIComponent(flowDelMatch[1]);
+      const flows = loadFlows();
+      const index = flows.findIndex((f) => f.id === id);
+      if (index < 0) return sendJson(res, 404, { ok: false, error: '没有这个流程' });
+      const removed = flows.splice(index, 1)[0];
+      saveFlows(flows);
+      return sendJson(res, 200, { ok: true, removed: { id: removed.id, name: removed.name } });
+    }
+
     if (pathname === '/api/flows' && req.method === 'POST') {
       const body = await readBody(req);
       const flows = loadFlows();
       const flow = normalizeFlow(body);
-      const record = { id: uid('flow'), name: text(body.name) || '未命名流程', desc: text(body.desc), tag: text(body.tag), ...flow, createdAt: nowIso(), updatedAt: nowIso() };
+      const record = { id: uid('flow'), versions: [], activeVersion: null, name: text(body.name) || '未命名流程', desc: text(body.desc), tag: text(body.tag), ...flow, createdAt: nowIso(), updatedAt: nowIso() };
       flows.push(record);
       saveFlows(flows);
       return sendJson(res, 200, { ok: true, flow: record });
     }
 
+    const release = pathname.match(/^\/api\/flows\/([^/]+)\/versions$/);
+    if (release && req.method === 'POST') {
+      const body = await readBody(req);
+      const flows = loadFlows();
+      const flow = flows.find(item => item.id === release[1]);
+      if (!flow) return sendJson(res, 404, {error:'找不到流程'});
+      if (body.expected !== flow.updatedAt) return sendJson(res, 409, {error:'版本已变更，请重新打开流程'});
+      if (!flow.versions) {
+        flow.versions = [{number:1, flow:snapshotFlow(flow)}];
+        flow.activeVersion = 1;
+      }
+      if (body.version != null) {
+        if (!flow.versions.some(v => v.number === body.version)) return sendJson(res, 400, {error:'找不到历史版本'});
+        flow.activeVersion = body.version;
+      } else {
+        if (!flow.nodes.length) return sendJson(res, 400, {error:'空流程不能启用'});
+        orderNodes(flow);
+        const number = flow.versions.length + 1;
+        flow.versions.push({number, flow:snapshotFlow(flow)});
+        flow.activeVersion = number;
+      }
+      flow.updatedAt = nowIso();
+      saveFlows(flows);
+      return sendJson(res, 200, {ok:true, flow});
+    }
+
     const flowMatch = pathname.match(/^\/api\/flows\/([^/]+)$/);
     if (flowMatch) {
+      const body = req.method === 'PUT' ? await readBody(req) : null;
       const flows = loadFlows();
       const index = flows.findIndex((f) => f.id === flowMatch[1]);
       if (index < 0) return sendJson(res, 404, { ok: false, error: '没有这个流程' });
       if (req.method === 'PUT') {
-        const body = await readBody(req);
+        const old = flows[index];
+        if (body.expected && old.updatedAt !== body.expected) return sendJson(res, 409, {error:'草稿已变更，请重新打开流程'});
+        if (!old.versions) {
+          old.versions = [{number:1, flow:snapshotFlow(old)}];
+          old.activeVersion = 1;
+        }
         const normalized = normalizeFlow(body);
         flows[index] = { ...flows[index], name: text(body.name) || flows[index].name, desc: body.desc == null ? flows[index].desc : text(body.desc), ...normalized, updatedAt: nowIso() };
         saveFlows(flows);
@@ -9539,9 +9928,9 @@ const server = http.createServer(async (req, res) => {
     if (pathname === '/api/runs' && req.method === 'POST') {
       const body = await readBody(req);
       let flow = body.flow;
-      if (!flow && body.flowId) flow = loadFlows().find((f) => f.id === body.flowId);
+      if (!flow && body.flowId) flow = publishedFlow(loadFlows().find((f) => f.id === body.flowId));
       if (!flow) return sendJson(res, 400, { ok: false, error: '没有找到要运行的流程' });
-      const run = await startRun({ flow, caseId: body.caseId });
+      const run = await startRun({ flow, caseId: body.caseId, caseData: body.case });
       return sendJson(res, 200, { ok: true, run });
     }
 

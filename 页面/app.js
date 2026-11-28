@@ -390,10 +390,8 @@
         <span class="mini-avatar">${escapeHtml(moduleChar(mod.name))}</span>
         <span class="item-main">
           <span class="item-name">${escapeHtml(mod.name)}</span>
-          <span class="item-role">${escapeHtml(mod.status || '待接入')} · ${Number(mod.progress) || 0}%</span>
         </span>
         <span class="drag-grip" title="拖动排序">⠿</span>
-        <span class="item-dot" style="background:${moduleDot(mod.status)}"></span>
       </button>`).join('');
   }
 
@@ -401,7 +399,7 @@
     const mod = (state.modules || []).find((item) => item.id === state.moduleId);
     const box = $('#moduleDetail');
     if (!mod) {
-      box.innerHTML = '<div class="detail-empty">选择左边的模块，查看当前进度和整改方向</div>';
+      box.innerHTML = '<div class="detail-empty">选择模块，查看当前进度和整改方向</div>';
       return;
     }
     const progress = Math.max(0, Math.min(100, Number(mod.progress) || 0));
@@ -518,11 +516,125 @@
     }
   }
 
+  async function reloadBootstrap() {
+    const data = await api('/api/bootstrap');
+    state.catalog = data.catalog;
+    state.byType = Object.fromEntries(data.catalog.map((item) => [item.type, item]));
+    state.flows = data.flows || [];
+    state.templates = data.templates || [];
+    state.cases = data.cases || [];
+    state.modules = data.modules || [];
+    state.capabilities = data.capabilities || [];
+    state.recentRuns = data.recentRuns || [];
+  }
+
+  async function renameSkill(skillId, oldName) {
+    const name = prompt('新的技能名称：', oldName);
+    if (!name || !name.trim() || name.trim() === oldName) return;
+    try {
+      await api('/api/skills/' + encodeURIComponent(skillId), { method: 'PUT', body: JSON.stringify({ name: name.trim() }) });
+      await reloadBootstrap();
+      renderPalette();
+      if (state.view === 'tools') renderCapabilities($('#directoryPage'));
+      if (state.view === 'builder') renderNodes();
+      toast('已改名：' + name.trim());
+    } catch (error) { toast('改名失败：' + error.message); }
+  }
+
+  async function deleteSkill(skillId, name) {
+    try {
+      await api('/api/skills/' + encodeURIComponent(skillId), { method: 'DELETE', body: JSON.stringify({}) });
+    } catch (error) {
+      let used = [];
+      try { used = JSON.parse(error.message).used || []; } catch (e) { used = []; }
+      const flows = used.map((f) => '「' + f.name + '」').join('、');
+      const ok = confirm('本技能在' + (flows || '若干') + '工作流里面使用了，是否确认删除？\n删除后这些流程里的该节点也会一起移除。');
+      if (!ok) return;
+      try {
+        await api('/api/skills/' + encodeURIComponent(skillId), { method: 'DELETE', body: JSON.stringify({ force: true }) });
+      } catch (error2) { toast('删除失败：' + error2.message); return; }
+    }
+    await reloadBootstrap();
+    renderPalette();
+    if (state.view === 'tools') renderCapabilities($('#directoryPage'));
+    if (state.view === 'flows') renderFlowLibrary($('#directoryPage'));
+    toast('已删除技能：' + name);
+  }
+
+  let ctxMenuEl = null;
+  function showContextMenu(event, title, items) {
+    event.preventDefault();
+    if (ctxMenuEl) { ctxMenuEl.remove(); ctxMenuEl = null; }
+    const menu = document.createElement('div');
+    menu.className = 'skill-menu';
+    menu.style.left = event.clientX + 'px';
+    menu.style.top = event.clientY + 'px';
+    menu.innerHTML = `<div class="skill-menu-title">${escapeHtml(title)}</div>` +
+      items.map((it, i) => `<button data-i="${i}" class="${it.danger ? 'danger' : ''}">${escapeHtml(it.label)}</button>`).join('');
+    document.body.appendChild(menu);
+    ctxMenuEl = menu;
+    items.forEach((it, i) => { menu.querySelector(`[data-i="${i}"]`).onclick = () => { menu.remove(); ctxMenuEl = null; it.onClick(); }; });
+    setTimeout(() => {
+      const close = (ev) => { if (!menu.contains(ev.target)) { menu.remove(); ctxMenuEl = null; document.removeEventListener('mousedown', close); } };
+      document.addEventListener('mousedown', close);
+    }, 0);
+  }
+
+  async function renameFlow(flowId, oldName) {
+    const name = prompt('新的流程名称：', oldName);
+    if (!name || !name.trim() || name.trim() === oldName) return;
+    try {
+      await api('/api/flows/' + encodeURIComponent(flowId), { method: 'PUT', body: JSON.stringify({ name: name.trim() }) });
+      await reloadBootstrap();
+      if (state.view === 'flows') renderFlowLibrary($('#directoryPage'));
+      toast('已改名：' + name.trim());
+    } catch (error) { toast('改名失败：' + error.message); }
+  }
+
+  async function removeFlow(flowId, name) {
+    if (!confirm('删除流程「' + name + '」？删除后不可恢复。')) return;
+    try {
+      await api('/api/flows/' + encodeURIComponent(flowId), { method: 'DELETE' });
+      await reloadBootstrap();
+      if (state.flow && state.flow.id === flowId) state.flow = null;
+      if (state.view === 'flows') renderFlowLibrary($('#directoryPage'));
+      toast('已删除流程：' + name);
+    } catch (error) { toast('删除失败：' + error.message); }
+  }
+
+  let skillMenuEl = null;
+  function skillMenu(event, skillId, name) {
+    event.preventDefault();
+    if (skillMenuEl) { skillMenuEl.remove(); skillMenuEl = null; }
+    const menu = document.createElement('div');
+    menu.className = 'skill-menu';
+    menu.style.left = event.clientX + 'px';
+    menu.style.top = event.clientY + 'px';
+    menu.innerHTML = `<div class="skill-menu-title">${escapeHtml(name)}</div>
+      <button data-act="rename">改名</button>
+      <button data-act="delete" class="danger">删除</button>`;
+    document.body.appendChild(menu);
+    skillMenuEl = menu;
+    menu.querySelector('[data-act="rename"]').onclick = () => { menu.remove(); skillMenuEl = null; renameSkill(skillId, name); };
+    menu.querySelector('[data-act="delete"]').onclick = () => { menu.remove(); skillMenuEl = null; deleteSkill(skillId, name); };
+    setTimeout(() => {
+      const close = (ev) => { if (!menu.contains(ev.target)) { menu.remove(); skillMenuEl = null; document.removeEventListener('mousedown', close); } };
+      document.addEventListener('mousedown', close);
+    }, 0);
+  }
+
   function openFlowLibrary() {
+    if (state.view === 'builder' && state.dirty && !confirm('当前流程有未保存的修改，确定离开吗？')) return;
+    location.hash = '#/flows';
+  }
+
+  function renderFlowLibrary(box) {
     const flows = state.flows || [];
-    const box = openModal(`
-      <div class="modal-head"><div><span class="eyebrow">FLOWS</span><h2>流程库</h2></div><button class="modal-close" data-close>×</button></div>
-      <p class="modal-desc">每条流程就是一套固定下来的处理办法。点一条打开搭建。</p>
+    box.innerHTML = `<h1>工作流库</h1><div class="directory-actions"><button class="button small" id="flowPickCases">案例库</button>
+        <button class="button small" id="flowPickTemplates">从模板开始</button>
+        <button class="button small" id="flowPickAi">AI 帮我搭</button>
+        <button class="button primary small" id="flowPickNew">＋ 新建流程</button>
+</div>
       <div class="flow-picker">
         ${flows.length ? flows.map((flow) => `<button class="flow-pick" data-open-flow="${escapeHtml(flow.id)}">
           <span class="flow-pick-icon">${icon('layers', 16)}</span>
@@ -530,20 +642,22 @@
           <span class="flow-pick-meta">${flow.nodes.length} 节点</span>
         </button>`).join('') : '<div class="recent-empty">还没有流程，新建一条开始。</div>'}
       </div>
-      <div class="modal-actions">
-        <button class="button small" id="flowPickCases">案例库</button>
-        <button class="button small" id="flowPickTemplates">从模板开始</button>
-        <button class="button small" id="flowPickAi">AI 帮我搭</button>
-        <button class="button primary small" id="flowPickNew">＋ 新建流程</button>
-      </div>`);
-    $$('[data-open-flow]', box).forEach((btn) => btn.addEventListener('click', () => {
-      closeModal();
-      openFlow(btn.dataset.openFlow);
-    }));
-    box.querySelector('#flowPickCases').addEventListener('click', () => { closeModal(); openCases(); });
-    box.querySelector('#flowPickTemplates').addEventListener('click', () => { closeModal(); openTemplates(); });
-    box.querySelector('#flowPickAi').addEventListener('click', () => { closeModal(); openAi(); });
-    box.querySelector('#flowPickNew').addEventListener('click', () => { closeModal(); openNewFlow(); });
+`;
+    $$('[data-open-flow]', box).forEach(btn => {
+      btn.onclick = () => openFlow(btn.dataset.openFlow);
+      btn.addEventListener('contextmenu', (event) => {
+        const flow = (state.flows || []).find((f) => f.id === btn.dataset.openFlow);
+        if (!flow) return;
+        showContextMenu(event, flow.name, [
+          { label: '改名', onClick: () => renameFlow(flow.id, flow.name) },
+          { label: '删除', danger: true, onClick: () => removeFlow(flow.id, flow.name) },
+        ]);
+      });
+    });
+    $('#flowPickCases').onclick = openCases;
+    $('#flowPickTemplates').onclick = openTemplates;
+    $('#flowPickAi').onclick = openAi;
+    $('#flowPickNew').onclick = openNewFlow;
   }
 
   function openModuleCreator() {
@@ -1315,19 +1429,21 @@
   function renderTopbar() {
     const center = $('#topbarCenter');
     const actions = $('#topbarActions');
-    if (state.view === 'builder' && state.flow) {
-      center.innerHTML = `
-        <div class="crumbs">
-          <button class="crumb-link" id="crumbHome">模块</button>
-          <span class="sep">/</span>
-          <span class="current">${escapeHtml(state.flow.name || '未命名流程')}</span>
-        </div>`;
-      $('#crumbHome').addEventListener('click', goHome);
+    const labels = {desk:'任务工作台', flows:'工作流库', tools:'工具与能力', home:'理赔业务模块', agent:'Agent'};
+    const builder = state.view === 'builder' && state.flow;
+    const links = state.view === 'desk' ? '' : '<button class="crumb-link" id="crumbHome">工作台</button><span class="sep">/</span>';
+    const parent = builder ? '<button class="crumb-link" id="crumbLibrary">工作流库</button><span class="sep">/</span>' : '';
+    center.innerHTML = `<nav class="crumbs" aria-label="当前位置">${links}${parent}<span class="current" aria-current="page">${escapeHtml(builder ? state.flow.name || '未命名流程' : labels[state.view] || '工作台')}</span></nav>`;
+    if ($('#crumbHome')) $('#crumbHome').onclick = goHome;
+    if ($('#crumbLibrary')) $('#crumbLibrary').onclick = openFlowLibrary;
+    if (builder) {
       actions.innerHTML = `
         <button class="button small" id="templateBtn">模板</button>
         <button class="button small" id="aiBtn">${icon('sparkles', 14)} AI 帮我搭</button>
         <button class="button small" id="saveBtn">${icon('save', 14)} 保存</button>
-        <button class="button primary small" id="runBtn">▶ 运行</button>`;
+        <button class="button primary small" id="versionsBtn">版本</button>
+        <button class="button primary small" id="runBtn">▶ 试跑</button>`;
+      $('#versionsBtn').addEventListener('click', openVersions);
       $('#templateBtn').addEventListener('click', openTemplates);
       $('#aiBtn').addEventListener('click', openAi);
       $('#saveBtn').addEventListener('click', saveFlow);
@@ -1335,14 +1451,19 @@
       return;
     }
     if (state.view === 'agent') {
-      center.innerHTML = '<div class="crumbs"><span class="current">通用本地 Agent</span></div>';
+
       actions.innerHTML = `${apiPill()}<button class="button secondary" id="agentMemoryBtn">记忆</button><button class="button secondary" id="settingsBtn">接口设置</button>`;
       $('#apiStatus').addEventListener('click', openSettings);
       $('#agentMemoryBtn').addEventListener('click', openAgentMemory);
       $('#settingsBtn').addEventListener('click', openSettings);
       return;
     }
-    center.innerHTML = '';
+    if (['desk','flows','tools'].includes(state.view)) {
+      actions.innerHTML = apiPill() + '<button class="button" id="settingsBtn">接口设置</button>';
+      $('#apiStatus').onclick = openSettings;
+      $('#settingsBtn').onclick = openSettings;
+      return;
+    }
     actions.innerHTML = `
       ${apiPill()}
       <button class="button secondary" id="settingsBtn">接口设置</button>
@@ -1369,7 +1490,34 @@
     else location.hash = '#/';
   }
 
+  function renderDesk() {
+    const list = $('#deskFlows');
+    list.replaceChildren();
+    for (const flow of state.flows) {
+      const row = document.createElement('button');
+      row.className = 'desk-flow';
+      const title = document.createElement('strong');
+      title.textContent = flow.name;
+      const meta = document.createElement('span');
+      meta.textContent = flow.nodes.length + ' 个节点';
+      const status = document.createElement('small');
+      status.textContent = flow.versions && !flow.activeVersion ? '草稿' : '已启用';
+      row.append(title, meta, status);
+      row.onclick = () => openFlow(flow.id);
+      list.append(row);
+    }
+    if (!state.flows.length) list.textContent = '还没有工作流，可以从空白流程或模板开始。';
+  }
+
   function showView(name) {
+    const directory = name === 'flows' || name === 'tools';
+    $('#deskView').classList.toggle('hidden', name !== 'desk' && name !== 'home' && !directory);
+    $('#deskStart').classList.toggle('hidden', name !== 'desk');
+    $('#directoryPage').classList.toggle('hidden', !directory);
+    for (const [id, view] of [['deskTask','desk'], ['deskLibrary','flows'], ['deskTools','tools']].filter(([id]) => document.getElementById(id))) {
+      const btn = document.getElementById(id);
+      if (name === view) btn.setAttribute('aria-current','page'); else btn.removeAttribute('aria-current');
+    }
     $('#homeView').classList.toggle('hidden', name !== 'home');
     $('#builderView').classList.toggle('hidden', name !== 'builder');
     $('#agentView').classList.toggle('hidden', name !== 'agent');
@@ -1398,9 +1546,14 @@
     }
     state.flow = null;
     state.run = null;
-    state.view = 'home';
-    showView('home');
-    renderHome();
+    state.dirty = false;
+    state.view = ({'#/flows':'flows','#/tools':'tools'})[hash] || 'desk';
+    showView(state.view);
+    if (state.view === 'flows') renderFlowLibrary($('#directoryPage'));
+    else if (state.view === 'tools') renderCapabilities($('#directoryPage'));
+    else if (state.view === 'home') renderHome();
+    else renderDesk();
+    $('.desk-scroll').scrollTop = 0;
     renderTopbar();
   }
 
@@ -1457,7 +1610,25 @@
           <span class="palette-item-main"><strong>${escapeHtml(item.name)}</strong><span>${escapeHtml(item.desc)}</span></span>
         </button>`).join('')}
     `).join('');
-    $$('#palette .palette-item').forEach((btn) => btn.addEventListener('click', () => addNode(btn.dataset.type)));
+    $$('#palette .palette-item').forEach((btn) => {
+      btn.draggable = true;
+      btn.addEventListener('click', () => addNode(btn.dataset.type));
+      btn.addEventListener('dragstart', (event) => {
+        event.dataTransfer.setData('application/x-workflow-node', btn.dataset.type);
+        event.dataTransfer.effectAllowed = 'copy';
+      });
+    });
+      bindSkillContextMenus();
+}
+
+  function bindSkillContextMenus() {
+    document.querySelectorAll('#palette .palette-item').forEach((el) => {
+      const type = el.dataset.type || '';
+      if (type.indexOf('skill-') !== 0) return;
+      const item = (state.catalog || []).find((c) => c.type === type);
+      if (!item || !item.skillId) return;
+      el.addEventListener('contextmenu', (event) => skillMenu(event, item.skillId, item.name));
+    });
   }
 
   function defaultConfig(type) {
@@ -1504,16 +1675,16 @@
     if (top < scroll.scrollTop + pad) scroll.scrollTop = Math.max(0, top - pad);
   }
 
-  function addNode(type) {
+  function addNode(type, position) {
     const def = state.byType[type];
     if (!def) return;
     state.seq += 1;
     const id = 'n' + Date.now().toString(36) + state.seq;
     const selected = state.flow.nodes.find((n) => n.id === state.selectedNodeId);
-    const spot = nextNodePosition(selected);
+    const spot = position || nextNodePosition(selected);
     const node = { id, type, title: def.name, x: spot.x, y: spot.y, config: defaultConfig(type) };
     state.flow.nodes.push(node);
-    if (selected && selected.type !== 'end') {
+    if (!position && selected && selected.type !== 'end') {
       const outgoing = state.flow.edges.filter((e) => e.from === selected.id);
       outgoing.forEach((e) => { e.from = id; });
       state.flow.edges.push({ id: 'e' + Date.now().toString(36), from: selected.id, to: id });
@@ -1525,7 +1696,7 @@
     renderEdges();
     renderInspector();
     ensureNodeVisible(node);
-    toast(`已添加「${def.name}」${selected ? '，接在「' + selected.title + '」之后' : ''}`);
+    toast(`已添加「${def.name}」${!position && selected ? '，接在「' + selected.title + '」之后' : ''}`);
   }
 
   /* ------------------------------------------------------------ 画布 */
@@ -1550,6 +1721,130 @@
     return def.desc || '';
   }
 
+  state.selectedNodeIds = [];
+  state.anchorNodeId = null;
+  state.dockExpanded = null;
+
+  function nodeRectHit(nodeEl, rect) {
+    const r = nodeEl.getBoundingClientRect();
+    return !(r.right < rect.left || r.left > rect.right || r.bottom < rect.top || r.top > rect.bottom);
+  }
+
+  function selectedIds() { return state.selectedNodeIds || (state.selectedNodeIds = []); }
+
+  function setSelection(ids) {
+    state.selectedNodeIds = ids;
+    state.selectedEdgeId = null;
+    if (ids.length) state.selectedNodeId = ids[ids.length - 1]; else state.selectedNodeId = null;
+    renderNodes();
+    renderInspector();
+    renderMultiBar();
+  }
+
+  function clearMarquees() {
+    document.querySelectorAll('.marquee').forEach((el) => el.remove());
+  }
+
+  function initMarquee() {
+    const canvas = document.getElementById('canvas');
+    if (!canvas || canvas.dataset.marqueeBound) return;
+    canvas.dataset.marqueeBound = '1';
+    let start = null;
+    let box = null;
+    let movedFar = false;
+    const finish = (event) => {
+      if (!start || !box) return;
+      const rect = box.getBoundingClientRect();
+      const addMode = event && (event.ctrlKey || event.metaKey || event.shiftKey);
+      box.remove();
+      box = null;
+      start = null;
+      if (rect.width < 5 && rect.height < 5) return;
+      const picked = [];
+      document.querySelectorAll('#nodeLayer .node').forEach((el) => {
+        if (nodeRectHit(el, rect)) picked.push(el.dataset.id);
+      });
+      const ids = addMode ? Array.from(new Set(selectedIds().concat(picked))) : picked;
+      setSelection(ids);
+    };
+    canvas.addEventListener('contextmenu', (event) => {
+      if (event.target.closest('.node')) return;
+      const ids = selectedIds();
+      if (!ids.length) return;
+      event.preventDefault();
+      showContextMenu(event, '已选 ' + ids.length + ' 个节点', [
+        { label: '删除选中（' + ids.length + ' 个）', danger: true, onClick: () => deleteSelectedNodes() },
+        { label: '取消选择', onClick: () => setSelection([]) },
+      ]);
+    });
+    canvas.addEventListener('pointerdown', (event) => {
+      if (event.button !== 0) return;
+      if (event.target.closest('.node')) return;
+      clearMarquees();
+      start = { x: event.clientX, y: event.clientY };
+      movedFar = false;
+      box = document.createElement('div');
+      box.className = 'marquee';
+      document.body.appendChild(box);
+    });
+    window.addEventListener('pointermove', (event) => {
+      if (!start || !box) return;
+      const left = Math.min(start.x, event.clientX);
+      const top = Math.min(start.y, event.clientY);
+      const w = Math.abs(event.clientX - start.x);
+      const h = Math.abs(event.clientY - start.y);
+      if (w > 4 || h > 4) movedFar = true;
+      box.style.left = left + 'px';
+      box.style.top = top + 'px';
+      box.style.width = w + 'px';
+      box.style.height = h + 'px';
+    });
+    window.addEventListener('pointerup', (event) => finish(event));
+    window.addEventListener('pointercancel', () => finish(null));
+    window.addEventListener('blur', () => finish(null));
+  }
+
+  function renderMultiBar() {
+    let bar = document.getElementById('multiBar');
+    const count = selectedIds().length;
+    if (!count) { if (bar) bar.remove(); return; }
+    if (!bar) {
+      bar = document.createElement('div');
+      bar.id = 'multiBar';
+      bar.className = 'multi-bar';
+      document.querySelector('.canvas-shell').appendChild(bar);
+    }
+    bar.innerHTML = `<span>已选 ${count} 个节点</span><button class="button small" id="multiDelete">删除选中</button><button class="button small" id="multiClear">取消选择</button>`;
+    bar.querySelector('#multiDelete').onclick = () => deleteSelectedNodes();
+    bar.querySelector('#multiClear').onclick = () => setSelection([]);
+  }
+
+  function deleteSelectedNodes() {
+    const ids = new Set(selectedIds());
+    if (!ids.size) return;
+    state.flow.nodes = state.flow.nodes.filter((n) => !ids.has(n.id));
+    state.flow.edges = (state.flow.edges || []).filter((e) => !ids.has(e.from) && !ids.has(e.to));
+    state.selectedNodeIds = [];
+    state.selectedNodeId = null;
+    state.dirty = true;
+    renderNodes();
+    renderEdges();
+    renderInspector();
+    renderMultiBar();
+    markDirty();
+  }
+
+  function nodeContextMenu(event, node) {
+    event.preventDefault();
+    event.stopPropagation();
+    let ids = selectedIds();
+    if (!ids.includes(node.id)) ids = [node.id];
+    const items = [];
+    items.push({ label: '删除选中（' + ids.length + ' 个）', danger: true, onClick: () => { setSelection(ids); deleteSelectedNodes(); } });
+    if (ids.length > 1) items.push({ label: '取消选择', onClick: () => setSelection([]) });
+    showContextMenu(event, node.title || '节点', items);
+  }
+
   function renderNodes() {
     const layer = $('#nodeLayer');
     layer.innerHTML = '';
@@ -1559,7 +1854,7 @@
       const step = state.run ? state.run.steps.find((s) => s.nodeId === node.id) : null;
       const index = Math.max(0, order.findIndex((n) => n.id === node.id));
       const el = document.createElement('div');
-      el.className = 'node' + (node.id === state.selectedNodeId && !state.selectedEdgeId ? ' selected' : '') + (step ? ' ' + statusClass(step.status) : '');
+      el.className = 'node' + (node.id === state.selectedNodeId && !state.selectedEdgeId ? ' selected' : '') + ((state.selectedNodeIds || []).includes(node.id) ? ' multi-selected' : '') + (step ? ' ' + statusClass(step.status) : '');
       el.style.left = node.x + 'px';
       el.style.top = node.y + 'px';
       el.dataset.id = node.id;
@@ -1584,29 +1879,55 @@
   }
 
   function bindNode(el, node) {
+    el.addEventListener('contextmenu', (event) => nodeContextMenu(event, node));
     el.addEventListener('pointerdown', (event) => {
       if (event.target.closest('.port')) return;
       if (event.button !== 0) return;
       event.stopPropagation();
-      state.selectedNodeId = node.id;
-      state.selectedEdgeId = null;
-      $$('.node').forEach((item) => item.classList.toggle('selected', item.dataset.id === node.id));
-      renderInspector();
+      const order = orderedNodes();
+      if (event.shiftKey && (state.anchorNodeId || state.selectedNodeId)) {
+        const a = order.findIndex((n) => n.id === (state.anchorNodeId || state.selectedNodeId));
+        const b = order.findIndex((n) => n.id === node.id);
+        if (a >= 0 && b >= 0) {
+          const lo = Math.min(a, b);
+          const hi = Math.max(a, b);
+          setSelection(order.slice(lo, hi + 1).map((n) => n.id));
+        }
+      } else if (event.ctrlKey || event.metaKey) {
+        const ids = selectedIds().slice();
+        const i = ids.indexOf(node.id);
+        if (i >= 0) ids.splice(i, 1); else ids.push(node.id);
+        state.anchorNodeId = node.id;
+        setSelection(ids);
+      } else {
+        state.anchorNodeId = node.id;
+        const already = selectedIds().includes(node.id) && selectedIds().length > 1;
+        if (!already) setSelection([node.id]);
+        else { state.selectedNodeId = node.id; state.selectedEdgeId = null; renderNodes(); renderMultiBar(); renderInspector(); }
+      }
       const startX = event.clientX;
       const startY = event.clientY;
       const originX = node.x;
       const originY = node.y;
       let moved = false;
       const target = el;
+      const dragIds = selectedIds().slice();
+      const origins = {};
+      for (const id of dragIds) { const n = state.flow.nodes.find((x) => x.id === id); if (n) origins[id] = { x: n.x, y: n.y }; }
       const onMove = (ev) => {
         const dx = (ev.clientX - startX) / state.scale;
         const dy = (ev.clientY - startY) / state.scale;
         if (Math.abs(dx) > 2 || Math.abs(dy) > 2) moved = true;
         if (!moved) return;
-        node.x = Math.max(0, Math.min(CANVAS_W - NODE_W, originX + dx));
-        node.y = Math.max(0, Math.min(CANVAS_H - NODE_H, originY + dy));
-        target.style.left = node.x + 'px';
-        target.style.top = node.y + 'px';
+        for (const id of dragIds) {
+          const n = state.flow.nodes.find((x) => x.id === id);
+          const o = origins[id];
+          if (!n || !o) continue;
+          n.x = Math.max(0, Math.min(CANVAS_W - NODE_W, o.x + dx));
+          n.y = Math.max(0, Math.min(CANVAS_H - NODE_H, o.y + dy));
+          const elx = document.querySelector(`.node[data-id="${id}"]`);
+          if (elx) { elx.style.left = n.x + 'px'; elx.style.top = n.y + 'px'; }
+        }
         renderEdges();
       };
       const onUp = () => {
@@ -1932,10 +2253,35 @@
     $('#dirtyBadge').classList.remove('hidden');
   }
 
+  function openVersions() {
+    const flow = state.flow;
+    if (state.dirty || !flow.id) { toast('请先保存当前草稿'); return; }
+    const versions = flow.versions || [{number:1}];
+    const active = flow.versions ? flow.activeVersion : 1;
+    openModal(`<div class="modal-head"><h2>流程版本</h2><button class="modal-close" data-close>×</button></div>
+      <p>当前启用：${active ? '版本 ' + active : '尚未启用'}。试跑使用草稿。</p>
+      <button class="button primary" id="publishDraft">启用已保存的草稿</button>
+      ${versions.filter(v => v.number !== active).map(v => `<button class="button" data-version="${v.number}">切回版本 ${v.number}</button>`).join('')}`);
+    async function activate(version) {
+      try {
+        const data = await api('/api/flows/' + encodeURIComponent(flow.id) + '/versions', {
+          method:'POST', body:JSON.stringify({expected:flow.updatedAt, version}),
+        });
+        const index = state.flows.findIndex(item => item.id === flow.id);
+        state.flows[index] = data.flow;
+        state.flow = clone(data.flow);
+        closeModal(); renderTopbar(); toast('已启用版本 ' + data.flow.activeVersion);
+      } catch (error) { toast(error.message); }
+    }
+    $('#publishDraft').onclick = () => activate(null);
+    $$('[data-version]').forEach(btn => { btn.onclick = () => activate(Number(btn.dataset.version)); });
+  }
+
   async function saveFlow() {
     if (!state.flow) return;
     try {
       const payload = {
+        expected: state.flow.updatedAt,
         name: $('#flowNameInput').value.trim() || '未命名流程',
         desc: state.flow.desc || '',
         tag: state.flow.tag || '',
@@ -1968,34 +2314,68 @@
 
   function openRunPicker(flow) {
     if (flow && (!state.flow || state.flow.id !== flow.id)) openFlow(flow.id);
-    const targetFlow = state.flow || flow;
+    const targetFlow = flow || state.flow;
     if (!targetFlow) return;
     const cases = state.cases || [];
+    if (!cases.length) {
+      // 没有案例库时，直接用临时空案例试跑，不弹选择框
+      closeModal();
+      executeRun(targetFlow, null, { caseNo: '试跑-临时案例', insured: '', place: '', claimType: '', caseType: '', holder: '', agent: '', policy: {}, invoices: [] });
+      return;
+    }
     openModal(`
       <div class="modal-head">
         <div><span class="eyebrow">RUN WITH CASE</span><h2>选择一个案例运行</h2></div>
         <button class="modal-close" data-close>×</button>
       </div>
       <p class="modal-desc">用演练案例跑一遍流程，看看每一步的判断和结论。不会写入任何真实系统。</p>
+      ${cases.length ? '<button class="button" id="batchTrial">试跑全部演练案例</button>' : ''}
       <div class="run-picker">
         ${cases.map((c) => `<button class="run-case" data-case-id="${escapeHtml(c.id)}">
           <span class="case-main"><strong>${escapeHtml(c.name)}</strong><span>${escapeHtml(c.brief || '')}</span></span>
           <span class="case-tag tag" style="background:${(TAG_COLOR[c.tag] || '#74768f')}14;color:${TAG_COLOR[c.tag] || '#74768f'}">${escapeHtml(c.tag || '案例')}</span>
         </button>`).join('') || '<div class="recent-empty">案例库是空的</div>'}
       </div>`);
+    const batch = $('#batchTrial');
+    if (batch) batch.onclick = () => runTrialBatch(clone(targetFlow), cases.slice());
     $$('.run-case').forEach((btn) => btn.addEventListener('click', () => {
       closeModal();
       executeRun(targetFlow, btn.dataset.caseId);
     }));
   }
 
-  async function executeRun(flow, caseId) {
+  async function runTrialBatch(flow, cases) {
+    const box = openModal('<div class="modal-head"><h2>批量试跑</h2><button class="modal-close" data-close>×</button></div><p id="batchProgress" role="status"></p><ol id="batchResults"></ol>');
+    const progress = box.querySelector('#batchProgress');
+    const results = box.querySelector('#batchResults');
+    let attention = 0;
+    for (const [index, sample] of cases.entries()) {
+      progress.textContent = `正在处理 ${index + 1}/${cases.length} · ${sample.name}`;
+      const row = document.createElement('li');
+      try {
+        const {run} = await api('/api/runs', {method:'POST', body:JSON.stringify({flow, caseId:sample.id})});
+        const issues = (run.issues || []).map(issue => issue.text);
+        const review = run.status !== 'done' || issues.length > 0;
+        if (review) attention++;
+        const status = run.status === 'paused' ? '待确认' : run.verdict?.title || run.status;
+        row.textContent = [sample.name, status, ...issues].join(' · ');
+      } catch (error) {
+        attention++;
+        row.textContent = sample.name + ' · 试跑失败 · ' + error.message;
+      }
+      results.append(row);
+    }
+    progress.textContent = `已处理 ${cases.length} 个案例，${attention} 个需要关注`;
+    refreshRecent();
+  }
+
+  async function executeRun(flow, caseId, caseData) {
     if (!flow.nodes.length) { toast('流程里还没有节点'); return; }
     state.run = null;
     $('#runDock').classList.remove('hidden');
     $('#runDock').innerHTML = `<div class="run-head"><span class="run-state-dot running"></span><span class="run-title">正在运行…</span><span class="run-sub">${escapeHtml(flow.name)}</span></div><div class="run-body"><div class="run-steps"><div class="run-empty">准备中…</div></div><div class="run-detail"><div class="run-empty">正在执行节点</div></div></div>`;
     try {
-      const data = await api('/api/runs', { method: 'POST', body: JSON.stringify({ flow, caseId }) });
+      const data = await api('/api/runs', { method: 'POST', body: JSON.stringify({ flow, caseId, case: caseData || undefined }) });
       state.run = data.run;
       state.activeStepIndex = Math.max(0, data.run.steps.length - 1);
       renderRunDock();
@@ -2034,6 +2414,44 @@
     renderInspector();
   }
 
+  function buildSkillDetail(step) {
+    const fields = step.fields || [];
+    const get = (label) => { const f = fields.find((x) => x.label === label); return f && f.value != null ? String(f.value) : ''; };
+    const splitJob = (raw) => { const s = String(raw || ''); const i = s.indexOf('工作单位'); if (i >= 0) return [s.slice(0, i).replace(/[　\s]+$/, ''), s.slice(i).replace(/^工作单位[：:]?/, '')]; return [s, '']; };
+    const jobClaim = splitJob(get('职业（理赔层）'))[0];
+    const [jobPolicy, unitPolicy] = splitJob(get('保单层-职业'));
+    const mismatch = String(get('职业是否一致')).indexOf('否') === 0;
+    const norm = (v) => String(v || '').replace(/\s/g, '').replace(/^\d+--?/, '').replace(/（[^）]*）/g, '');
+    const rows = [
+      ['姓名', get('被保人姓名') || get('保单层-被保人'), get('保单层-被保人'), false],
+      ['身份证号', get('身份证号'), get('保单层-证件号'), false],
+      ['证件有效期', get('证件有效期'), get('保单层-证件有效期'), false],
+      ['职业', jobClaim, jobPolicy, mismatch],
+      ['工作单位', '—', unitPolicy, false],
+      ['联系地址', get('联系地址'), '—', false],
+    ];
+    const cmpRows = rows.map(([name, left, right, bad]) => {
+      const bothHave = left && right && left !== '—' && right !== '—';
+      const diff = bad || (bothHave && norm(left) !== norm(right) && name !== '工作单位');
+      return `<tr class="${diff ? 'bad' : ''}"><td class="k">${escapeHtml(name)}</td><td>${escapeHtml(left || '—')}</td><td>${escapeHtml(right || '—')}</td></tr>`;
+    }).join('');
+    const blockImage = (text) => /自付金额|出生证明|户口本|孩子本人页|情况说明|影像/.test(String(text || ''));
+    const problems = fields.filter((f) => /^问题\d+$/.test(f.label)).map((f) => String(f.value).replace(/^[A-Za-z0-9\-]+[：:]\s*/, '')).filter((v) => !blockImage(v));
+    const pendings = fields.filter((f) => /^待核\d+$/.test(f.label)).map((f) => String(f.value).replace(/^[A-Za-z0-9\-]+[：:]\s*/, '')).filter((v) => !blockImage(v));
+    const stats = get('统计');
+    let html = `<table class="skill-compare"><thead><tr><th>字段</th><th>理赔层</th><th>保单层</th></tr></thead><tbody>${cmpRows}</tbody></table>`;
+    if (problems.length) {
+      html += '<div class="skill-problems"><h5>发现的问题</h5>' + problems.map((p, i) => `<p class="bad-line">问题${i + 1}：${escapeHtml(p)}</p>`).join('') + '</div>';
+    } else {
+      html += '<div class="skill-problems"><h5>发现的问题</h5><p>未发现问题</p></div>';
+    }
+    if (pendings.length) {
+      html += '<div class="skill-problems"><h5>待人工确认</h5>' + pendings.map((p, i) => `<p>待确认${i + 1}：${escapeHtml(p)}</p>`).join('') + '</div>';
+    }
+    if (stats) html += `<p class="detail-summary">${escapeHtml(stats)}</p>`;
+    return html;
+  }
+
   function renderRunDock() {
     const run = state.run;
     if (!run) return;
@@ -2048,7 +2466,9 @@
     const step = run.steps[state.activeStepIndex];
     let detail = '<div class="run-empty">点左边任意一步查看详细结果</div>';
     if (step) {
-      const fields = (step.fields || []).map((f) => `<dt>${escapeHtml(f.label)}</dt><dd class="${f.state || ''}">${escapeHtml(f.value == null ? '' : f.value)}</dd>`).join('');
+      const isSkill = (step.fields || []).some((f) => /^问题\d+$/.test(f.label) || f.label === '职业是否一致' || f.label === '立案号');
+      const skillHtml = isSkill ? buildSkillDetail(step) : '';
+      const fields = (step.fields || []).filter((f) => !isSkill).map((f) => `<dt>${escapeHtml(f.label)}</dt><dd class="${f.state || ''}">${escapeHtml(f.value == null ? '' : f.value)}</dd>`).join('');
       const issues = (step.issues || []).map((x) => `<li>${escapeHtml(x)}</li>`).join('');
       const checklist = step.output && Array.isArray(step.output.checklist) && step.output.checklist.length
         ? `<div class="note-box"><strong>确认清单</strong><br/>${step.output.checklist.map((x) => '· ' + escapeHtml(x)).join('<br/>')}</div>` : '';
@@ -2057,18 +2477,31 @@
       detail = `
         <h4>${escapeHtml(step.title)} <span class="node-chip ${statusClass(step.status)}">${escapeHtml(STATUS_TEXT[step.status] || step.status)}</span></h4>
         <p class="detail-summary">${escapeHtml(step.summary || '')}</p>
+        ${skillHtml}
         ${fields ? `<dl class="kv-list">${fields}</dl>` : ''}
         ${issues ? `<div class="issue-box"><h5>发现的问题</h5><ul>${issues}</ul></div>` : ''}
         ${step.note ? `<div class="note-box">${escapeHtml(step.note)}</div>` : ''}
         ${checklist}
         ${clipboard}`;
     }
+    const doneSteps = run.steps.filter((s) => s.status === 'done');
+    const keyStep = run.steps.filter((s) => (s.title || '').indexOf('信息对比') >= 0).pop();
+    const keyFields = keyStep ? (keyStep.fields || []).filter((f) => f.label !== '原始输出') : [];
+    const summaryCard = `<div class="note-box" style="margin-bottom:12px">
+      <strong>本次试跑结果</strong><br/>
+      案件：${escapeHtml(run.caseName || '未指定')}　状态：${escapeHtml(statusText)}　完成 ${doneSteps.length}/${run.steps.length} 步${run.issues.length ? '　问题 ' + run.issues.length + ' 项' : ''}
+      ${keyFields.length ? '<br/>' + keyFields.map((f) => escapeHtml(f.label) + '：' + escapeHtml(f.value == null ? '' : f.value)).join('　') : ''}
+      ${run.verdict && run.verdict.text ? '<br/>建议：' + escapeHtml(run.verdict.text) : ''}
+    </div>`;
     const verdict = run.verdict ? `<div class="verdict ${run.verdict.level}"><strong>${escapeHtml(run.verdict.title)}</strong>${escapeHtml(run.verdict.text)}</div>` : '';
+    const expanded = run.status === 'paused' && state.dockExpanded !== false;
+    dock.classList.toggle('dock-expanded', expanded);
     dock.innerHTML = `
       <div class="run-head">
         <span class="run-state-dot ${RUN_DOT[run.status] || ''}"></span>
         <span class="run-title">${statusText}</span>
         <span class="run-sub">${escapeHtml(run.flowName)} · ${escapeHtml(run.caseName)}${run.issues.length ? ' · ' + run.issues.length + ' 项问题' : ''}</span>
+        <button class="dock-toggle" id="runDockToggle" title="收起/展开">${expanded ? '▼' : '▲'}</button>
         <span class="run-head-actions">
           ${run.status === 'paused' ? `<button class="button primary small" id="runContinueBtn">继续执行</button><button class="button small" id="runSkipBtn">跳过确认</button>` : ''}
           <button class="button small" id="closeRunBtn">关闭</button>
@@ -2076,12 +2509,17 @@
       </div>
       <div class="run-body">
         <div class="run-steps">${stepsHtml}</div>
-        <div class="run-detail">${detail}${verdict}</div>
+        <div class="run-detail">${summaryCard}${detail}${verdict}</div>
       </div>`;
     $$('.run-step').forEach((el) => el.addEventListener('click', () => {
       state.activeStepIndex = Number(el.dataset.step);
       renderRunDock();
     }));
+    const dockToggle = $('#runDockToggle');
+    if (dockToggle) dockToggle.addEventListener('click', () => {
+      state.dockExpanded = !(run.status === 'paused' && state.dockExpanded !== false);
+      renderRunDock();
+    });
     const closeBtn = $('#closeRunBtn');
     if (closeBtn) closeBtn.addEventListener('click', closeRun);
     const cont = $('#runContinueBtn');
@@ -2403,29 +2841,52 @@
   }
 
   function openCapabilities() {
+    location.hash = '#/tools';
+  }
+
+  function renderCapabilities(box) {
     const caps = state.capabilities || [];
-    openModal(`
-      <div class="modal-head"><div><span class="eyebrow">EXISTING TOOLS</span><h2>能力接入</h2></div><button class="modal-close" data-close>×</button></div>
-      <p class="modal-desc">这些是工作区里已经做好的能力。当前平台先用案例跑通流程，实时读取、OCR、台账写入会逐步接到对应节点上。</p>
+    box.innerHTML = `<h1>工具与能力</h1>
       <div class="cap-list">
         ${caps.map((cap) => {
           const ready = cap.exists;
           const connected = cap.name.includes('职业代码');
-          return `<div class="cap-item">
+          return `<div class="cap-item" data-cap-name="${escapeHtml(cap.name)}">
             <span class="cap-status ${ready ? 'on' : 'off'}"></span>
             <div class="cap-main"><strong>${escapeHtml(cap.name)}</strong><span>${escapeHtml(cap.detail)} · ${escapeHtml(cap.file)}</span></div>
             <span class="cap-tag ${ready ? '' : 'miss'}">${ready ? (connected ? '已接入' : '已安装') : '未找到'}</span>
           </div>`;
-        }).join('')}
+        }).join('') || '<p>暂无工具与能力。</p>'}
       </div>
-      <div class="modal-actions"><button class="button" id="capSettingsBtn">接口设置</button><button class="button primary" data-close>知道了</button></div>`, 'wide');
-    document.querySelector('#capSettingsBtn').addEventListener('click', () => { closeModal(); openSettings(); });
-  }
+`;
+      bindCapabilityMenus(box);
+}
 
   /* ------------------------------------------------------------ 首页交互 */
 
+  function bindCapabilityMenus(box) {
+    $$('.cap-item', box).forEach((el) => {
+      const name = el.dataset.capName || '';
+      const cap = (state.capabilities || []).find((c) => c.name === name && c.skillId);
+      if (!cap) return;
+      el.addEventListener('contextmenu', (event) => skillMenu(event, cap.skillId, cap.name));
+    });
+  }
+
   function bindHomeView() {
-    $('#brandBtn').addEventListener('click', () => { if (state.view !== 'home') goHome(); });
+    $('#deskTask').onclick = () => { if (state.view === 'desk') $('#deskGoal').focus(); else goHome(); };
+    $('#deskLibrary').onclick = openFlowLibrary;
+    $('#deskTools').onclick = openCapabilities;
+    $('#deskModules')?.addEventListener('click', () => { location.hash = '#/modules'; });
+    $('#deskCreate').onclick = openNewFlow;
+    $('#deskHistory').onclick = openAgent;
+    $('#deskForm').onsubmit = event => {
+      event.preventDefault();
+      const goal = $('#deskGoal').value.trim();
+      if (goal) $('#agentGoal').value = goal;
+      openAgent();
+    };
+    $('#brandBtn').addEventListener('click', () => { if (state.view !== 'desk') goHome(); });
     const addButton = $('#addModuleBtn');
     if (addButton) addButton.addEventListener('click', openModuleCreator);
     $('#homeView').addEventListener('click', (event) => {
@@ -2550,6 +3011,23 @@
     $('#autoLayoutBtn').addEventListener('click', autoLayout);
 
     const scroll = $('#canvasScroll');
+    scroll.addEventListener('dragover', (event) => {
+      if (!event.dataTransfer.types.includes('application/x-workflow-node')) return;
+      event.preventDefault();
+      event.dataTransfer.dropEffect = 'copy';
+    });
+    scroll.addEventListener('drop', (event) => {
+      const type = event.dataTransfer.getData('application/x-workflow-node');
+      if (!Object.hasOwn(state.byType, type)) return;
+      event.preventDefault();
+      const bounds = $('#canvas').getBoundingClientRect();
+      const x = (event.clientX - bounds.left) / state.scale - NODE_W / 2;
+      const y = (event.clientY - bounds.top) / state.scale - NODE_H / 2;
+      addNode(type, {
+        x: Math.round(Math.max(0, Math.min(CANVAS_W - NODE_W, x))),
+        y: Math.round(Math.max(0, Math.min(CANVAS_H - NODE_H, y))),
+      });
+    });
     scroll.addEventListener('pointerdown', (event) => {
       if (event.target.closest('.node') || event.target.closest('.edge-group')) return;
       if (event.button !== 0) return;
@@ -2617,6 +3095,7 @@
   /* ------------------------------------------------------------ 启动 */
 
   async function boot() {
+    initMarquee();
     bindHomeView();
     bindBuilder();
     bindAgent();
