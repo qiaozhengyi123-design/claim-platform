@@ -1,18 +1,18 @@
 /* 自动理赔搭建平台 · 样式 */
 :root {
-  --bg: #f4f5fb;
+  --bg: #f2f6f4;
   --panel: #ffffff;
-  --panel-soft: #fafaff;
-  --ink: #1e2038;
-  --ink-soft: #3d405c;
-  --muted: #74768f;
-  --muted-2: #9a9cb2;
-  --line: #e7e8f3;
-  --line-strong: #d8d9ea;
-  --primary: #5b54e8;
-  --primary-deep: #4a43d4;
-  --primary-soft: #edecff;
-  --primary-softer: #f6f5ff;
+  --panel-soft: #f7faf9;
+  --ink: #16241f;
+  --ink-soft: #344b44;
+  --muted: #70827c;
+  --muted-2: #9aaba4;
+  --line: #e3eae6;
+  --line-strong: #d3ddd8;
+  --primary: #17675e;
+  --primary-deep: #0f534b;
+  --primary-soft: #e2f2ed;
+  --primary-softer: #f1f8f5;
   --green: #16936c;
   --green-soft: #e8f7f1;
   --amber: #b4770f;
@@ -678,3 +678,101 @@ button { cursor: pointer; }
 .dock-toggle:hover { color: #fff; background: #5b54e8; border-color: #5b54e8; }
 .dock-toggle:hover { color: var(--primary); border-color: #c8c5f5; }
 .run-dock.dock-expanded { position: absolute; left: 0; right: 0; top: 54px; bottom: 0; max-height: none; min-height: 0; z-index: 35; box-shadow: 0 -12px 30px rgba(30,32,56,.12); }
+
+/* 流程编辑区 */
+#builderView {
+  grid-template-columns: clamp(195px, 18vw, 248px) minmax(0, 1fr) clamp(232px, 23vw, 310px);
+}
+#builderView .builder-panels { display: none; }
+#builderView .palette-head { padding: 19px 16px 14px; border-bottom: 1px solid var(--line); }
+#builderView .palette-scroll { padding: 3px 12px 16px; }
+#builderView .palette-group { padding-bottom: 3px; border-bottom: 1px solid var(--line); }
+#builderView .palette-group-title {
+  margin: 0;
+  padding: 12px 4px;
+  color: var(--ink-soft);
+  cursor: pointer;
+  font-size: 12px;
+  letter-spacing: 0;
+}
+#builderView .palette-group-title small { float: right; color: var(--muted); font-size: 11px; font-weight: 400; }
+#builderView .palette-item { padding: 7px 5px; }
+#builderView .canvas-shell { background: #f5f8f8; }
+#builderView .flow-name-input { min-width: 0; }
+#builderView .canvas-tools { gap: 3px; }
+#builderView #autoLayoutBtn { margin-right: 5px; color: var(--ink-soft); white-space: nowrap; }
+#builderView .node { box-shadow: 0 2px 5px rgba(25, 47, 44, .06); }
+#builderView .node.selected { box-shadow: 0 0 0 2px rgba(17, 104, 92, .18); }
+#builderView .inspector { display: block; }
+#builderView .inspector-empty details summary { cursor: pointer; color: var(--primary); }
+
+/* Agent 任务编辑区 */
+#agentView { max-width: 940px; padding: 36px clamp(16px, 4vw, 48px) 64px; }
+#agentView .agent-head { margin-bottom: 20px; }
+#agentView .agent-head h1 { margin: 0; font-size: clamp(25px, 3vw, 32px); letter-spacing: -.035em; }
+#agentView .agent-compose, #agentView .agent-task { padding: clamp(16px, 2.5vw, 26px); box-shadow: none; }
+#agentView .agent-compose-label { display: block; margin-bottom: 10px; font-size: 16px; font-weight: 650; }
+#agentView .agent-compose textarea { display: block; min-height: 104px; background: #fbfcfc; font-size: 14px; }
+#agentView .agent-image-preview:not(:empty) { margin-top: 10px; }
+#agentView .agent-attach-btn { min-height: 32px; color: var(--ink-soft); font-size: 12px; }
+#agentView .agent-options, #agentView .agent-diagnostics { margin-top: 18px; border-top: 1px solid var(--line); }
+#agentView .agent-options > summary, #agentView .agent-diagnostics > summary {
+  width: fit-content;
+  max-width: 100%;
+  padding: 11px 0 0;
+  color: var(--ink-soft);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+#agentView .agent-options[open] > summary, #agentView .agent-diagnostics[open] > summary { color: var(--primary); }
+#agentView .agent-schedule-row { flex-wrap: wrap; margin-top: 12px; }
+#agentView .agent-long-option { margin: 10px 0; }
+#agentView .agent-product-bar { margin: 12px 0; }
+#agentView .agent-product-bar span { white-space: normal; }
+#agentView .agent-current:empty { display: none; }
+#agentView .agent-step-log { margin-top: 12px; }
+#agentView .agent-step-log > summary { color: var(--ink-soft); font-size: 12px; cursor: pointer; }
+#agentView .agent-step-log .agent-steps { margin-top: 8px; }
+#agentView .agent-actions { flex-wrap: wrap; }
+#agentView .agent-answer, #agentView .agent-goal, #agentView .step-main { overflow-wrap: anywhere; }
+#agentView .agent-history-head h2 { margin-right: 0; }
+#agentView #agentHistoryCount { margin-right: auto; color: var(--muted); font-variant-numeric: tabular-nums; }
+#agentView .agent-history-tools { flex-direction: row; }
+#agentView .agent-empty { padding: 22px; border: 1px solid var(--line); background: var(--surface); }
+
+@media (max-width: 900px) {
+  #builderView {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+    min-height: 380px;
+  }
+  #builderView .builder-panels {
+    display: flex;
+    gap: 5px;
+    padding: 7px 12px;
+    background: var(--surface);
+    border-bottom: 1px solid var(--line);
+  }
+  #builderView .builder-panels button {
+    padding: 5px 14px;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--ink-soft);
+    font-size: 13px;
+  }
+  #builderView .builder-panels [aria-pressed="true"] { background: var(--primary-soft); color: var(--primary); font-weight: 650; }
+  #builderView:not([data-panel="palette"]) .palette,
+  #builderView:not([data-panel="inspector"]) .inspector,
+  #builderView:not([data-panel="canvas"]) .canvas-shell { display: none; }
+  #builderView .canvas-toolbar { padding: 0 10px; gap: 5px; }
+}
+@media (max-width: 520px) {
+  #builderView .canvas-toolbar { height: auto; min-height: 56px; flex-wrap: wrap; padding: 7px 12px; }
+  #builderView .flow-title-wrap { flex-basis: 100%; }
+  #builderView .flow-name-input { padding-left: 0; }
+  #builderView .multi-bar { top: 95px; }
+  #agentView { padding-top: 22px; }
+  #agentView .agent-history-head { row-gap: 10px; }
+}

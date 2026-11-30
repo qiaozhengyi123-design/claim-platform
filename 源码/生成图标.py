@@ -27,9 +27,9 @@ x = (SIZE - (bbox[2] - bbox[0])) / 2 - bbox[0]
 y = (SIZE - (bbox[3] - bbox[1])) / 2 - bbox[1] - 8
 draw.text((x, y), text, font=font, fill=(255, 255, 255, 255))
 
-image.save(r"C:\Users\qzy\Desktop\工作区\理赔助手\自动理赔平台\源码\平台图标.png")
+image.save(r"C:\Users\qzy\Desktop\智能体平台总工作区\工作区\理赔助手\自动理赔平台\源码\平台图标.png")
 image.save(
-    r"C:\Users\qzy\Desktop\工作区\理赔助手\自动理赔平台\源码\平台图标.ico",
+    r"C:\Users\qzy\Desktop\智能体平台总工作区\工作区\理赔助手\自动理赔平台\源码\平台图标.ico",
     sizes=[(256, 256), (128, 128), (64, 64), (48, 48), (32, 32), (16, 16)],
 )
 print("icon ok")

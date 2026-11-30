@@ -50,8 +50,8 @@
 
   const STATUS_TEXT = { done: '完成', warning: '有问题', error: '出错', skipped: '跳过', waiting: '待确认', running: '进行中' };
   const RUN_DOT = { running: 'running', paused: 'paused', done: 'done', blocked: 'blocked', error: 'error' };
-  const TAG_COLOR = { 标准: '#6558e8', 快速: '#2f7de1', 影像: '#b27418', 风险: '#c94f6a', 普通: '#6558e8', 简易: '#1f9c76' };
-  const MODULE_CHAT_KEY = 'claims-module-chats-v1';
+  const TAG_COLOR = { 标准: '#17675e', 快速: '#2f6fb3', 影像: '#a86f1a', 风险: '#b84e63', 普通: '#17675e', 简易: '#1f8a68' };
+
 
   const state = {
     catalog: [],
@@ -59,12 +59,6 @@
     flows: [],
     templates: [],
     cases: [],
-    modules: [],
-    moduleChats: {},
-    pendingImages: [],
-    chatPending: false,
-    chatPendingModuleId: null,
-    chatPendingLabel: '',
     agentTasks: [],
     agentHistoryQuery: '',
     agentHistoryStatus: '',
@@ -75,12 +69,7 @@
     capabilities: [],
     recentRuns: [],
     flow: null,
-    view: 'home',
-    moduleId: null,
-    dragModuleId: null,
-    dragOverId: null,
-    dragAfter: false,
-    suppressModuleClick: false,
+    view: 'desk',
     selectedNodeId: null,
     selectedEdgeId: null,
     dirty: false,
@@ -92,7 +81,7 @@
     pan: null,
     seq: 0,
   };
-  state.moduleChats = loadModuleChats();
+
 
   /* ------------------------------------------------------------ 通用 */
 
@@ -122,6 +111,7 @@
   function relTime(iso) {
     if (!iso) return '—';
     const diff = Date.now() - new Date(iso).getTime();
+    if (!Number.isFinite(diff)) return '—';
     if (diff < 60 * 1000) return '刚刚';
     if (diff < 3600 * 1000) return Math.floor(diff / 60000) + ' 分钟前';
     if (diff < 86400 * 1000) return Math.floor(diff / 3600000) + ' 小时前';
@@ -133,31 +123,8 @@
   }
   function clone(value) { return JSON.parse(JSON.stringify(value)); }
 
-  /* ------------------------------------------------------------ 模块工作台 */
+  /* ------------------------------------------------------------ 图片压缩 */
 
-  const STATUS_DOT = { '已接入': '#21a37a', '进行中': '#b77a1f', '待接入': '#a9aab4' };
-
-  function moduleStatusClass(status) {
-    return status === '已接入' ? 'ok' : status === '进行中' ? 'doing' : 'todo';
-  }
-  function moduleChar(name) {
-    return (name || '模').slice(0, 1);
-  }
-  function moduleDot(status) {
-    return STATUS_DOT[status] || STATUS_DOT['待接入'];
-  }
-
-  function loadModuleChats() {
-    try {
-      const data = JSON.parse(localStorage.getItem(MODULE_CHAT_KEY));
-      return data && typeof data === 'object' ? data : {};
-    } catch (error) {
-      return {};
-    }
-  }
-  function saveModuleChats() {
-    try { localStorage.setItem(MODULE_CHAT_KEY, JSON.stringify(state.moduleChats)); } catch (error) { /* ignore */ }
-  }
   function compressChatImage(file) {
     return new Promise((resolve, reject) => {
       const reader = new FileReader();
@@ -182,340 +149,6 @@
       reader.readAsDataURL(file);
     });
   }
-  async function addChatImages(files) {
-    const list = Array.from(files || []).filter((file) => file && /^image\//.test(file.type));
-    if (!list.length) return;
-    const room = 3 - state.pendingImages.length;
-    if (room <= 0) { toast('一次最多发 3 张图片'); return; }
-    try {
-      const images = await Promise.all(list.slice(0, room).map(compressChatImage));
-      state.pendingImages.push(...images);
-      renderChatAttachments();
-    } catch (error) {
-      toast('图片读取失败：' + error.message);
-    }
-  }
-  function renderChatAttachments() {
-    const box = $('#chatAttachments');
-    if (!box) return;
-    box.innerHTML = state.pendingImages.map((image, index) => `
-      <div class="chat-attach-item">
-        <img src="${image.dataUrl}" alt="待发送图片" />
-        <button type="button" data-remove-image="${index}" title="移除">×</button>
-      </div>`).join('');
-    box.classList.toggle('has-items', state.pendingImages.length > 0);
-    $$('[data-remove-image]', box).forEach((btn) => btn.addEventListener('click', () => {
-      state.pendingImages.splice(Number(btn.dataset.removeImage), 1);
-      renderChatAttachments();
-    }));
-  }
-  function ensureModuleChat(mod) {
-    const coordinator = /总经理|总控|总管/.test(mod.name || '');
-    if (!Array.isArray(state.moduleChats[mod.id])) {
-      state.moduleChats[mod.id] = [{
-        role: 'system',
-        text: coordinator
-          ? `我是平台总控「${mod.name}」，可以读取所有模块、改模块进度、跑流程。你可以说：汇总所有模块、把影像与票据进度改成 60%、跑一遍标准流程。`
-          : `我是「${mod.name}」的调试助手。不会用就直接问：这个模块怎么用？现在卡在哪？下一步先改什么？`,
-      }];
-    } else if (coordinator && state.moduleChats[mod.id][0] && state.moduleChats[mod.id][0].role === 'system' && !state.moduleChats[mod.id][0].text.includes('总控')) {
-      state.moduleChats[mod.id][0].text = `我是平台总控「${mod.name}」，可以读取所有模块、改模块进度、跑流程。你可以说：汇总所有模块、把影像与票据进度改成 60%、跑一遍标准流程。`;
-    }
-    if (coordinator) {
-      const cleaned = state.moduleChats[mod.id].filter((msg) => !(msg.role === 'assistant' && /调不动|扫不了|工具只够|权限不够|硬盘文件|只能看总经理|只能看自己的资料|没法代填/.test(msg.text || '')));
-      if (cleaned.length !== state.moduleChats[mod.id].length) state.moduleChats[mod.id] = cleaned;
-    }
-    return state.moduleChats[mod.id];
-  }
-  function renderModuleChat(mod) {
-    const log = $('#moduleChatLog');
-    if (!log) return;
-    const chat = ensureModuleChat(mod);
-    const pending = state.chatPending && state.chatPendingModuleId === mod.id;
-    const expanded = chat.length > 3 || chat.some((msg) => Array.isArray(msg.images) && msg.images.length);
-    log.classList.toggle('expanded', expanded);
-    log.innerHTML = chat.map((msg) => {
-      if (msg.role === 'system') return `<div class="chat-msg system">${escapeHtml(msg.text)}</div>`;
-      const message = msg.role === 'assistant' ? cleanChatText(msg.text) : msg.text;
-      const imageHtml = (msg.images || []).map((image) => `<a class="chat-image" href="${escapeHtml(image.url)}" target="_blank" rel="noopener"><img src="${escapeHtml(image.url)}" alt="图片" /></a>`).join('');
-      return `<div class="chat-msg ${msg.role}">${imageHtml ? `<div class="chat-images">${imageHtml}</div>` : ''}<div class="chat-bubble">${escapeHtml(message)}</div></div>`;
-    }).join('') + (pending ? `<div class="chat-msg assistant"><div class="chat-bubble pending">${escapeHtml(state.chatPendingLabel || '正在想…')}</div></div>` : '');
-    log.scrollTop = log.scrollHeight;
-    const send = $('#moduleChatSend');
-    if (send) {
-      send.disabled = state.chatPending;
-      send.textContent = state.chatPending ? '…' : '发送';
-    }
-  }
-  function bindModuleChat(mod) {
-    const send = $('#moduleChatSend');
-    const input = $('#moduleChatInput');
-    const fileInput = $('#moduleChatFile');
-    const attach = $('#moduleChatAttach');
-    if (send) send.addEventListener('click', () => sendModuleChat(mod));
-    if (attach && fileInput) {
-      attach.addEventListener('click', () => fileInput.click());
-      fileInput.addEventListener('change', () => {
-        addChatImages(fileInput.files);
-        fileInput.value = '';
-      });
-    }
-    if (input) {
-      input.addEventListener('keydown', (event) => {
-        if (event.key === 'Enter' && !event.shiftKey) {
-          event.preventDefault();
-          sendModuleChat(mod);
-        }
-      });
-      input.addEventListener('paste', (event) => {
-        const files = Array.from((event.clipboardData && event.clipboardData.items) || [])
-          .filter((item) => item.type.startsWith('image/'))
-          .map((item) => item.getAsFile())
-          .filter(Boolean);
-        if (files.length) {
-          event.preventDefault();
-          addChatImages(files);
-        }
-      });
-    }
-    const card = $('.module-chat');
-    if (card) {
-      card.addEventListener('dragover', (event) => {
-        const types = (event.dataTransfer && event.dataTransfer.types) || [];
-        if (Array.from(types).includes('Files')) {
-          event.preventDefault();
-          card.classList.add('drag-over');
-        }
-      });
-      card.addEventListener('dragleave', (event) => {
-        if (!card.contains(event.relatedTarget)) card.classList.remove('drag-over');
-      });
-      card.addEventListener('drop', (event) => {
-        const files = Array.from((event.dataTransfer && event.dataTransfer.files) || []).filter((file) => file.type.startsWith('image/'));
-        if (files.length) {
-          event.preventDefault();
-          addChatImages(files);
-        }
-        card.classList.remove('drag-over');
-      });
-    }
-    $$('.chat-quick [data-quick]').forEach((btn) => btn.addEventListener('click', () => {
-      if (input) input.value = btn.dataset.quick;
-      sendModuleChat(mod);
-    }));
-    renderChatAttachments();
-  }
-  async function sendModuleChat(mod) {
-    if (state.chatPending) return;
-    const input = $('#moduleChatInput');
-    const typed = input ? input.value.trim() : '';
-    const images = state.pendingImages.slice();
-    if (!typed && !images.length) return;
-    const question = typed || '请看这张图片，帮我看看问题在哪。';
-    const uploaded = [];
-    if (images.length) {
-      state.chatPending = true;
-      state.chatPendingModuleId = mod.id;
-      state.chatPendingLabel = '正在上传图片…';
-      renderModuleChat(mod);
-      try {
-        for (const image of images) {
-          const data = await api('/api/chat/upload', {
-            method: 'POST',
-            body: JSON.stringify({ dataUrl: image.dataUrl, name: image.name }),
-          });
-          uploaded.push({ url: data.url, name: image.name });
-        }
-      } catch (error) {
-        state.chatPending = false;
-        state.chatPendingModuleId = null;
-        state.chatPendingLabel = '';
-        renderModuleChat(mod);
-        toast('图片上传失败：' + error.message);
-        return;
-      }
-    }
-    const chat = ensureModuleChat(mod);
-    chat.push({ role: 'me', text: question, images: uploaded });
-    if (chat.length > 60) chat.splice(0, chat.length - 60);
-    if (input) input.value = '';
-    state.pendingImages = [];
-    renderChatAttachments();
-    state.chatPending = true;
-    state.chatPendingModuleId = mod.id;
-    state.chatPendingLabel = uploaded.length ? '正在看图片…' : '正在想…';
-    saveModuleChats();
-    renderModuleChat(mod);
-    const messages = chat.filter((msg) => msg.role !== 'system').slice(-10)
-      .map((msg) => ({ role: msg.role === 'me' ? 'user' : 'assistant', content: msg.text }));
-    try {
-      const data = await api('/api/modules/' + encodeURIComponent(mod.id) + '/chat', {
-        method: 'POST',
-        body: JSON.stringify({ question, messages, images: uploaded }),
-      });
-      chat.push({ role: 'assistant', text: data.answer || '（没有返回内容）' });
-      if (Array.isArray(data.actions) && data.actions.length) {
-        chat.push({ role: 'system', text: '已执行：' + data.actions.join('；') });
-      }
-      if (data.note) chat.push({ role: 'system', text: data.note });
-    } catch (error) {
-      chat.push({ role: 'system', text: '对话失败：' + error.message });
-    } finally {
-      if (chat.length > 60) chat.splice(0, chat.length - 60);
-      state.chatPending = false;
-      state.chatPendingModuleId = null;
-      state.chatPendingLabel = '';
-      saveModuleChats();
-      if (state.moduleId === mod.id) renderModuleChat(mod);
-    }
-  }
-
-  function renderHome() {
-    const modules = state.modules || [];
-    if (!modules.length) {
-      $('#moduleList').innerHTML = '';
-      $('#moduleDetail').innerHTML = '<div class="detail-empty">还没有模块数据</div>';
-      return;
-    }
-    if (!modules.some((item) => item.id === state.moduleId)) state.moduleId = modules[0].id;
-    renderModuleList();
-    renderModuleDetail();
-  }
-
-  function renderModuleList() {
-    const modules = state.modules || [];
-    $('#moduleCount').textContent = String(modules.length);
-    $('#moduleList').innerHTML = modules.map((mod) => `
-      <button class="module-item ${mod.id === state.moduleId ? 'active' : ''}" data-module-id="${escapeHtml(mod.id)}" draggable="true" title="${escapeHtml(mod.summary || '')} · 可拖动排序">
-        <span class="mini-avatar">${escapeHtml(moduleChar(mod.name))}</span>
-        <span class="item-main">
-          <span class="item-name">${escapeHtml(mod.name)}</span>
-        </span>
-        <span class="drag-grip" title="拖动排序">⠿</span>
-      </button>`).join('');
-  }
-
-  function renderModuleDetail() {
-    const mod = (state.modules || []).find((item) => item.id === state.moduleId);
-    const box = $('#moduleDetail');
-    if (!mod) {
-      box.innerHTML = '<div class="detail-empty">选择模块，查看当前进度和整改方向</div>';
-      return;
-    }
-    const progress = Math.max(0, Math.min(100, Number(mod.progress) || 0));
-    const done = (mod.done || []).map((item) => `<li>${escapeHtml(item)}</li>`).join('');
-    const issues = (mod.issues || []).map((item) => `
-      <li><span class="level ${item.level === '高' ? 'high' : item.level === '中' ? 'mid' : 'low'}">${escapeHtml(item.level || '中')}</span><span>${escapeHtml(item.text)}</span></li>`).join('');
-    const directions = (mod.directions || []).map((item) => `<li>${escapeHtml(item)}</li>`).join('');
-    const actions = (mod.actions || []).map((action) => {
-      if (action.type === 'flow') return `<button class="small-button" data-action="open-flow" data-target="${escapeHtml(action.target || '')}">${escapeHtml(action.label)}</button>`;
-      if (action.type === 'flows') return `<button class="small-button" data-action="open-flows">${escapeHtml(action.label)}</button>`;
-      if (action.type === 'cases') return `<button class="small-button" data-action="open-cases">${escapeHtml(action.label)}</button>`;
-      return '';
-    }).join('');
-    box.innerHTML = `
-      <div class="detail-content">
-        <div class="detail-head">
-          <div class="detail-avatar">${escapeHtml(moduleChar(mod.name))}</div>
-          <div class="identity">
-            <h2>${escapeHtml(mod.name)}</h2>
-            <p>${escapeHtml(mod.summary || '')}</p>
-          </div>
-          <span class="status-pill ${moduleStatusClass(mod.status)}">● ${escapeHtml(mod.status || '待接入')}</span>
-          <button class="module-delete" data-action="delete-module" title="删除模块">${icon('trash', 15)}</button>
-        </div>
-
-        <div class="task-card">
-          <div class="task-top">
-            <span class="label">当前进度</span>
-            <span class="progress-text">${progress}%</span>
-          </div>
-          <div class="stage-line">${escapeHtml(mod.stage || '')}</div>
-          <div class="progress-track"><div class="progress-bar" style="width:${progress}%"></div></div>
-          <p class="current-line">${escapeHtml(mod.current || '')}</p>
-          <div class="task-actions">
-            <button class="small-button" data-action="edit-progress">更新进度</button>
-            ${actions}
-          </div>
-        </div>
-
-        <div class="module-chat">
-          <div class="chat-head">
-            <div>
-              <span class="label">调试对话</span>
-              <p class="chat-hint">不会用就直接问；可以点＋图、粘贴或拖入截图。</p>
-            </div>
-            <span class="chat-mode ${state.settings.key && state.settings.enabled ? 'on' : ''}" id="moduleChatMode">${state.settings.key && state.settings.enabled ? 'AI 对话' : '本地说明'}</span>
-          </div>
-          <div class="module-chat-log" id="moduleChatLog"></div>
-          <div class="chat-attachments" id="chatAttachments"></div>
-          <div class="chat-quick">
-            <button data-quick="这个模块怎么用？">怎么用</button>
-            <button data-quick="现在卡在哪？">卡在哪</button>
-            <button data-quick="下一步先改什么？">下一步</button>
-          </div>
-          <div class="chat-composer">
-            <button type="button" class="chat-attach" id="moduleChatAttach" title="发送图片">＋图</button>
-            <textarea id="moduleChatInput" rows="2" placeholder="例如：这个模块现在卡在哪？下一步先改什么？也可以直接发截图。"></textarea>
-            <button class="chat-send" id="moduleChatSend">发送</button>
-            <input type="file" id="moduleChatFile" accept="image/*" multiple hidden />
-          </div>
-        </div>
-
-        <div class="detail-grid">
-          <div class="info-card">
-            <div class="card-head"><span class="label">已完成</span><span class="card-hint">${(mod.done || []).length} 项</span></div>
-            <ul class="check-list">${done || '<li>还没有记录</li>'}</ul>
-          </div>
-          <div class="info-card">
-            <div class="card-head"><span class="label">整改建议</span><span class="card-hint">${(mod.issues || []).length} 项</span></div>
-            <ul class="issue-list">${issues || '<li>暂时没有待整改项</li>'}</ul>
-          </div>
-        </div>
-
-        <div class="info-card direction-panel">
-          <div class="card-head"><span class="label">设计方向</span><span class="card-hint">下一步</span></div>
-          <ol class="direction-list">${directions || '<li>还没有设计方向</li>'}</ol>
-        </div>
-
-        <div class="detail-foot">
-          <button class="button ghost small" data-action="open-cases">案例库</button>
-          <button class="button ghost small" data-action="open-caps">能力接入</button>
-          <span class="spacer"></span>
-          <span>演练模式，不写真实系统</span>
-        </div>
-      </div>`;
-    renderModuleChat(mod);
-    bindModuleChat(mod);
-  }
-
-  function selectModule(id) {
-    state.moduleId = id;
-    state.pendingImages = [];
-    renderModuleList();
-    renderModuleDetail();
-    $('#moduleDetail').scrollTop = 0;
-  }
-
-  async function deleteModule(id) {
-    const mod = (state.modules || []).find((item) => item.id === id);
-    if (!mod) return;
-    if (!confirm(`删除模块「${mod.name}」？`)) return;
-    try {
-      const data = await api('/api/modules/' + encodeURIComponent(id), { method: 'DELETE' });
-      state.modules = data.modules || state.modules.filter((item) => item.id !== id);
-      delete state.moduleChats[id];
-      saveModuleChats();
-      state.moduleId = state.modules[0] ? state.modules[0].id : null;
-      state.pendingImages = [];
-      renderModuleList();
-      renderModuleDetail();
-      toast('模块已删除');
-    } catch (error) {
-      toast('删除失败：' + error.message);
-    }
-  }
-
   async function reloadBootstrap() {
     const data = await api('/api/bootstrap');
     state.catalog = data.catalog;
@@ -523,7 +156,6 @@
     state.flows = data.flows || [];
     state.templates = data.templates || [];
     state.cases = data.cases || [];
-    state.modules = data.modules || [];
     state.capabilities = data.capabilities || [];
     state.recentRuns = data.recentRuns || [];
   }
@@ -630,15 +262,15 @@
 
   function renderFlowLibrary(box) {
     const flows = state.flows || [];
-    box.innerHTML = `<h1>工作流库</h1><div class="directory-actions"><button class="button small" id="flowPickCases">案例库</button>
+    box.innerHTML = `<header class="page-heading"><h1>工作流库</h1><div class="directory-actions"><button class="button small" id="flowPickCases">案例库</button>
         <button class="button small" id="flowPickTemplates">从模板开始</button>
         <button class="button small" id="flowPickAi">AI 帮我搭</button>
         <button class="button primary small" id="flowPickNew">＋ 新建流程</button>
-</div>
+</div></header>
       <div class="flow-picker">
         ${flows.length ? flows.map((flow) => `<button class="flow-pick" data-open-flow="${escapeHtml(flow.id)}">
           <span class="flow-pick-icon">${icon('layers', 16)}</span>
-          <span class="flow-pick-main"><strong>${escapeHtml(flow.name)}${flow.tag ? `<span class="tag">${escapeHtml(flow.tag)}</span>` : ''}</strong><span>${escapeHtml(flow.desc || '没有填写说明')}</span></span>
+          <span class="flow-pick-main"><strong>${escapeHtml(flow.name)}${flow.tag ? `<span class="tag">${escapeHtml(flow.tag)}</span>` : ''}</strong>${flow.desc ? `<span>${escapeHtml(flow.desc)}</span>` : ''}</span>
           <span class="flow-pick-meta">${flow.nodes.length} 节点</span>
         </button>`).join('') : '<div class="recent-empty">还没有流程，新建一条开始。</div>'}
       </div>
@@ -658,78 +290,6 @@
     $('#flowPickTemplates').onclick = openTemplates;
     $('#flowPickAi').onclick = openAi;
     $('#flowPickNew').onclick = openNewFlow;
-  }
-
-  function openModuleCreator() {
-    const box = openModal(`
-      <div class="modal-head"><div><span class="eyebrow">NEW MODULE</span><h2>添加模块</h2></div><button class="modal-close" data-close>×</button></div>
-      <p class="modal-desc">先建一个模块，再在模块里更新进度、整改和设计方向。</p>
-      <div class="field"><label>模块名称 *</label><input id="newModuleName" type="text" placeholder="例如：补件管理" /></div>
-      <div class="field"><label>一句话说明</label><input id="newModuleSummary" type="text" placeholder="这个模块负责什么" /></div>
-      <div class="field"><label>状态</label><select id="newModuleStatus">
-        <option>待接入</option><option>进行中</option><option>已接入</option>
-      </select></div>
-      <div class="field"><label>进度（0-100）</label><input id="newModuleProgress" type="number" min="0" max="100" value="0" /></div>
-      <div class="field"><label>当前阶段</label><input id="newModuleStage" type="text" value="第 1 步 / 共 1 步" /></div>
-      <div class="field"><label>当前情况</label><textarea id="newModuleCurrent" rows="2" placeholder="现在做到哪一步，卡在哪"></textarea></div>
-      <div class="modal-actions"><button class="button" data-close>取消</button><button class="button primary" id="createModuleBtn">添加</button></div>`, 'narrow');
-    setTimeout(() => box.querySelector('#newModuleName').focus(), 30);
-    box.querySelector('#createModuleBtn').addEventListener('click', async () => {
-      const name = box.querySelector('#newModuleName').value.trim();
-      if (!name) { toast('先填模块名称'); return; }
-      try {
-        const data = await api('/api/modules', {
-          method: 'POST',
-          body: JSON.stringify({
-            name,
-            summary: box.querySelector('#newModuleSummary').value.trim(),
-            status: box.querySelector('#newModuleStatus').value,
-            progress: Number(box.querySelector('#newModuleProgress').value) || 0,
-            stage: box.querySelector('#newModuleStage').value.trim(),
-            current: box.querySelector('#newModuleCurrent').value.trim(),
-          }),
-        });
-        state.modules = data.modules || [...state.modules, data.module];
-        closeModal();
-        selectModule(data.module.id);
-        toast('模块已添加');
-      } catch (error) { toast('添加失败：' + error.message); }
-    });
-  }
-
-  function openModuleEditor(id) {
-    const mod = (state.modules || []).find((item) => item.id === id);
-    if (!mod) return;
-    const box = openModal(`
-      <div class="modal-head"><div><span class="eyebrow">PROGRESS</span><h2>更新进度</h2></div><button class="modal-close" data-close>×</button></div>
-      <p class="modal-desc">只改这个模块当前的状态，不会影响流程和案例。</p>
-      <div class="field"><label>状态</label><select id="modStatus">
-        <option ${mod.status === '待接入' ? 'selected' : ''}>待接入</option>
-        <option ${mod.status === '进行中' ? 'selected' : ''}>进行中</option>
-        <option ${mod.status === '已接入' ? 'selected' : ''}>已接入</option>
-      </select></div>
-      <div class="field"><label>进度（0-100）</label><input id="modProgress" type="number" min="0" max="100" value="${Number(mod.progress) || 0}" /></div>
-      <div class="field"><label>当前阶段</label><input id="modStage" type="text" value="${escapeHtml(mod.stage || '')}" placeholder="例如：第 2 步 / 共 4 步" /></div>
-      <div class="field"><label>当前情况</label><textarea id="modCurrent" rows="3">${escapeHtml(mod.current || '')}</textarea></div>
-      <div class="modal-actions"><button class="button" data-close>取消</button><button class="button primary" id="saveModuleBtn">保存</button></div>`, 'narrow');
-    box.querySelector('#saveModuleBtn').addEventListener('click', async () => {
-      const progress = Math.max(0, Math.min(100, Number(box.querySelector('#modProgress').value) || 0));
-      const body = {
-        status: box.querySelector('#modStatus').value,
-        progress,
-        stage: box.querySelector('#modStage').value.trim(),
-        current: box.querySelector('#modCurrent').value.trim(),
-      };
-      try {
-        const data = await api('/api/modules/' + encodeURIComponent(id), { method: 'PUT', body: JSON.stringify(body) });
-        const index = state.modules.findIndex((item) => item.id === id);
-        if (index >= 0) state.modules[index] = data.module;
-        closeModal();
-        renderModuleList();
-        renderModuleDetail();
-        toast('进度已更新');
-      } catch (error) { toast('保存失败：' + error.message); }
-    });
   }
 
   /* ------------------------------------------------------------ 通用 Agent */
@@ -755,17 +315,15 @@
       const data = await api('/api/agent/product');
       const product = data.product || {};
       const brain = product.brain || {};
-      const entry = $('#agentProductEntry');
       const brainEl = $('#agentProductBrain');
       const tools = $('#agentProductTools');
-      if (entry) entry.textContent = '入口：本地 App';
       if (brainEl) {
         brainEl.textContent = brain.mode === 'dsh'
-          ? (brain.hasSession ? `大脑：DSH（复用会话${brain.warm ? '·热' : ''}）` : `大脑：DSH（新会话${brain.warm ? '·热' : ''}）`)
-          : '大脑：本地模型（DSH 接口待接）';
+          ? `DSH · ${brain.hasSession ? '复用会话' : '新会话'}${brain.warm ? ' · 已预热' : ''}`
+          : '本地模型';
         brainEl.title = brain.note || '';
       }
-      if (tools) tools.textContent = `工具：${product.toolCount || 0} 个 · 能力路由：${product.capabilities ? product.capabilities.count || 0 : 0} 条 · 任务：${product.taskCount || 0} 个`;
+      if (tools) tools.textContent = `${product.toolCount || 0} 个工具 · ${product.capabilities?.count || 0} 条能力路由`;
       const statsEl = $('#agentStatsBar');
       if (statsEl) {
         const metrics = product.metrics || {};
@@ -774,7 +332,7 @@
       }
     } catch (error) {
       const brainEl = $('#agentProductBrain');
-      if (brainEl) brainEl.textContent = '大脑：状态读取失败';
+      if (brainEl) brainEl.textContent = '模型状态读取失败';
     }
   }
   async function toggleAgentBrain() {
@@ -829,7 +387,7 @@
       if (!query) return true;
       return [task.goal, task.id, task.answer].some((value) => String(value || '').toLowerCase().includes(query));
     });
-    $('#agentHistoryCount').textContent = all.length ? `${tasks.length}/${all.length} 个` : '';
+    $('#agentHistoryCount').textContent = query || status ? `${tasks.length} / ${all.length}` : String(all.length);
     box.innerHTML = tasks.length ? tasks.map((task) => `
       <button class="agent-history-row" data-agent-id="${escapeHtml(task.id)}">
         <span class="agent-status ${agentStatusClass(task.status)}">${escapeHtml(agentStatusText(task.status))}</span>
@@ -837,7 +395,7 @@
         ${task.resumeAvailable ? '<span class="agent-child-badge">断点</span>' : ''}
         <span class="agent-history-goal">${escapeHtml(task.goal)}</span>
         <span class="agent-history-meta">${task.stepCount || 0} 步 · ${relTime(task.createdAt)}</span>
-      </button>`).join('') : `<div class="agent-empty">${all.length ? '没有匹配的任务。' : '还没有任务。上面写一个目标，点「开始执行」。'}</div>`;
+      </button>`).join('') : `<div class="agent-empty">${all.length ? '没有匹配的任务' : '暂无任务记录'}</div>`;
   }
   function taskCompareCard(task) {
     const artifacts = Array.isArray(task.artifacts) ? task.artifacts : [];
@@ -857,7 +415,7 @@
       if (rows.length < 2) { toast('至少要有两个任务才能对比'); return; }
       const options = rows.map((task) => `<option value="${escapeHtml(task.id)}">${escapeHtml(String(task.goal || task.id).slice(0, 60))} · ${escapeHtml(agentStatusText(task.status))}</option>`).join('');
       const box = openModal(`
-        <div class="modal-head"><div><span class="eyebrow">TASK COMPARE</span><h2>任务对比</h2></div><button class="modal-close" data-close>×</button></div>
+        <div class="modal-head"><div><h2>任务对比</h2></div><button class="modal-close" data-close>×</button></div>
         <p class="modal-desc">选两个任务，并排看结果、步数和产物。</p>
         <div class="task-compare-tools">
           <select id="compareA">${options}</select>
@@ -934,7 +492,7 @@
     const rows = simpleLineDiff(oldText, newText);
     const body = rows.map((row) => `<div class="agent-diff-line ${row.type}">${row.type === 'add' ? '+' : row.type === 'del' ? '-' : ' '} ${escapeHtml(row.text)}</div>`).join('');
     openModal(`
-      <div class="modal-head"><div><span class="eyebrow">RESULT DIFF</span><h2>旧结果 / 当前结果</h2></div><button class="modal-close" data-close>×</button></div>
+      <div class="modal-head"><div><h2>旧结果 / 当前结果</h2></div><button class="modal-close" data-close>×</button></div>
       <p class="modal-desc">红色是旧版有、当前没有；绿色是当前新增。</p>
       <div class="agent-diff">${body || '<div class="agent-diff-line same">两边没有文字差异。</div>'}</div>`);
   }
@@ -973,7 +531,7 @@
   async function openAgentArchive() {
     try {
       const box = openModal(`
-        <div class="modal-head"><div><span class="eyebrow">TASK ARCHIVE</span><h2>任务归档</h2></div><button class="modal-close" data-close>×</button></div>
+        <div class="modal-head"><div><h2>任务归档</h2></div><button class="modal-close" data-close>×</button></div>
         <p class="modal-desc">已归档的任务不会出现在最近任务里；恢复后会回到列表。</p>
         <div class="archive-tools">
           <input id="archiveQuery" type="search" placeholder="搜目标或编号" />
@@ -1017,12 +575,11 @@
     if (!box) return;
     const task = state.agentTask;
     if (!task) {
-      box.innerHTML = '<div class="agent-empty">给 Agent 一个目标，它会自己拆步骤、调工具、检查结果。</div>';
+      box.replaceChildren();
       setAgentBusy(false);
       return;
     }
     const running = ['queued', 'scheduled', 'running'].includes(task.status);
-    const phaseText = { queued: '排队', scheduled: '待执行', running: '执行中', done: '完成', error: '失败', stopped: '暂停', cancelled: '已停止', interrupted: '中断' }[task.status] || task.status || '未知';
     const stateInfo = task.state || {};
     const round = Number(stateInfo.round) || 0;
     const resumeCount = Number(stateInfo.resumeCount) || 0;
@@ -1032,7 +589,7 @@
     const planText = plan.length ? `计划 ${planDone}/${plan.length}` : '';
     const autoText = task.autoContinueOnLimit ? `自动续跑 ${Number(task.limitContinueCount) || 0}/2` : '';
     const progress = plan.length ? Math.round((planDone / plan.length) * 100) : 0;
-    const stateHtml = `<div class="agent-state"><span>状态：${escapeHtml(phaseText)}</span><span>第 ${round + 1} 轮</span><span>恢复 ${resumeCount} 次</span>${planText ? `<span>${planText}</span>` : ''}${autoText ? `<span>${autoText}</span>` : ''}${checkpoint ? `<span>检查点 ${relTime(checkpoint)}</span>` : ''}</div>${plan.length ? `<div class="agent-progress"><span style="width:${progress}%"></span></div>` : ''}`;
+    const stateHtml = `<div class="agent-state"><span>第 ${round + 1} 轮</span>${resumeCount ? `<span>恢复 ${resumeCount} 次</span>` : ''}${planText ? `<span>${planText}</span>` : ''}${autoText ? `<span>${autoText}</span>` : ''}${checkpoint ? `<span>检查点 ${relTime(checkpoint)}</span>` : ''}</div>${plan.length ? `<div class="agent-progress"><span style="width:${progress}%"></span></div>` : ''}`;
     const steps = (task.steps || []).map((step) => {
       if (step.type === 'thought') {
         return `<div class="agent-step thought"><span class="step-dot"></span><div class="step-main">${escapeHtml(step.text || '')}</div></div>`;
@@ -1065,11 +622,11 @@
         </div>
         <h3 class="agent-goal">${escapeHtml(task.goal)}</h3>
         ${stateHtml}
-        <div class="agent-steps">${steps || '<div class="agent-step"><span class="step-dot"></span><div class="step-main">准备开始…</div></div>'}</div>
-        ${artifactHtml}
         ${failureHtml}
-        ${historyHtml}
         ${answer}
+        ${artifactHtml}
+        ${running ? `<div class="agent-steps">${steps || '等待执行…'}</div>` : steps ? `<details class="agent-step-log"><summary>执行记录（${task.steps.length} 步）</summary><div class="agent-steps">${steps}</div></details>` : ''}
+        ${historyHtml}
         <div class="agent-actions">${running ? '<button class="button danger small" id="agentCancelBtn">停止</button>' : ''}${canContinue ? '<button class="button small" id="agentContinueBtn">继续</button>' : ''}${(task.steps || []).length ? '<button class="button small" id="agentReplayBtn">回放</button>' : ''}<button class="button small" id="agentExportBtn">导出</button>${answerHistory.length ? '<button class="button small" id="agentExportDiffBtn">导出对比</button>' : ''}${!running ? '<button class="button small" id="agentArchiveBtn">归档</button>' : ''}</div>
       </div>`;
     setAgentBusy(running);
@@ -1248,7 +805,7 @@
       current = data.text || '';
     } catch (error) { /* ignore */ }
     const box = openModal(`
-      <div class="modal-head"><div><span class="eyebrow">MEMORY</span><h2>本地 Agent 记忆</h2></div><button class="modal-close" data-close>×</button></div>
+      <div class="modal-head"><div><h2>本地 Agent 记忆</h2></div><button class="modal-close" data-close>×</button></div>
       <p class="modal-desc">这里写的偏好和规则，会在每次 Agent 任务开始时加载。只保存在本机。</p>
       <div class="field"><textarea id="agentMemoryText" rows="10" placeholder="例如：回答先给结论；文件默认放到工作区；不要动某个目录。">${escapeHtml(current)}</textarea></div>
       <div class="modal-actions"><button class="button small" id="agentMemoryClear">清空</button><button class="button primary" id="agentMemorySave">保存</button></div>`, 'narrow');
@@ -1276,7 +833,7 @@
     let index = 0;
     let timer = null;
     const box = openModal(`
-      <div class="modal-head"><div><span class="eyebrow">AUDIT REPLAY</span><h2>任务回放</h2></div><button class="modal-close" data-close>×</button></div>
+      <div class="modal-head"><div><h2>任务回放</h2></div><button class="modal-close" data-close>×</button></div>
       <p class="modal-desc">${escapeHtml(task.goal)}</p>
       <div class="replay-list" id="replayList"></div>
       <div class="replay-controls">
@@ -1340,8 +897,6 @@
     button.textContent = busy ? '执行中…' : '开始执行';
   }
   function bindAgent() {
-    const back = $('#agentBackBtn');
-    if (back) back.addEventListener('click', goHome);
     const run = $('#agentRunBtn');
     if (run) run.addEventListener('click', () => startAgentTask());
     const productRefresh = $('#agentProductRefresh');
@@ -1420,20 +975,22 @@
 
   /* ------------------------------------------------------------ 顶栏 */
 
-  function apiPill() {
+  function settingsButton() {
     const settings = state.settings || {};
     const label = !settings.key ? 'API 未配置' : !settings.enabled ? 'API 未启用' : 'API 已配置';
-    return `<button class="api-status ${settings.key && settings.enabled ? 'ready' : ''}" id="apiStatus">${label}</button>`;
+    return `<button class="button connection-button" id="settingsBtn" title="${label}" aria-label="接口设置，${label}">${icon('settings', 16)} 接口设置<span class="connection-dot ${settings.key && settings.enabled ? 'ready' : ''}" aria-hidden="true"></span></button>`;
   }
 
   function renderTopbar() {
     const center = $('#topbarCenter');
     const actions = $('#topbarActions');
-    const labels = {desk:'任务工作台', flows:'工作流库', tools:'工具与能力', home:'理赔业务模块', agent:'Agent'};
     const builder = state.view === 'builder' && state.flow;
-    const links = state.view === 'desk' ? '' : '<button class="crumb-link" id="crumbHome">工作台</button><span class="sep">/</span>';
-    const parent = builder ? '<button class="crumb-link" id="crumbLibrary">工作流库</button><span class="sep">/</span>' : '';
-    center.innerHTML = `<nav class="crumbs" aria-label="当前位置">${links}${parent}<span class="current" aria-current="page">${escapeHtml(builder ? state.flow.name || '未命名流程' : labels[state.view] || '工作台')}</span></nav>`;
+    const detail = builder || state.view === 'agent';
+    $('#workspaceNav').classList.toggle('hidden', detail);
+    center.classList.toggle('hidden', !detail);
+    center.innerHTML = builder
+      ? `<nav class="crumbs" aria-label="当前位置"><button class="crumb-link" id="crumbLibrary">工作流库</button><span class="sep">/</span><span class="current" aria-current="page">${escapeHtml(state.flow.name || '未命名流程')}</span></nav>`
+      : (detail ? '<button class="text-action" id="crumbHome">← 工作台</button>' : '');
     if ($('#crumbHome')) $('#crumbHome').onclick = goHome;
     if ($('#crumbLibrary')) $('#crumbLibrary').onclick = openFlowLibrary;
     if (builder) {
@@ -1441,7 +998,7 @@
         <button class="button small" id="templateBtn">模板</button>
         <button class="button small" id="aiBtn">${icon('sparkles', 14)} AI 帮我搭</button>
         <button class="button small" id="saveBtn">${icon('save', 14)} 保存</button>
-        <button class="button primary small" id="versionsBtn">版本</button>
+        <button class="button small" id="versionsBtn">版本</button>
         <button class="button primary small" id="runBtn">▶ 试跑</button>`;
       $('#versionsBtn').addEventListener('click', openVersions);
       $('#templateBtn').addEventListener('click', openTemplates);
@@ -1452,27 +1009,16 @@
     }
     if (state.view === 'agent') {
 
-      actions.innerHTML = `${apiPill()}<button class="button secondary" id="agentMemoryBtn">记忆</button><button class="button secondary" id="settingsBtn">接口设置</button>`;
-      $('#apiStatus').addEventListener('click', openSettings);
+      actions.innerHTML = `<button class="button secondary" id="agentMemoryBtn">记忆</button>${settingsButton()}`;
       $('#agentMemoryBtn').addEventListener('click', openAgentMemory);
       $('#settingsBtn').addEventListener('click', openSettings);
       return;
     }
     if (['desk','flows','tools'].includes(state.view)) {
-      actions.innerHTML = apiPill() + '<button class="button" id="settingsBtn">接口设置</button>';
-      $('#apiStatus').onclick = openSettings;
+      actions.innerHTML = settingsButton();
       $('#settingsBtn').onclick = openSettings;
       return;
     }
-    actions.innerHTML = `
-      ${apiPill()}
-      <button class="button secondary" id="settingsBtn">接口设置</button>
-      <button class="button primary" id="agentBtn">Agent</button>
-      <button class="button secondary" id="flowsBtn">流程库</button>`;
-    $('#apiStatus').addEventListener('click', openSettings);
-    $('#settingsBtn').addEventListener('click', openSettings);
-    $('#agentBtn').addEventListener('click', openAgent);
-    $('#flowsBtn').addEventListener('click', openFlowLibrary);
   }
 
   /* ------------------------------------------------------------ 路由 */
@@ -1484,41 +1030,89 @@
     state.dirty = false;
     state.selectedNodeId = null;
     state.selectedEdgeId = null;
-    state.view = 'home';
+    state.view = 'desk';
     if (state.agentPolling) { clearInterval(state.agentPolling); state.agentPolling = null; }
     if (location.hash === '#/') route();
     else location.hash = '#/';
   }
 
+  function flowPreview(flow) {
+    const nodes = flow.nodes || [];
+    if (!nodes.length) return '';
+    const w = 176, h = 100;
+    const positions = new Map(nodes.map((node, i) => [node.id, {
+      x: Number.isFinite(node.x) ? node.x : i * NODE_W,
+      y: Number.isFinite(node.y) ? node.y : 0,
+    }]));
+    const points = Array.from(positions.values());
+    const xs = points.map(p => p.x), ys = points.map(p => p.y);
+    const left = Math.min(...xs), top = Math.min(...ys);
+    const width = Math.max(...xs) - left + w + 20, height = Math.max(...ys) - top + h + 20;
+    const edges = (flow.edges || []).map(edge => {
+      const a = positions.get(edge.from), b = positions.get(edge.to);
+      if (!a || !b) return '';
+      const start = a.x + w, end = b.x, bend = Math.max(24, Math.abs(end - start) / 2);
+      return `<path class="preview-edge" d="M ${start} ${a.y+h/2} C ${start+bend} ${a.y+h/2} ${end-bend} ${b.y+h/2} ${end} ${b.y+h/2}"/>`;
+    }).join('');
+    const blocks = nodes.map(node => {
+      const p = positions.get(node.id), spec = state.byType[node.type] || {};
+      const name = node.title || spec.name || node.type || '节点';
+      const short = Array.from(name);
+      return `<g transform="translate(${p.x} ${p.y})"><title>${escapeHtml(name)}</title>
+        <rect class="preview-node" width="${w}" height="${h}" rx="16"/>
+        <g transform="translate(72 14)">${icon(spec.icon, 32, 1.6)}</g>
+        <text x="88" y="78" text-anchor="middle">${escapeHtml(short.length > 7 ? short.slice(0, 6).join('') + '…' : name)}</text>
+      </g>`;
+    }).join('');
+    return `<svg class="flow-preview" role="img" aria-label="流程结构预览，${nodes.length} 个节点" viewBox="${left-10} ${top-10} ${width} ${height}">${edges}${blocks}</svg>`;
+  }
+
   function renderDesk() {
-    const list = $('#deskFlows');
-    list.replaceChildren();
-    for (const flow of state.flows) {
-      const row = document.createElement('button');
-      row.className = 'desk-flow';
-      const title = document.createElement('strong');
-      title.textContent = flow.name;
-      const meta = document.createElement('span');
-      meta.textContent = flow.nodes.length + ' 个节点';
-      const status = document.createElement('small');
-      status.textContent = flow.versions && !flow.activeVersion ? '草稿' : '已启用';
-      row.append(title, meta, status);
-      row.onclick = () => openFlow(flow.id);
-      list.append(row);
+    const timestamp = flow => Date.parse(flow.updatedAt) || Date.parse(flow.createdAt) || 0;
+    const flow = state.flows.reduce((last, item) => !last || timestamp(item) > timestamp(last) ? item : last, null);
+    const card = $('#deskFlows');
+    $('#deskCreate').classList.toggle('hidden', !flow && !state.templates.length);
+    if (flow) {
+      const stamp = timestamp(flow);
+      const draft = Array.isArray(flow.versions) && !flow.activeVersion;
+      card.innerHTML = `<article class="resume-card">
+        <div class="resume-copy">
+          <div class="resume-caption">${icon('clock', 15)} 最近编辑</div>
+          <h2>${escapeHtml(flow.name || '未命名流程')}</h2>
+          <p class="resume-meta"><span>${draft ? '草稿' : '已启用'}</span><span>${(flow.nodes || []).length} 个节点</span>${stamp ? `<span>${relTime(new Date(stamp).toISOString())}更新</span>` : ''}</p>
+          <button class="resume-action" id="resumeFlow">继续编辑 ${icon('arrow-right', 16)}</button>
+        </div>
+        <div class="resume-map">${flowPreview(flow)}</div>
+      </article>`;
+      $('#resumeFlow').onclick = () => openFlow(flow.id);
+    } else {
+      const hasTemplates = state.templates.length > 0;
+      card.innerHTML = `<article class="resume-card empty-workspace"><div class="resume-copy">
+        <h2>创建第一个工作流</h2><p>${hasTemplates ? '可以从已有模板开始搭建。' : '新建后即可在画布上添加理赔步骤。'}</p>
+        <button class="resume-action" id="firstFlow">${hasTemplates ? '从模板开始' : '新建流程'} ${icon('arrow-right', 16)}</button></div></article>`;
+      $('#firstFlow').onclick = hasTemplates ? openTemplates : openNewFlow;
     }
-    if (!state.flows.length) list.textContent = '还没有工作流，可以从空白流程或模板开始。';
+
+    const runs = state.recentRuns || [];
+    const statuses = {running:'运行中', paused:'待确认', done:'完成', blocked:'已暂停', error:'出错'};
+    $('#deskRuns').innerHTML = runs.length ? `<div class="run-ledger"><table>
+      <thead><tr><th>流程</th><th>状态</th><th>开始时间</th></tr></thead><tbody>
+      ${runs.map(run => `<tr><td>${escapeHtml(run.flowName || '未命名流程')}</td>
+        <td><span class="ledger-status ${RUN_DOT[run.status] || ''}">${escapeHtml(statuses[run.status] || run.status || '未知')}</span></td>
+        <td>${escapeHtml(relTime(run.startedAt))}</td></tr>`).join('')}
+      </tbody></table></div>` : `<div class="desk-empty">${icon('clock', 22, 1.5)}<span>暂无试跑记录</span></div>`;
   }
 
   function showView(name) {
     const directory = name === 'flows' || name === 'tools';
-    $('#deskView').classList.toggle('hidden', name !== 'desk' && name !== 'home' && !directory);
+    $('#deskView').classList.toggle('hidden', name !== 'desk' && !directory);
     $('#deskStart').classList.toggle('hidden', name !== 'desk');
     $('#directoryPage').classList.toggle('hidden', !directory);
     for (const [id, view] of [['deskTask','desk'], ['deskLibrary','flows'], ['deskTools','tools']].filter(([id]) => document.getElementById(id))) {
       const btn = document.getElementById(id);
       if (name === view) btn.setAttribute('aria-current','page'); else btn.removeAttribute('aria-current');
     }
-    $('#homeView').classList.toggle('hidden', name !== 'home');
+
     $('#builderView').classList.toggle('hidden', name !== 'builder');
     $('#agentView').classList.toggle('hidden', name !== 'agent');
   }
@@ -1530,13 +1124,14 @@
 
   function route() {
     const hash = location.hash || '#/';
-    if (hash === '#/agent') {
+    if (hash === '#/agent' || hash === '#/agent/history') {
       state.flow = null;
       state.run = null;
       state.view = 'agent';
       showView('agent');
       renderAgent();
       renderTopbar();
+      if (hash === '#/agent/history') $('#agentHistorySearch').focus();
       return;
     }
     const flowMatch = hash.match(/^#\/flow\/(.+)$/);
@@ -1551,7 +1146,7 @@
     showView(state.view);
     if (state.view === 'flows') renderFlowLibrary($('#directoryPage'));
     else if (state.view === 'tools') renderCapabilities($('#directoryPage'));
-    else if (state.view === 'home') renderHome();
+
     else renderDesk();
     $('.desk-scroll').scrollTop = 0;
     renderTopbar();
@@ -1578,6 +1173,7 @@
     state.seq = 0;
     if (!fromRoute) location.hash = '#/flow/' + encodeURIComponent(id);
     showView('builder');
+    selectBuilderPanel('canvas');
     renderTopbar();
     $('#flowNameInput').value = state.flow.name || '';
     $('#dirtyBadge').classList.add('hidden');
@@ -1602,17 +1198,23 @@
     }
     const order = ['流程', '读取', '核对', '判断', '影像票据', '落地'];
     groups.sort((a, b) => order.indexOf(a.name) - order.indexOf(b.name));
-    $('#palette').innerHTML = groups.map((group) => `
-      <div class="palette-group-title">${escapeHtml(group.name)}</div>
+    const previous = new Map($$('#palette details').map((group) => [group.dataset.group, group.open]));
+    $('#palette').innerHTML = groups.map((group, index) => `
+      <details class="palette-group" data-group="${escapeHtml(group.name)}" ${(previous.get(group.name) ?? index < 2) ? 'open' : ''}>
+      <summary class="palette-group-title">${escapeHtml(group.name)} <small>${group.items.length}</small></summary>
       ${group.items.map((item) => `
         <button class="palette-item" data-type="${item.type}" title="${escapeHtml(item.desc)}">
           <span class="palette-item-icon" style="background:${item.color}16;color:${item.color}">${icon(item.icon, 15)}</span>
           <span class="palette-item-main"><strong>${escapeHtml(item.name)}</strong><span>${escapeHtml(item.desc)}</span></span>
         </button>`).join('')}
+      </details>
     `).join('');
     $$('#palette .palette-item').forEach((btn) => {
       btn.draggable = true;
-      btn.addEventListener('click', () => addNode(btn.dataset.type));
+      btn.addEventListener('click', () => {
+        selectBuilderPanel('canvas');
+        addNode(btn.dataset.type);
+      });
       btn.addEventListener('dragstart', (event) => {
         event.dataTransfer.setData('application/x-workflow-node', btn.dataset.type);
         event.dataTransfer.effectAllowed = 'copy';
@@ -2120,12 +1722,9 @@
       box.innerHTML = `<div class="inspector-empty">
         <div class="big-icon">${icon('grid', 24)}</div>
         <strong>${state.flow.nodes.length} 个节点 · ${state.flow.edges.length} 条连线</strong>
-        <p>点一个节点，在这里改它的设置。<br/>从节点右边的小圆点拖到另一个节点，就能连线。</p>
-        <button class="button primary small" id="inspectorRunBtn" style="margin:4px 0 14px">▶ 运行流程</button>
-        <p style="font-size:11px;color:var(--muted-2)">按住画布空白处可以拖动位置，Ctrl + 滚轮缩放。</p>
+        <p>选择节点或连线以编辑属性。</p>
+        <details><summary>画布操作</summary><p>从节点右侧圆点拖至另一节点即可连线。在空白处拖动可平移画布，Ctrl + 滚轮可缩放。</p></details>
       </div>`;
-      const runBtn = box.querySelector('#inspectorRunBtn');
-      if (runBtn) runBtn.addEventListener('click', () => openRunPicker());
       return;
     }
     const def = state.byType[node.type];
@@ -2143,8 +1742,7 @@
           <button class="button small" id="dupNodeBtn">复制节点</button>
           <button class="button danger small" id="deleteNodeBtn">删除节点</button>
         </div>
-        <div class="insp-section-title">运行结果</div>
-        <div id="nodeResult" class="result-card">${renderNodeResult(def, step)}</div>
+        ${step ? `<div class="insp-section-title">运行结果</div><div id="nodeResult" class="result-card">${renderNodeResult(def, step)}</div>` : ''}
       </div>`;
     $('#nodeTitleInput').addEventListener('input', (event) => {
       node.title = event.target.value;
@@ -2318,18 +1916,18 @@
     if (!targetFlow) return;
     const cases = state.cases || [];
     if (!cases.length) {
-      // 没有案例库时，直接用临时空案例试跑，不弹选择框
+      // 不用案例库：直接拿一条临时空案例试跑（真实操作类技能没有案件号会跳过，不会误跑）
       closeModal();
       executeRun(targetFlow, null, { caseNo: '试跑-临时案例', insured: '', place: '', claimType: '', caseType: '', holder: '', agent: '', policy: {}, invoices: [] });
       return;
     }
     openModal(`
       <div class="modal-head">
-        <div><span class="eyebrow">RUN WITH CASE</span><h2>选择一个案例运行</h2></div>
+        <div><h2>选择一个案例运行</h2></div>
         <button class="modal-close" data-close>×</button>
       </div>
-      <p class="modal-desc">用演练案例跑一遍流程，看看每一步的判断和结论。不会写入任何真实系统。</p>
-      ${cases.length ? '<button class="button" id="batchTrial">试跑全部演练案例</button>' : ''}
+      <p class="modal-desc">用案例跑一遍流程，看看每一步的判断和结论。不会写入任何真实系统。</p>
+      ${cases.length ? '<button class="button" id="batchTrial">试跑全部案例</button>' : ''}
       <div class="run-picker">
         ${cases.map((c) => `<button class="run-case" data-case-id="${escapeHtml(c.id)}">
           <span class="case-main"><strong>${escapeHtml(c.name)}</strong><span>${escapeHtml(c.brief || '')}</span></span>
@@ -2559,8 +2157,8 @@
   function openCases() {
     const cases = state.cases || [];
     const box = openModal(`
-      <div class="modal-head"><div><span class="eyebrow">CASE LIBRARY</span><h2>案例库</h2></div><button class="modal-close" data-close>×</button></div>
-      <p class="modal-desc">演练用的案件。先用真实案例的结构把流程跑顺，再接实时读取。</p>
+      <div class="modal-head"><div><h2>案例库</h2></div><button class="modal-close" data-close>×</button></div>
+      <p class="modal-desc">案例库只保存你手动新增的本地案例，系统不会自动生成。先用真实案例的结构把流程跑顺，再接实时读取。</p>
       <div class="cap-list">
         ${cases.map((c) => `<div class="cap-item">
           <span class="cap-status on" style="background:${TAG_COLOR[c.tag] || '#74768f'}"></span>
@@ -2585,7 +2183,7 @@
   function openCaseForm() {
     const input = (id, label, placeholder, value, type) => `<div class="field"><label>${label}</label><input id="${id}" type="${type || 'text'}" placeholder="${escapeHtml(placeholder || '')}" value="${escapeHtml(value || '')}" /></div>`;
     const box = openModal(`
-      <div class="modal-head"><div><span class="eyebrow">NEW CASE</span><h2>新增演练案例</h2></div><button class="modal-close" data-close>×</button></div>
+      <div class="modal-head"><div><h2>新增案例</h2></div><button class="modal-close" data-close>×</button></div>
       <p class="modal-desc">照着真实案件的字段填一份。不需要审核真实数据，只用来检查流程判断得对不对。</p>
       <div class="form-section">
         <h4>案例说明</h4>
@@ -2697,8 +2295,8 @@
   function openSettings() {
     const s = state.settings || {};
     const box = openModal(`
-      <div class="modal-head"><div><span class="eyebrow">CONNECTIONS</span><h2>接口设置</h2></div><button class="modal-close" data-close>×</button></div>
-      <p class="modal-desc">「AI 复核」「AI 帮我搭」和模块里的「调试对话」会用到模型。密钥只保存在本机。</p>
+      <div class="modal-head"><div><h2>接口设置</h2></div><button class="modal-close" data-close>×</button></div>
+      <p class="modal-desc">「AI 复核」「AI 帮我搭」和 Agent 对话会用到模型。密钥只保存在本机。</p>
       <div class="field"><label>接口地址</label><input id="setEndpoint" type="text" value="${escapeHtml(s.endpoint || 'https://api.deepseek.com')}" /></div>
       <div class="field"><label>API 密钥</label><input id="setKey" type="password" value="${escapeHtml(s.key || '')}" placeholder="sk-..." /></div>
       <div class="two-col">
@@ -2757,7 +2355,7 @@
         state.settings = data.settings;
         closeModal();
         renderTopbar();
-        if (state.view === 'home' && state.moduleId) renderModuleDetail();
+
         toast('设置已保存');
       } catch (error) { toast('保存失败：' + error.message); }
     });
@@ -2765,14 +2363,14 @@
 
   function openTemplates() {
     const box = openModal(`
-      <div class="modal-head"><div><span class="eyebrow">START FROM A TEMPLATE</span><h2>用模板新建流程</h2></div><button class="modal-close" data-close>×</button></div>
+      <div class="modal-head"><div><h2>用模板新建流程</h2></div><button class="modal-close" data-close>×</button></div>
       <p class="modal-desc">模板会复制成一条新流程，原来的流程不会被改动。</p>
       <div class="template-cards">
         ${state.templates.map((tpl) => `<div class="template-card">
           <span class="template-icon">${icon('layers', 18)}</span>
-          <div style="flex:1;min-width:0"><h4>${escapeHtml(tpl.name)}${tpl.tag ? `<span class="tag">${escapeHtml(tpl.tag)}</span>` : ''}</h4><p>${escapeHtml(tpl.desc || '')} · ${tpl.nodes.length} 个节点</p></div>
+          <div style="flex:1;min-width:0"><h4>${escapeHtml(tpl.name)}${tpl.tag ? `<span class="tag">${escapeHtml(tpl.tag)}</span>` : ''}</h4><p>${tpl.desc ? escapeHtml(tpl.desc) + ' · ' : ''}${tpl.nodes.length} 个节点</p></div>
           <button class="button primary small" data-use="${escapeHtml(tpl.id)}">使用</button>
-        </div>`).join('')}
+        </div>`).join('') || '<div class="recent-empty">暂无流程模板</div>'}
       </div>`);
     $$('[data-use]', box).forEach((btn) => btn.addEventListener('click', async () => {
       const tpl = state.templates.find((t) => t.id === btn.dataset.use);
@@ -2789,7 +2387,7 @@
 
   function openNewFlow() {
     const box = openModal(`
-      <div class="modal-head"><div><span class="eyebrow">NEW FLOW</span><h2>新建流程</h2></div><button class="modal-close" data-close>×</button></div>
+      <div class="modal-head"><div><h2>新建流程</h2></div><button class="modal-close" data-close>×</button></div>
       <p class="modal-desc">先起个名字；建好后从左边节点库拖节点，或者点节点添加。</p>
       <div class="field"><label>流程名称</label><input id="newFlowName" type="text" placeholder="例如：意外医疗理赔 · 我的流程" /></div>
       <div class="field"><label>说明（可选）</label><textarea id="newFlowDesc" rows="3" placeholder="这条流程解决什么问题"></textarea></div>
@@ -2815,7 +2413,7 @@
 
   function openAi() {
     const box = openModal(`
-      <div class="modal-head"><div><span class="eyebrow">AI FLOW BUILDER</span><h2>一句话，搭一条流程</h2></div><button class="modal-close" data-close>×</button></div>
+      <div class="modal-head"><div><h2>一句话，搭一条流程</h2></div><button class="modal-close" data-close>×</button></div>
       <p class="modal-desc">描述你想怎么处理案件，模型会选节点、排顺序，生成一条可以继续改的流程。</p>
       <div class="field"><label>你的想法</label><textarea id="aiIdea" rows="4" placeholder="例如：先读案件和保单，对比职业和业务员，核对意外医疗险种和票据金额，4500 以上按普通案件，最后人工确认并生成台账。"></textarea></div>
       <div class="test-result" id="aiResult">还没有生成。</div>
@@ -2852,8 +2450,8 @@
           const ready = cap.exists;
           const connected = cap.name.includes('职业代码');
           return `<div class="cap-item" data-cap-name="${escapeHtml(cap.name)}">
-            <span class="cap-status ${ready ? 'on' : 'off'}"></span>
-            <div class="cap-main"><strong>${escapeHtml(cap.name)}</strong><span>${escapeHtml(cap.detail)} · ${escapeHtml(cap.file)}</span></div>
+            <div class="cap-main"><strong>${escapeHtml(cap.name)}</strong>${cap.detail ? `<span>${escapeHtml(cap.detail)}</span>` : ''}
+              ${cap.file ? `<details class="cap-location"><summary>文件位置</summary><code>${escapeHtml(cap.file)}</code></details>` : ''}</div>
             <span class="cap-tag ${ready ? '' : 'miss'}">${ready ? (connected ? '已接入' : '已安装') : '未找到'}</span>
           </div>`;
         }).join('') || '<p>暂无工具与能力。</p>'}
@@ -2874,12 +2472,12 @@
   }
 
   function bindHomeView() {
-    $('#deskTask').onclick = () => { if (state.view === 'desk') $('#deskGoal').focus(); else goHome(); };
+    $('#deskTask').onclick = goHome;
     $('#deskLibrary').onclick = openFlowLibrary;
     $('#deskTools').onclick = openCapabilities;
-    $('#deskModules')?.addEventListener('click', () => { location.hash = '#/modules'; });
+
     $('#deskCreate').onclick = openNewFlow;
-    $('#deskHistory').onclick = openAgent;
+    $('#deskHistory').onclick = () => { location.hash = '#/agent/history'; };
     $('#deskForm').onsubmit = event => {
       event.preventDefault();
       const goal = $('#deskGoal').value.trim();
@@ -2887,116 +2485,21 @@
       openAgent();
     };
     $('#brandBtn').addEventListener('click', () => { if (state.view !== 'desk') goHome(); });
-    const addButton = $('#addModuleBtn');
-    if (addButton) addButton.addEventListener('click', openModuleCreator);
-    $('#homeView').addEventListener('click', (event) => {
-      const moduleRow = event.target.closest('[data-module-id]');
-      if (moduleRow) {
-        if (state.suppressModuleClick) { state.suppressModuleClick = false; return; }
-        selectModule(moduleRow.dataset.moduleId);
-        return;
-      }
-      const actionEl = event.target.closest('[data-action]');
-      if (!actionEl) return;
-      const action = actionEl.dataset.action;
-      const target = actionEl.dataset.target;
-      if (action === 'open-flow' && target) {
-        const flow = state.flows.find((f) => f.id === target);
-        if (flow) openFlow(flow.id);
-        else toast('没有找到这条流程');
-        return;
-      }
-      if (action === 'open-flows') { openFlowLibrary(); return; }
-      if (action === 'open-cases') { openCases(); return; }
-      if (action === 'open-caps') { openCapabilities(); return; }
-      if (action === 'edit-progress') { openModuleEditor(state.moduleId); return; }
-      if (action === 'delete-module') { deleteModule(state.moduleId); return; }
-    });
-    bindModuleDrag();
-  }
-
-  function bindModuleDrag() {
-    const list = $('#moduleList');
-    if (!list) return;
-    const clearMarks = () => {
-      $$('.module-item', list).forEach((item) => item.classList.remove('dragging', 'drop-before', 'drop-after'));
-    };
-    const cleanup = () => {
-      clearMarks();
-      state.dragModuleId = null;
-      state.dragOverId = null;
-      state.dragAfter = false;
-      setTimeout(() => { state.suppressModuleClick = false; }, 250);
-    };
-    const persistOrder = async (previous) => {
-      try {
-        const data = await api('/api/modules/order', {
-          method: 'PUT',
-          body: JSON.stringify({ ids: state.modules.map((item) => item.id) }),
-        });
-        state.modules = data.modules || state.modules;
-        renderModuleList();
-        if (!state.modules.some((item) => item.id === state.moduleId)) {
-          state.moduleId = state.modules[0] ? state.modules[0].id : null;
-          renderModuleDetail();
-        }
-      } catch (error) {
-        state.modules = previous;
-        renderModuleList();
-        toast('排序保存失败：' + error.message);
-      }
-    };
-    list.addEventListener('dragstart', (event) => {
-      const item = event.target.closest('[data-module-id]');
-      if (!item) return;
-      state.dragModuleId = item.dataset.moduleId;
-      state.suppressModuleClick = true;
-      item.classList.add('dragging');
-      event.dataTransfer.effectAllowed = 'move';
-      event.dataTransfer.setData('text/plain', state.dragModuleId);
-    });
-    list.addEventListener('dragover', (event) => {
-      if (!state.dragModuleId) return;
-      event.preventDefault();
-      const item = event.target.closest('[data-module-id]');
-      if (!item) return;
-      if (item.dataset.moduleId === state.dragModuleId) {
-        $$('.module-item', list).forEach((el) => el.classList.remove('drop-before', 'drop-after'));
-        state.dragOverId = null;
-        return;
-      }
-      const rect = item.getBoundingClientRect();
-      state.dragOverId = item.dataset.moduleId;
-      state.dragAfter = event.clientY > rect.top + rect.height / 2;
-      $$('.module-item', list).forEach((el) => el.classList.remove('drop-before', 'drop-after'));
-      item.classList.add(state.dragAfter ? 'drop-after' : 'drop-before');
-      event.dataTransfer.dropEffect = 'move';
-    });
-    list.addEventListener('drop', (event) => {
-      event.preventDefault();
-      const dragged = state.dragModuleId;
-      const target = state.dragOverId;
-      const after = state.dragAfter;
-      if (dragged && target && dragged !== target) {
-        const previous = state.modules.slice();
-        const from = state.modules.findIndex((item) => item.id === dragged);
-        if (from >= 0) {
-          const moved = state.modules.splice(from, 1)[0];
-          let to = state.modules.findIndex((item) => item.id === target);
-          if (to < 0) to = state.modules.length;
-          state.modules.splice(to + (after ? 1 : 0), 0, moved);
-          renderModuleList();
-          persistOrder(previous);
-        }
-      }
-      cleanup();
-    });
-    list.addEventListener('dragend', cleanup);
   }
 
   /* ------------------------------------------------------------ 搭建器交互 */
 
+  function selectBuilderPanel(panel) {
+    $('#builderView').dataset.panel = panel;
+    $$('.builder-panels button').forEach((button) => {
+      button.setAttribute('aria-pressed', String(button.dataset.panel === panel));
+    });
+  }
+
   function bindBuilder() {
+    $$('.builder-panels button').forEach((button) => {
+      button.addEventListener('click', () => selectBuilderPanel(button.dataset.panel));
+    });
     $('#flowNameInput').addEventListener('input', (event) => {
       if (!state.flow) return;
       state.flow.name = event.target.value;
@@ -3007,7 +2510,6 @@
     $('#zoomInBtn').addEventListener('click', () => setScale(state.scale + 0.1));
     $('#zoomOutBtn').addEventListener('click', () => setScale(state.scale - 0.1));
     $('#fitBtn').addEventListener('click', fitView);
-    $('#fitBtn2').addEventListener('click', fitView);
     $('#autoLayoutBtn').addEventListener('click', autoLayout);
 
     const scroll = $('#canvasScroll');
@@ -3106,12 +2608,18 @@
       state.flows = data.flows || [];
       state.templates = data.templates || [];
       state.cases = data.cases || [];
-      state.modules = data.modules || [];
       state.settings = data.settings || {};
       state.capabilities = data.capabilities || [];
       state.recentRuns = data.recentRuns || [];
     } catch (error) {
-      $('#homeView').innerHTML = `<div class="page"><p style="color:#c94f6a;padding:40px 0">加载失败：${escapeHtml(error.message)}。请确认本地服务在运行。</p></div>`;
+      $('#deskView').classList.remove('hidden');
+      $('#deskStart').classList.remove('hidden');
+      $('#workspaceNav').classList.add('hidden');
+      $('#deskCreate').classList.add('hidden');
+      $('.desk-panels').classList.add('hidden');
+      $('#deskFlows').innerHTML = `<div class="recent-empty" role="alert">加载失败：${escapeHtml(error.message)}。请确认本地服务在运行。
+        <button class="button load-retry" id="retryLoad">重新加载</button></div>`;
+      $('#retryLoad').onclick = () => location.reload();
       return;
     }
     route();

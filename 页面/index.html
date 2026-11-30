@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>智能体工作台</title>
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='15' fill='%235b54e8'/%3E%3Cpath d='M20 44V20h10.5c6 0 9.5 3 9.5 8s-3.7 8.2-9.8 8.2H27V44z' fill='white'/%3E%3C/svg%3E" />
+  <title>自动理赔搭建平台</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='15' fill='%2317675e'/%3E%3Cpath d='M20 44V20h10.5c6 0 9.5 3 9.5 8s-3.7 8.2-9.8 8.2H27V44z' fill='white'/%3E%3C/svg%3E" />
   <link rel="stylesheet" href="./styles.css" />
   <link rel="stylesheet" href="./工作台.css" />
 </head>
@@ -12,71 +12,73 @@
   <div class="app">
     <header class="topbar">
       <button class="brand" id="brandBtn" title="返回工作台">
-        <span class="brand-mark">⌘</span>
-        <span class="brand-text">
-          <strong>智能体工作台</strong>
-          
-        </span>
+        <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>
+        <span class="brand-text"><strong>自动理赔搭建平台</strong></span>
       </button>
+      <nav class="workspace-nav" id="workspaceNav" aria-label="工作区导航">
+        <button id="deskTask">工作台</button>
+        <button id="deskLibrary">工作流库</button>
+        <button id="deskTools">工具与能力</button>
+      </nav>
       <div class="topbar-center" id="topbarCenter"></div>
       <div class="topbar-actions" id="topbarActions"></div>
     </header>
 
     <main id="deskView" class="desk hidden">
-      <nav class="desk-rail" aria-label="工作区导航">
-                <button id="deskTask">任务工作台</button>
-        <button id="deskLibrary">工作流库</button>
-        <button id="deskTools">工具与能力</button>
-              </nav>
-      <div class="desk-scroll"><section class="desk-body" id="deskStart">
-        <h1>任务工作台</h1>
-        <form id="deskForm"><label for="deskGoal">交给 Agent</label>
-          <textarea id="deskGoal" rows="2" placeholder="描述任务目标，或说明你要继续哪项工作"></textarea>
-          <div class="desk-form-foot"><button type="button" id="deskHistory">查看 Agent 任务</button><button class="desk-primary">在 Agent 中继续 →</button></div>
-        </form>
-        <header class="desk-section"><h2>我的工作流</h2><button id="deskCreate">＋ 新建流程</button></header>
-        <div id="deskFlows"></div>
-      </section><section id="directoryPage" class="desk-body hidden"></section>    <section id="homeView" class="desk-body hidden"><h1>理赔业务模块</h1>
-      <aside class="home-sidebar">
-        <div class="sidebar-head">
-          <span>理赔模块</span>
-          <span class="sidebar-head-right">
-            <button class="mini-add" id="addModuleBtn" title="添加模块">＋</button>
-            <span id="moduleCount" class="count">8</span>
-          </span>
-        </div>
-        <div id="moduleList" class="module-list"></div>
-        <div class="sidebar-footer">选择模块看进度 · 拖动可排序</div>
-      </aside>
-      <section id="moduleDetail" class="module-detail"></section>
-    </section></div>
+      <div class="desk-scroll">
+        <section class="desk-body" id="deskStart">
+          <header class="page-heading">
+            <h1>工作台</h1>
+            <button class="button primary" id="deskCreate"><span aria-hidden="true">＋</span> 新建流程</button>
+          </header>
+          <div id="deskFlows"></div>
+          <div class="desk-panels">
+            <section class="desk-panel">
+              <header class="panel-heading"><h2>最近试跑</h2></header>
+              <div id="deskRuns"></div>
+            </section>
+            <form id="deskForm" class="desk-panel">
+              <header class="panel-heading">
+                <h2><label for="deskGoal">Agent 任务</label></h2>
+                <button type="button" id="deskHistory" class="text-action">历史任务</button>
+              </header>
+              <textarea id="deskGoal" rows="3" placeholder="描述要交给 Agent 的任务…" aria-label="任务目标"></textarea>
+              <div class="desk-form-foot">
+                <button class="button" type="submit">在 Agent 中继续 <span aria-hidden="true">→</span></button>
+              </div>
+            </form>
+          </div>
+        </section>
+        <section id="directoryPage" class="desk-body hidden"></section>
+      </div>
     </main>
 
-
     <main id="builderView" class="view builder-view hidden">
-      <aside class="palette">
+      <div class="builder-panels" role="group" aria-label="画布面板">
+        <button type="button" data-panel="canvas" aria-controls="canvasPanel" aria-pressed="true">画布</button>
+        <button type="button" data-panel="palette" aria-controls="palettePanel" aria-pressed="false">节点库</button>
+        <button type="button" data-panel="inspector" aria-controls="inspector" aria-pressed="false">属性</button>
+      </div>
+      <aside class="palette" id="palettePanel" aria-label="节点库">
         <div class="palette-head">
           <span>节点库</span>
           <span class="palette-hint">点击或拖入画布</span>
         </div>
         <div class="palette-scroll" id="palette"></div>
-        <div class="palette-foot">
-          <button class="mini-link" id="autoLayoutBtn">自动排列</button>
-          <button class="mini-link" id="fitBtn">适应画布</button>
-        </div>
       </aside>
 
-      <section class="canvas-shell">
+      <section class="canvas-shell" id="canvasPanel" aria-label="流程画布">
         <div class="canvas-toolbar">
           <div class="flow-title-wrap">
-            <input id="flowNameInput" class="flow-name-input" placeholder="流程名称" />
+            <input id="flowNameInput" class="flow-name-input" aria-label="流程名称" placeholder="流程名称" />
             <span id="dirtyBadge" class="dirty-badge hidden">未保存</span>
           </div>
           <div class="canvas-tools">
-            <button class="icon-button" id="zoomOutBtn" title="缩小">−</button>
+            <button class="mini-link" id="autoLayoutBtn">自动排列</button>
+            <button class="icon-button" id="zoomOutBtn" title="缩小" aria-label="缩小">−</button>
             <span id="zoomText" class="zoom-text">100%</span>
-            <button class="icon-button" id="zoomInBtn" title="放大">＋</button>
-            <button class="icon-button" id="fitBtn2" title="适应画布">⤢</button>
+            <button class="icon-button" id="zoomInBtn" title="放大" aria-label="放大">＋</button>
+            <button class="icon-button" id="fitBtn" title="适应画布" aria-label="适应画布">⤢</button>
           </div>
         </div>
         <div class="canvas-scroll" id="canvasScroll">
@@ -90,51 +92,38 @@
         <div class="run-dock hidden" id="runDock"></div>
       </section>
 
-      <aside class="inspector" id="inspector"></aside>
+      <aside class="inspector" id="inspector" aria-label="属性"></aside>
     </main>
 
     <main id="agentView" class="view agent-view hidden">
       <div class="agent-page">
         <header class="agent-head">
-          <div>
-            <span class="eyebrow">LOCAL AGENT</span>
-            <h1>通用本地 Agent</h1>
-            <p>名字叫「我」。给一个目标，它自己拆步骤、调工具、看结果、继续做。能读写文件、做表格、读 PDF、搜网页、开浏览器点按钮，也能操作平台模块。</p>
-          </div>
-          <button class="button small" id="agentBackBtn">返回模块</button>
+          <h1>本地 Agent</h1>
         </header>
 
-        <div id="agentProductBar" class="agent-product-bar">
-          <span id="agentProductEntry">入口：本地 App</span>
-          <span id="agentProductBrain">大脑：加载中</span>
-          <span id="agentProductTools">工具：-</span>
-          <button class="agent-attach-btn" id="agentProductRefresh" type="button">刷新状态</button>
-          <button class="agent-attach-btn" id="agentBrainToggle" type="button">切换大脑</button>
-          <button class="agent-attach-btn" id="agentBrainReset" type="button">新会话</button>
-        </div>
-        <div id="agentStatsBar" class="agent-stats"></div>
-
         <section class="agent-compose">
-          <textarea id="agentGoal" rows="3" placeholder="例如：扫描工作区里所有 md 文件，整理成一份目录说明放到桌面；或者：读取某个文件，把里面的问题列出来。"></textarea>
-          <div class="agent-attach-row">
-            <button class="agent-attach-btn" id="agentAddImageBtn" type="button">＋图</button>
-            <input id="agentImageInput" type="file" accept="image/*" multiple hidden />
-            <div id="agentImagePreview" class="agent-image-preview"></div>
-          </div>
-          <div class="agent-schedule-row">
-            <span>定时</span>
-            <input id="agentScheduleAt" type="datetime-local" />
-            <button class="agent-attach-btn" id="agentScheduleBtn" type="button">排期</button>
-          </div>
-          <label class="agent-long-option"><input type="checkbox" id="agentLongTask" /> 长任务自动续跑（最多 2 次）</label>
+          <label class="agent-compose-label" for="agentGoal">任务目标</label>
+          <textarea id="agentGoal" rows="3" placeholder="描述要完成的工作，例如整理工作区里的文件"></textarea>
+          <div class="agent-image-preview" id="agentImagePreview"></div>
           <div class="agent-compose-foot">
-            <div class="agent-examples">
+            <button class="agent-attach-btn" id="agentAddImageBtn" type="button">添加图片</button>
+            <input id="agentImageInput" type="file" accept="image/*" multiple hidden />
+            <button class="button primary" id="agentRunBtn">开始执行</button>
+          </div>
+          <details class="agent-options">
+            <summary>任务选项与示例</summary>
+            <div class="agent-schedule-row">
+              <label for="agentScheduleAt">定时执行</label>
+              <input id="agentScheduleAt" type="datetime-local" />
+              <button class="agent-attach-btn" id="agentScheduleBtn" type="button">排期</button>
+            </div>
+            <label class="agent-long-option"><input type="checkbox" id="agentLongTask" /> 长任务自动续跑（最多 2 次）</label>
+            <div class="agent-examples" aria-label="任务示例">
               <button data-agent-example="列出工作区根目录，按文件夹整理成清单。">列目录</button>
               <button data-agent-example="在工作区找出所有 md 文件，汇总每份文件是做什么的。">找文件</button>
               <button data-agent-example="读取平台说明文件，告诉我现在还有哪些没接。">读说明</button>
             </div>
-            <button class="button primary" id="agentRunBtn">开始执行</button>
-          </div>
+          </details>
         </section>
 
         <section id="agentCurrent" class="agent-current"></section>
@@ -147,8 +136,8 @@
             <button class="agent-attach-btn" id="agentArchiveViewBtn" type="button">查看归档</button>
           </div>
           <div class="agent-history-tools">
-            <input id="agentHistorySearch" type="search" placeholder="搜任务目标或编号" />
-            <select id="agentHistoryStatus">
+            <input id="agentHistorySearch" type="search" aria-label="搜索任务" placeholder="搜索目标或任务编号" />
+            <select id="agentHistoryStatus" aria-label="按任务状态筛选">
               <option value="">全部状态</option>
               <option value="running">执行中</option>
               <option value="done">完成</option>
@@ -160,6 +149,17 @@
           </div>
           <div id="agentHistory"></div>
         </section>
+        <details class="agent-diagnostics">
+          <summary>模型与运行状态</summary>
+          <div id="agentProductBar" class="agent-product-bar">
+            <span id="agentProductBrain">正在读取模型状态…</span>
+            <span id="agentProductTools"></span>
+            <button class="agent-attach-btn" id="agentProductRefresh" type="button">刷新状态</button>
+            <button class="agent-attach-btn" id="agentBrainToggle" type="button">切换模型</button>
+            <button class="agent-attach-btn" id="agentBrainReset" type="button">新会话</button>
+          </div>
+          <div id="agentStatsBar" class="agent-stats"></div>
+        </details>
       </div>
     </main>
   </div>

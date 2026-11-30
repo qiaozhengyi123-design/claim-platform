@@ -1,6 +1,6 @@
 /*
  * 自动理赔搭建平台 · 本地服务
- * 只监听 127.0.0.1:8772，不对外联网（除主动配置的模型 / 飞书接口）。
+ * 默认监听 127.0.0.1:8772（可用 PORT 环境变量覆盖），不对外联网（除主动配置的模型 / 飞书接口）。
  */
 const http = require('http');
 const fs = require('fs');
@@ -34,7 +34,7 @@ const CLAIMS_DECISION_FILE = path.join(DATA, '案件处置记录.json');
 const CLAIMS_DECISION_PENDING_FILE = path.join(DATA, '案件待确认.json');
 const DEFAULT_CLAIMS_RULES = { dedupeInvoices: false, selfPayCompare: 'raw', requirePolicyActive: true, requireImagesReadable: true };
 const WORKSPACE_ROOT = path.join(ROOT, '..', '..');
-const PORT = 8772;
+const PORT = Number(process.env.PORT) || 8772;
 
 const FLOWS_FILE = path.join(DATA, 'flows.json');
 const SETTINGS_FILE = path.join(DATA, 'settings.json');
@@ -227,7 +227,7 @@ function writeSettings(body) {
   return clean;
 }
 
-/* ---------------------------------------------------------------- 模块进度 */
+/* ---------------------------------------------------------------- 理赔模块资料 */
 
 const DEFAULT_MODULES = [
   {
@@ -235,8 +235,6 @@ const DEFAULT_MODULES = [
     name: '案件读取',
     icon: 'file',
     status: '待接入',
-    progress: 35,
-    stage: '第 2 步 / 共 4 步',
     summary: '从初审页面读取案件字段。',
     current: '案例库已经可以演练；实时读取当前案件还没有接。',
     done: ['案例字段结构已定', '案例库可以新增、删除', '读取节点能在流程里跑'],
@@ -256,11 +254,9 @@ const DEFAULT_MODULES = [
     name: '保单读取',
     icon: 'shield',
     status: '待接入',
-    progress: 30,
-    stage: '第 1 步 / 共 4 步',
     summary: '读取有效保单、险种、保险期间和客户资料。',
     current: '保单字段结构已定；采集保单资料还没有接进平台。',
-    done: ['保单字段结构', '演练案例包含保单', '险种与保险期间校验可用'],
+    done: ['保单字段结构', '案例包含保单字段', '险种与保险期间校验可用'],
     issues: [
       { level: '高', text: '实时保单页读取未接' },
       { level: '中', text: '多保单选择规则还没有在真实页面验证' },
@@ -277,11 +273,9 @@ const DEFAULT_MODULES = [
     name: '信息比对',
     icon: 'columns',
     status: '已接入',
-    progress: 85,
-    stage: '第 3 步 / 共 4 步',
     summary: '对比理赔层与保单层的姓名、业务员、职业、单位、地址。',
     current: '姓名、业务员、职业已经能用；单位和地址的容错还没做。',
-    done: ['两层字段映射', '不一致清单', '演练案例可验证'],
+    done: ['两层字段映射', '不一致清单', '案例可验证'],
     issues: [
       { level: '中', text: '地址写法不同容易误报' },
       { level: '低', text: '多字段缺失时的提示还不够具体' },
@@ -298,8 +292,6 @@ const DEFAULT_MODULES = [
     name: '规则判断',
     icon: 'scale',
     status: '已接入',
-    progress: 90,
-    stage: '第 4 步 / 共 4 步',
     summary: '普通/简易、险种期间、职业合理性、地址和票据规则。',
     current: '主要规则已经能判断；规则版本管理还没做。',
     done: ['普通/简易 4500 元阈值', '职业代码 2,087 条', '险种与保险期间', '地址详细度', '票据差额与重复'],
@@ -319,8 +311,6 @@ const DEFAULT_MODULES = [
     name: '影像与票据',
     icon: 'scan',
     status: '进行中',
-    progress: 50,
-    stage: '第 2 步 / 共 3 步',
     summary: '影像转正、拆页、票据识别和费用清单核对。',
     current: '票据核对规则可用；影像整理和 OCR 还没有接。',
     done: ['案例票据数据', '票款合计、差额、重复票规则', '票据明细可从案例带进流程'],
@@ -342,8 +332,6 @@ const DEFAULT_MODULES = [
     name: '台账登记',
     icon: 'table',
     status: '进行中',
-    progress: 60,
-    stage: '第 2 步 / 共 3 步',
     summary: '把结果整理成台账一行，交给自动填表。',
     current: '台账行能用剪贴板复制；直接写入 WPS 还没接。',
     done: ['按列生成台账行', '一键复制', '可以和自动填表配合'],
@@ -363,8 +351,6 @@ const DEFAULT_MODULES = [
     name: '通知与月报',
     icon: 'send',
     status: '待接入',
-    progress: 20,
-    stage: '第 1 步 / 共 3 步',
     summary: '飞书通知、发送记录和月度汇总。',
     current: '通知文案能生成；Webhook 发送还没配，月报还没做。',
     done: ['通知模板', '案件类型和问题数量能带入'],
@@ -384,11 +370,9 @@ const DEFAULT_MODULES = [
     name: '流程编排',
     icon: 'layers',
     status: '已接入',
-    progress: 75,
-    stage: '第 3 步 / 共 4 步',
     summary: '把各个模块串成一条可执行的理赔流程。',
     current: '节点画布、保存、运行、人工确认都能用；分支和异常跳转还没做。',
-    done: ['16 个节点', '画布连线、保存、运行', '人工确认暂停', '流程模板和演练案例'],
+    done: ['16 个节点', '画布连线、保存、运行', '人工确认暂停', '流程模板和案例'],
     issues: [
       { level: '中', text: '只按主线执行，不支持分支' },
       { level: '中', text: '实时节点未接，流程仍然只是演练' },
@@ -410,17 +394,6 @@ function loadModules() {
     modules = clone(DEFAULT_MODULES);
     writeJson(MODULES_FILE, modules);
   }
-  const coordinators = modules.filter((item) => COORDINATOR_RE.test(item.name || ''));
-  const others = modules.filter((item) => !COORDINATOR_RE.test(item.name || ''));
-  if (coordinators.length && others.length) {
-    const average = Math.round(others.reduce((sum, item) => sum + (Number(item.progress) || 0), 0) / others.length);
-    for (const mod of coordinators) {
-      mod.progress = average;
-      mod.status = average >= 80 ? '已接入' : average > 0 ? '进行中' : '待接入';
-      mod.stage = `总控 · ${others.length} 个模块`;
-      if (!mod.current || mod.current.startsWith('刚添加')) mod.current = `统筹 ${others.length} 个模块，平均进度 ${average}%。`;
-    }
-  }
   return modules;
 }
 function saveModules(modules) {
@@ -438,14 +411,14 @@ function moduleActionLabel(mod) {
 
 function localModuleAnswer(mod, question, settings) {
   const q = text(question);
-  const head = `「${mod.name}」现在是「${mod.status}」，进度 ${Number(mod.progress) || 0}%。${mod.stage || ''}`;
+  const head = `「${mod.name}」现在是「${mod.status}」。`;
   const top = (mod.issues || [])[0];
   const directions = (mod.directions || []).slice(0, 3);
   if (/怎么用|使用|入口|在哪|不会/.test(q)) {
-    const next = moduleActionLabel(mod) === '案例库' ? '底部「案例库」可以加演练案例。' : `点「${moduleActionLabel(mod)}」可以去看对应流程。`;
-    return `这个模块这样用：左边点「${mod.name}」，右边看「当前进度」；要改状态就点「更新进度」。${next} 不会操作就直接在这里问。`;
+    const next = moduleActionLabel(mod) === '案例库' ? '在「工作流库」里可以打开案例库，案例由你手动新增。' : `点「${moduleActionLabel(mod)}」可以去看对应流程。`;
+    return `这个模块负责：${mod.summary || '暂无说明'}。${next} 不会操作就直接在这里问。`;
   }
-  if (/卡|进度|哪里|到哪|现状/.test(q)) {
+  if (/卡|哪里|到哪|现状/.test(q)) {
     return `${head} 当前情况：${mod.current || '暂无说明'}${top ? ` 最需要先处理：${top.text}。` : ''}`;
   }
   if (/改|整改|下一步|设计|方向|先做|怎么办/.test(q)) {
@@ -456,7 +429,7 @@ function localModuleAnswer(mod, question, settings) {
     return '点右上角「接口设置」，填接口地址、密钥、模型，先点「测试连接」，成功再保存。' + (settings.key ? '' : ' 现在还没有保存密钥。') + ' 如果提示模型名不对，确认模型名是 deepseek-flash。';
   }
   if (/软件|平台|开始|整体|怎么弄/.test(q)) {
-    return '先从左边选一个模块，看右边进度和整改建议；要跑流程点右上角「流程库」，选标准初审，点运行。所有运行都是演练，不写真实系统。';
+    return '先从「工作流库」选一条流程，看节点和运行结果；要补案例就到「案例库」手动新增。所有运行都是演练，不写真实系统。';
   }
   return `${head} 当前：${mod.current || '暂无说明'} 下一步建议：${directions[0] || '先补这个模块的说明'}。`;
 }
@@ -3109,7 +3082,7 @@ const COORDINATOR_TOOLS = [
     type: 'function',
     function: {
       name: 'list_modules',
-      description: '列出平台所有理赔模块的当前状态、进度和主要问题',
+      description: '列出平台所有理赔模块的当前状态和主要问题',
       parameters: { type: 'object', properties: {} },
     },
   },
@@ -3117,28 +3090,10 @@ const COORDINATOR_TOOLS = [
     type: 'function',
     function: {
       name: 'read_module',
-      description: '读取一个理赔模块的完整资料（进度、已完成、整改建议、设计方向）',
+      description: '读取一个理赔模块的完整资料（已完成、整改建议、设计方向）',
       parameters: {
         type: 'object',
         properties: { moduleId: { type: 'string', description: '模块 id 或模块名称' } },
-        required: ['moduleId'],
-      },
-    },
-  },
-  {
-    type: 'function',
-    function: {
-      name: 'update_module',
-      description: '更新一个理赔模块的状态、进度、当前阶段或当前情况',
-      parameters: {
-        type: 'object',
-        properties: {
-          moduleId: { type: 'string', description: '模块 id 或模块名称' },
-          status: { type: 'string', enum: ['待接入', '进行中', '已接入'] },
-          progress: { type: 'number', description: '0 到 100' },
-          stage: { type: 'string' },
-          current: { type: 'string' },
-        },
         required: ['moduleId'],
       },
     },
@@ -5194,26 +5149,14 @@ async function executeCoordinatorToolInner(name, args, context = {}) {
     return {
       ok: true,
       modules: modules.map((item) => ({
-        id: item.id, name: item.name, status: item.status, progress: item.progress,
-        stage: item.stage, current: item.current, issueCount: (item.issues || []).length,
+        id: item.id, name: item.name, status: item.status,
+        current: item.current, issueCount: (item.issues || []).length,
       })),
     };
   }
   if (name === 'read_module') {
     const mod = modules.find((item) => item.id === text(args.moduleId) || item.name === text(args.moduleId));
     return mod ? { ok: true, module: mod } : { ok: false, error: '没有这个模块' };
-  }
-  if (name === 'update_module') {
-    const mod = modules.find((item) => item.id === text(args.moduleId) || item.name === text(args.moduleId));
-    if (!mod) return { ok: false, error: '没有这个模块' };
-    const changed = [];
-    if (['待接入', '进行中', '已接入'].includes(args.status)) { mod.status = args.status; changed.push('status'); }
-    if (args.progress != null) { mod.progress = Math.max(0, Math.min(100, toNumber(args.progress))); changed.push('progress'); }
-    if (args.stage != null) { mod.stage = text(args.stage); changed.push('stage'); }
-    if (args.current != null) { mod.current = text(args.current); changed.push('current'); }
-    mod.updatedAt = nowIso();
-    saveModules(modules);
-    return { ok: true, module: { id: mod.id, name: mod.name, status: mod.status, progress: mod.progress, stage: mod.stage, current: mod.current }, changed };
   }
   if (name === 'list_flows') {
     return {
@@ -5623,7 +5566,7 @@ function toolActionLabel(name, result) {
   if (!result || result.ok === false) return `调用 ${name} 失败：${(result && result.error) || '未知错误'}`;
   if (name === 'list_modules') return `读取了 ${result.modules ? result.modules.length : 0} 个模块`;
   if (name === 'read_module') return `读取了模块「${result.module ? result.module.name : ''}」`;
-  if (name === 'update_module') return `更新了模块「${result.module ? result.module.name : ''}」：${result.module ? result.module.status : ''} ${result.module ? result.module.progress : ''}%`;
+
   if (name === 'list_flows') return `读取了 ${result.flows ? result.flows.length : 0} 条流程`;
   if (name === 'run_flow') return `运行了「${result.flowName || ''}」：${result.status === 'paused' ? '等待人工确认' : result.status === 'done' ? '完成' : result.status}`;
   if (name === 'list_directory') return `列出了 ${result.path || ''}：${result.count || 0} 项`;
@@ -5802,8 +5745,8 @@ function toolActionLabel(name, result) {
 
 function coordinatorSystem(mod, modules, flows) {
   const moduleLines = modules.map((item) => ({
-    id: item.id, name: item.name, status: item.status, progress: item.progress,
-    stage: item.stage, current: item.current,
+    id: item.id, name: item.name, status: item.status,
+    current: item.current,
     issues: (item.issues || []).map((issue) => issue.text).slice(0, 2),
     directions: (item.directions || []).slice(0, 2),
   }));
@@ -5811,7 +5754,7 @@ function coordinatorSystem(mod, modules, flows) {
   return `你是「自动理赔搭建平台」的总控，名叫「${mod.name}」，负责汇总和调度所有理赔模块。用户是理赔业务人员，不懂代码。
 平台模块：${JSON.stringify(moduleLines, null, 2)}
 平台流程：${JSON.stringify(flowLines, null, 2)}
-你可以调用工具：list_modules、read_module、update_module、list_flows、run_flow，也可以操作本机文件和命令：list_directory、search_files、read_file、write_file、delete_path、run_command，还可以读写 Excel、读写 Word、读/OCR PDF、用 Bing 搜索和抓网页，可以用浏览器打开网页、读页面、点击、填写、下拉、上传文件、下载文件、等待、切换标签页、截图、执行页面脚本，以及截桌面、切窗口、点鼠标、输入文字；需要延迟执行任务时用 schedule_task。全盘路径都可用；覆盖已有文件或删除前会自动备份到 数据/文件备份，操作记录在 数据/文件操作日志.txt。
+你可以调用工具：list_modules、read_module、list_flows、run_flow，也可以操作本机文件和命令：list_directory、search_files、read_file、write_file、delete_path、run_command，还可以读写 Excel、读写 Word、读/OCR PDF、用 Bing 搜索和抓网页，可以用浏览器打开网页、读页面、点击、填写、下拉、上传文件、下载文件、等待、切换标签页、截图、执行页面脚本，以及截桌面、切窗口、点鼠标、输入文字；需要延迟执行任务时用 schedule_task。全盘路径都可用；覆盖已有文件或删除前会自动备份到 数据/文件备份，操作记录在 数据/文件操作日志.txt。
 用户让你扫描、读取、修改文件或执行命令时，直接调用工具去做，不要说“扫不了”“改不了”或“权限不够”。优先在工作区操作；用户明确要求全盘时再全盘。执行删除、覆盖、批量命令前，先用一句话说明你要做什么，然后执行。不要执行明显会毁系统的命令。
 回答要求：中文口语，简短；先给结论，最多 3 条建议，总字数不超过 150 字。不要用 Markdown，不要加粗，不要写标题。
 
@@ -5821,17 +5764,15 @@ ${readAgentRules().slice(0, 8000) || '暂无'}`;
 
 function localCoordinatorAnswer(question, modules, flows) {
   const q = text(question);
-  const avg = modules.length ? Math.round(modules.reduce((sum, item) => sum + (Number(item.progress) || 0), 0) / modules.length) : 0;
-  const lines = modules.map((item) => `${item.name} ${Number(item.progress) || 0}%（${item.status}）`).join('；');
+  const statusLine = modules.map((item) => `${item.name}（${item.status}）`).join('；');
   if (/流程/.test(q)) return `现在有 ${flows.length} 条流程：${flows.map((flow) => flow.name).join('、')}。配置接口后我可以直接帮你跑。`;
-  if (/模块|进度|汇总|情况/.test(q)) return `平台共 ${modules.length} 个模块，平均进度 ${avg}%。${lines}。现在没配置接口，我只能先汇总；配置后可以读取和修改每个模块。`;
+  if (/模块|进度|汇总|情况/.test(q)) return `平台共 ${modules.length} 个模块：${statusLine}。平台不统计百分比，只看接入状态；配置接口后可以读取每个模块的资料。`;
   if (/下一步|整改|先做|怎么办/.test(q)) {
     const issues = modules.filter((item) => (item.issues || []).length).map((item) => `${item.name}：${item.issues[0].text}`);
-    return `平均进度 ${avg}%。优先处理：${issues.slice(0, 3).join('；') || '先补齐各模块的当前情况'}。`;
+    return `优先处理：${issues.slice(0, 3).join('；') || '先补齐各模块的当前情况'}。`;
   }
-  return `我是平台总控。现在共 ${modules.length} 个模块，平均进度 ${avg}%。你可以让我汇总模块、修改进度或跑流程；配置接口后这些操作可以直接执行。`;
+  return `我是平台总控。现在共 ${modules.length} 个模块：${statusLine}。你可以让我汇总模块或跑流程；配置接口后这些操作可以直接执行。`;
 }
-
 async function coordinatorChat(settings, system, history, imageData) {
   const messages = [{ role: 'system', content: system }, ...history.map((item) => ({ ...item }))];
   if (imageData.length) {
@@ -8404,12 +8345,12 @@ try {
           }
           let bin, argv;
           if (sk.kind === 'python') { bin = python; argv = [sk.exec]; }
-          else if (sk.kind === 'ego') { bin = 'pwsh.exe'; argv = ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', 'C:\\Users\\qzy\\Desktop\\智能体平台总工作区\\工作流模块\\队列执行.ps1', '-Kind', 'ego', '-Script', sk.exec]; }
+          else if (sk.kind === 'ego') { bin = 'powershell.exe'; argv = ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', 'C:\\Users\\qzy\\Desktop\\智能体平台总工作区\\工作流模块\\队列执行.ps1', '-Kind', 'ego', '-Script', sk.exec]; }
           else if (sk.id === 'oneclick' || sk['需要控制台']) {
             // 脚本内部会驱动 ego，必须由带控制台的队列执行器来跑
-            bin = 'pwsh.exe';
+            bin = 'powershell.exe';
             argv = ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', 'C:\\Users\\qzy\\Desktop\\智能体平台总工作区\\工作流模块\\队列执行.ps1', '-Kind', 'pwsh', '-Script', sk.exec];
-          } else { bin = 'pwsh.exe'; argv = ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', sk.exec]; }
+          } else { bin = 'powershell.exe'; argv = ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', sk.exec]; }
           const extra = String(cfg && cfg.args || '').trim();
           const queueMode = (sk.kind === 'ego' || sk.id === 'oneclick' || sk['需要控制台']) ? true : false;
           if (queueMode) {
@@ -9031,6 +8972,26 @@ function serveFile(res, file) {
   });
 }
 
+function ensureSkillExecutor() {
+  try {
+    const { spawn } = require('child_process');
+    const script = 'C:\\Users\\qzy\\Desktop\\智能体平台总工作区\\工作流模块\\ego队列执行器.ps1';
+    if (!fs.existsSync(script)) return;
+    const lock = path.join(path.dirname(script), 'ego队列', '执行器.pid');
+    if (fs.existsSync(lock)) {
+      const pidText = String(fs.readFileSync(lock, 'utf8')).trim();
+      const pid = parseInt(pidText, 10);
+      if (pid > 0) {
+        try { process.kill(pid, 0); return; } catch (e) { /* 进程已退出，继续启动 */ }
+      }
+    }
+    // 不从平台进程直接拉起执行器：平台进程无控制台，ego-browser 会连不上 ego_cli。
+    // 执行器由 工作流模块\启动执行器.ps1 在带控制台的宿主里启动；这里只做存在性检查。
+    try { fs.writeFileSync(path.join(path.dirname(script), 'ego队列', '执行器_提示.txt'), 'executor must be started by 启动执行器.ps1'); } catch (e) { /* ignore */ }
+  } catch (error) { /* 启动失败不阻塞平台 */ }
+}
+setTimeout(() => { try { ensureSkillExecutor(); } catch (e) { /* ignore */ } }, 2000);
+
 function capabilities() {
   const items = [
     { name: '网页读取 / 案件采集', detail: '总助手 + 网页办事员', file: path.join(ROOT, '..', '总助手', '总助手.exe') },
@@ -9283,6 +9244,18 @@ const server = http.createServer(async (req, res) => {
         recentRuns: recentRuns(),
       });
     }
+
+  if (pathname === '/api/modules' && req.method === 'GET') {
+    return sendJson(res, 200, { ok: true, modules: loadModules() });
+  }
+
+  if (pathname === '/api/flows' && req.method === 'GET') {
+    return sendJson(res, 200, { ok: true, flows: loadFlows().map((flow) => ({ ...flow, nodeCount: (flow.nodes || []).length })) });
+  }
+
+  if (pathname === '/api/cases' && req.method === 'GET') {
+    return sendJson(res, 200, { ok: true, cases: loadCases() });
+  }
 
     const flowPutMatch = pathname.match(/^\/api\/flows\/([^/]+)$/);
     if (flowPutMatch && req.method === 'PUT') {
@@ -9724,10 +9697,10 @@ const server = http.createServer(async (req, res) => {
       }
 
       const context = {
-        name: mod.name, summary: mod.summary, status: mod.status, progress: mod.progress,
-        stage: mod.stage, current: mod.current, done: mod.done, issues: mod.issues, directions: mod.directions,
+        name: mod.name, summary: mod.summary, status: mod.status,
+        current: mod.current, done: mod.done, issues: mod.issues, directions: mod.directions,
       };
-      const platformLine = loadModules().map((item) => `${item.name} ${Number(item.progress) || 0}% ${item.status}`).join('；');
+      const platformLine = loadModules().map((item) => `${item.name}（${item.status}）`).join('；');
       const baseSystem = `你是「自动理赔搭建平台」里的模块调试助手，正在帮助一位理赔业务人员调试「${mod.name}」模块。用户不懂代码。
 平台模块：${platformLine}
 模块资料：${JSON.stringify(context, null, 2)}
@@ -9812,8 +9785,6 @@ const server = http.createServer(async (req, res) => {
         name,
         icon: 'grid',
         status: ['待接入', '进行中', '已接入'].includes(body.status) ? body.status : '待接入',
-        progress: Math.max(0, Math.min(100, toNumber(body.progress))),
-        stage: text(body.stage) || '第 1 步 / 共 1 步',
         summary: text(body.summary),
         current: text(body.current) || '刚添加，还没有填写当前情况。',
         done: [],
@@ -9842,8 +9813,6 @@ const server = http.createServer(async (req, res) => {
       if (!mod) return sendJson(res, 404, { ok: false, error: '没有这个模块' });
       const body = await readBody(req);
       if (['待接入', '进行中', '已接入'].includes(body.status)) mod.status = body.status;
-      if (body.progress != null) mod.progress = Math.max(0, Math.min(100, toNumber(body.progress)));
-      if (body.stage != null) mod.stage = text(body.stage);
       if (body.current != null) mod.current = text(body.current);
       mod.updatedAt = nowIso();
       saveModules(modules);
