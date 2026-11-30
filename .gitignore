@@ -3,7 +3,7 @@
 node_modules/
 构建临时/
 预览*.png
-debug.log
+*.log
 
 # Python 缓存
 __pycache__/
