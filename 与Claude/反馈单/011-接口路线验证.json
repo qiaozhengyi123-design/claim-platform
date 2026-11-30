@@ -1,0 +1,38 @@
+{
+  "任务号": "011-接口路线验证",
+  "下发方": "Claude",
+  "执行方": "DSH",
+  "执行时间": "2026-11-30 22:18–22:27",
+  "总体结论": "接口路线已跑通（A1/A3/A4 全过），但数据覆盖不如页面爬取：接口只喂饱 17 条规则，页面路线 28 条；事件始终为 0 条；保单列表接口始终抓不到。",
+  "A1_单案试跑": {
+    "首跑结果": "退出码 4（NO_RESPONSE_EVENT）",
+    "根因": "ego 的 page 对象没有 on() 方法，只有 cdp() + events()。你写的 detail.on(\"response\") 必然失败。",
+    "ego页面对象方法清单": ["acceptDialog","cdp","click","close","dblclick","dismissDialog","dragAndDrop","evaluate","events","fetch","fill","focus","goto","hover","info","openedBy","press","reload","screenshot","selectOption","setInputFiles","snapshot","targetId","title","url","waitForEvent","waitForFileChooser","waitForFunction","waitForLoadState","waitForSelector","waitForTimeout","waitForURL"],
+    "修复方式": "DSH 直接把 接口拉取_只读.mjs 的监听逻辑换成 CDP：cdp(\"Network.enable\") → events() 清缓冲 → reload → 循环 events() 取 Network.responseReceived → cdp(\"Network.getResponseBody\") 取响应体，轮询 12 秒补齐。",
+    "复跑结果": "成功。接口对比 OK：规则 17：命中 0、通过 9、待核 6、缺项 2；got=registerDetail,scanDetail,relation,images；missing=policies；保单 1 条、事件 0 条。"
+  },
+  "A2_字段口径": {
+    "rgtoccupation": "职业代码（7 位数字，实际值 8010101），不是职业名称",
+    "rgtantsex": "代码（1/2），不是「男/女」；实际值 2",
+    "事故日期": "rgtdate 是立案日期（与 scandate 同一天），不是事故日期；registerinit 和 queryScanDetail 里都没有独立的事故日期字段，scanDetail.accdesc 为空、只有 reasoncodes（出险原因代码数组）",
+    "queryImage_otherInfos": "otherInfos 条数 ≠ 页面页数。每类都是 1 条 otherInfo，真正的张数在 otherInfos[0].urlInfos 数组里；本案件 7 类对应 urlInfos 张数：身份证明类 4、事件1-费用类 4、事件1-事故证明 7、转账银行卡 1、税单 2、客户声明书 2、理赔申请书 3",
+    "额外发现": "urlInfos 里已经带图片地址（tifUrl/url 指向 /download/api/v1/download/file?objectKey=...，以及 servicePath=https://msim.minshenglife.com/image200907/、picPath、picName、pageCode），意味着「影像查询」页面本身就收到了图片数据地址，不一定需要点下载按钮。这条对 010 影像摸底（T2）是直接证据。"
+  },
+  "A3_两路线对比": {
+    "接口路线": "规则 17：命中 0、通过 9、待核 6、缺项 2；保单 1 条、事件 0 条",
+    "页面路线": "规则 28：命中 0、通过 27、待核 1、缺项 0；保单 1 条、事件 1 条",
+    "结论": "同案同数据，规则总数差 11 条（接口 17 / 页面 28）；事件少 1 条；待核多 5 项、缺项多 2 项。接口路线目前只能作为「快速预筛」，不能替代页面路线做最终判断。"
+  },
+  "A4_批量稳定性": {
+    "结果": "5/5 件成功（0 失败）",
+    "每件耗时": "约 31s / 34s / 31s / 37s / 53s，平均约 37 秒/件",
+    "共同问题": "5 件全部 missing=policies（保单列表接口没抓到）、事件全部 0 条；规则恒为 17 条，命中 0–2 项，待核 6 项、缺项 2 项"
+  },
+  "待修问题": [
+    "policies 没抓到：WANT 里写的是 /comprehensivequerybutton/policylist，实际请求路径可能不同，建议抓一次页面完整 XHR 列表核对路径",
+    "事件 0 条：接口包里没有事件数据，需要新接口或从详情页事件表格解析",
+    "规则数 17 vs 28：说明接口响应缺少页面能读到的字段，需要按规则引擎需要的字段清单逐项对照"
+  ],
+  "DSH修改": "运行目录的 接口拉取_只读.mjs 已改为 CDP 版并验证通过；仓库同名文件会同步提交（commit 见下）",
+  "仓库": "接口拉取_只读.mjs（CDP 版）已同步回仓库并推送；当前状态.md 与变更日志补记 011；A2 口径结论写入 内网地图/理赔核心接口与字典.md 第八节"
+}
