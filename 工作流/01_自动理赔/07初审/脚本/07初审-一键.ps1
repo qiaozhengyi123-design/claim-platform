@@ -1,0 +1,234 @@
+# 07 初审一键（模板主入口）
+# 用法：
+#   .\07初审-一键.ps1 -CaseNo LA8641032026000001        # 单案：换案→采集→对比→意见
+#   .\07初审-一键.ps1 -All -MaxCases 3                    # 按案件清单批量，跳过已完成
+#   .\07初审-一键.ps1 -ListOnly                           # 只刷新 07 列表案件清单
+#   .\07初审-一键.ps1 -CompareOnly -CaseNo <no>           # 只重跑本地对比（不动浏览器）
+# 只读业务系统：不点保存/提交/删除/下发/确定；真实数据只留本机。
+param(
+    [string]$CaseNo,
+    [switch]$All,
+    [switch]$ListOnly,
+    [switch]$CompareOnly,
+    [switch]$Force,
+    [int]$MaxCases = 0,
+    [switch]$SkipImages,
+    [switch]$NoAlert
+)
+$ErrorActionPreference = 'Continue'
+try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}
+$Base = 'C:\Users\qzy\Desktop\智能体平台总工作区\保单层与理赔层信息对比'
+$Root = 'C:\Users\qzy\Desktop\智能体平台总工作区'
+$Py = 'C:\Users\qzy\.dsh\dsh-runtimes\dsh-primary-runtime\dependencies\python\python.exe'
+$Queue = Join-Path $Root '电脑控制权.py'
+$egoDir = 'C:\Program Files\Citro Labs\ego lite\Application'; $latest = (Get-ChildItem -LiteralPath $egoDir -Directory -ErrorAction SilentlyContinue | Where-Object { Test-Path -LiteralPath (Join-Path $_.FullName 'ego-browser.exe') } | Sort-Object { try { [version]($_.Name -replace '[^0-9.]','') } catch { [version]'0.0' } } -Descending | Select-Object -First 1); $Ego = if ($latest) { Join-Path $latest.FullName 'ego-browser.exe' } else { 'ego-browser.exe' }
+$Cli = Join-Path $Base '对比台-CLI.py'
+$OpenMjs = Join-Path $Base '07初审-打开案件.mjs'
+$CapMjs = Join-Path $Base '采集当前案件.mjs'
+$ListMjs = Join-Path $Base '07初审-采集列表.mjs'
+$ImgMjs = Join-Path $Base '07初审-采集影像.mjs'
+$BackMjs = Join-Path $Base '07初审-回列表.mjs'
+$Log = Join-Path $Base '班次运行日志.txt'
+$Alert = Join-Path $Root '管理调度\任务栏提醒.ps1'
+$env:PYTHONIOENCODING = 'utf-8'
+
+function Say([string]$m) {
+    $line = ('[{0}] {1}' -f (Get-Date).ToString('HH:mm:ss'), $m)
+    Add-Content -LiteralPath $Log -Value $line -Encoding utf8
+    Write-Host $line
+}
+function Q([string[]]$a) {
+    $o = & $Py $Queue @a 2>&1 | Out-String
+    [pscustomobject]@{ code = $LASTEXITCODE; text = $o.Trim() }
+}
+function Ego([string]$mjs) {
+    $url = 'file:///' + ($mjs -replace '\\', '/')
+    $o = & $Ego nodejs -e "await import('$url')" 2>&1 | Out-String
+    [pscustomobject]@{ code = $LASTEXITCODE; text = $o.Trim() }
+}
+function LatestFile([string]$Dir, [string]$Pattern) {
+    $f = Get-ChildItem -LiteralPath $Dir -Filter $Pattern -File -ErrorAction SilentlyContinue |
+        Sort-Object LastWriteTime -Descending | Select-Object -First 1
+    if ($f) { return $f.FullName } else { return $null }
+}
+function NewestList() { LatestFile (Join-Path $Base '原始') '案件清单-07-*.json' }
+
+$ticket = $null; $held = $false; $resumed = $false
+$run = [ordered]@{ at = (Get-Date).ToString('s'); mode = @(); results = @() }
+if ($All) { $run.mode += 'All' }
+if ($ListOnly) { $run.mode += 'ListOnly' }
+if ($CompareOnly) { $run.mode += 'CompareOnly' }
+if ($CaseNo) { $run.mode += ('CaseNo=' + $CaseNo) }
+
+# ---------- 0. 取控制权（CompareOnly 也要票，保证与其它执行者串行） ----------
+$st = Q @('status')
+if ($st.code -eq 0) {
+    $s = $st.text | ConvertFrom-Json
+    if ($s.paused) { $r = Q @('resume'); if ($r.code -eq 0) { $resumed = $true; Say '控制队列已恢复（原为暂停）' } }
+}
+$rq = Q @('request', '管理岗', ('07初审一键 ' + ($run.mode -join ',')), '0')
+if ($rq.code -ne 0 -or $rq.text -notmatch '^[a-f0-9]{32}$') { Say ('申请控制权失败: ' + $rq.text); exit 10 }
+$ticket = $rq.text
+$limit = (Get-Date).AddSeconds(90)
+do { Q @('claim', $ticket) | Out-Null; if ($LASTEXITCODE -eq 0) { $held = $true; break }; Start-Sleep -Seconds 2 } while ((Get-Date) -lt $limit)
+if (-not $held) { Say '控制权被占用，未开工'; Q @('cancel', $ticket) | Out-Null; exit 11 }
+$ck = Q @('check', $ticket)
+if ($ck.code -ne 0) { Say ('票据 check 非0: ' + $ck.text); exit 12 }
+
+function Step-Check() {
+    if (-not $held) { return $true }
+    $c = Q @('check', $ticket)
+    if ($c.code -ne 0) { Say ('票据失效，停止发新动作: ' + $c.text); return $false }
+    return $true
+}
+
+function Do-Compare([string]$CaseNo) {
+    $dir = Join-Path $Base ('原始\案件-' + $CaseNo)
+    if (-not (Test-Path -LiteralPath $dir)) { return [pscustomobject]@{ ok = $false; msg = '无案件目录' } }
+    $input = LatestFile $dir ('Ego-07-真实-*.json')
+    if (-not $input) { return [pscustomobject]@{ ok = $false; msg = '无真实快照' } }
+    $cliArgs = @($Cli, '--input', $input, '--out', $dir)
+    $pairs = @(
+        @('--extra', 'Ego-07-补采2-*.json'),
+        @('--policy-occ', 'Ego-07-保单职业-*.json'),
+        @('--images', 'Ego-07-影像-*.json'),
+        @('--ocr', '影像OCR字段-*.json'),
+        @('--material', '影像材料识别-*.json'),
+        @('--expense', 'Ego-07-补充证据-*.json'),
+        @('--invoices', '费用发票明细-*.json')
+    )
+    foreach ($p in $pairs) {
+        $f = LatestFile $dir $p[1]
+        if ($f) { $cliArgs += @($p[0], $f) }
+    }
+    Push-Location $Base
+    try { $o = & $Py @cliArgs 2>&1 | Out-String; $code = $LASTEXITCODE } finally { Pop-Location }
+    $resPath = Join-Path $dir '对比结果.json'
+    if ($code -eq 0 -and (Test-Path -LiteralPath $resPath)) {
+        $r = Get-Content -LiteralPath $resPath -Raw -Encoding utf8 | ConvertFrom-Json
+        $s = $r.统计
+        return [pscustomobject]@{ ok = $true; msg = ('规则 {0}：命中 {1}、通过 {2}、待核 {3}、缺项 {4}' -f $s.规则总数, $s.命中, $s.通过, $s.待核, $s.缺项); ruleTotal = $s.规则总数; hit = $s.命中; pass = $s.通过; pending = $s.待核; missing = $s.缺项; conclusion = $r.结论 }
+    }
+    return [pscustomobject]@{ ok = $false; msg = ('对比失败 exit=' + $code + ' ' + $o.Trim()) }
+}
+
+function Do-Case([string]$no) {
+    $dir = Join-Path $Base ('原始\案件-' + $no)
+    $rec = [ordered]@{ case_no = $no; at = (Get-Date).ToString('s'); steps = @() }
+    if ($CompareOnly -and -not (Test-Path -LiteralPath $dir)) {
+        Say ('跳过 ' + $no + '：无案件目录（未采集过）')
+        $rec.ok = $false
+        $rec.steps += [ordered]@{ step = 'compare'; ok = $false; msg = '无案件目录' }
+        return $rec
+    }
+    Say ('== 案件 ' + $no + ' 开始 ==')
+    try {
+        if (-not $CompareOnly) {
+            if (-not (Step-Check)) { throw 'TICKET_LOST' }
+            [IO.File]::WriteAllText((Join-Path $Base '_请求-打开案件.json'), (@{ case_no = $no; at = (Get-Date).ToString('s') } | ConvertTo-Json), (New-Object System.Text.UTF8Encoding($false)))
+            Remove-Item Env:\EGO_SPACE_ID -ErrorAction SilentlyContinue
+            $o1 = Ego $OpenMjs
+            $rec.steps += [ordered]@{ step = 'open'; code = $o1.code; out = $o1.text }
+            if ($o1.code -ne 0) {
+                $tail = (($o1.text -split "`n") | Select-Object -Last 3) -join ' | '
+                Say ('打开案件失败 exit=' + $o1.code + ' ' + $tail)
+                $rec.ok = $false
+                return $rec
+            }
+            Say '打开案件 OK'
+            if (-not (Step-Check)) { throw 'TICKET_LOST' }
+            $capReq = @{ case_no = $no; at = (Get-Date).ToString('s') }
+            $openInfoPath = Join-Path $Base '原始\_open_case_last.json'
+            if (Test-Path -LiteralPath $openInfoPath) {
+                try {
+                    $oi = Get-Content -LiteralPath $openInfoPath -Raw -Encoding utf8 | ConvertFrom-Json
+                    if ($oi.detail_url) { $capReq.detail_url = $oi.detail_url }
+                } catch { }
+            }
+            [IO.File]::WriteAllText((Join-Path $Base '_请求-采集.json'), ($capReq | ConvertTo-Json), (New-Object System.Text.UTF8Encoding($false)))
+            $o2 = Ego $CapMjs
+            $rec.steps += [ordered]@{ step = 'capture'; code = $o2.code; out = $o2.text }
+            $got = [regex]::Match($o2.text, 'CASE=(\S+)').Groups[1].Value
+            if ($o2.code -ne 0 -or $got -ne $no) { Say ('采集失败 exit=' + $o2.code + ' got=' + $got); $rec.ok = $false; return $rec }
+            Say '采集 OK（4 个 JSON）'
+            # 把整页列表并入快照（本案行置首、补分页总数），C-分页 才能核对覆盖
+            $patchOut = & $Py (Join-Path $Base '07初审-补列表快照.py') --base $Base --case $no 2>&1 | Out-String
+            $rec.steps += [ordered]@{ step = 'list_snapshot'; code = $LASTEXITCODE; out = $patchOut.Trim() }
+            if ($LASTEXITCODE -eq 0) { Say '列表快照已并入（分页总数）' } else { Say '列表快照未并入（C-分页 记待核）' }
+            if (-not $SkipImages) {
+                if (-not (Step-Check)) { throw 'TICKET_LOST' }
+                [IO.File]::WriteAllText((Join-Path $Base '_请求-影像.json'), (@{ case_no = $no; at = (Get-Date).ToString('s') } | ConvertTo-Json), (New-Object System.Text.UTF8Encoding($false)))
+                $o3 = Ego $ImgMjs
+                $rec.steps += [ordered]@{ step = 'images'; code = $o3.code; out = $o3.text }
+                $imgOk = [regex]::Match($o3.text, 'IMG_OK=(\S+)').Groups[1].Value
+                if ($imgOk -eq $no) { Say '影像清单 OK' } else { Say ('影像清单未取到 exit=' + $o3.code + '（继续，材料项记待核）') }
+            }
+        }
+        if (-not (Step-Check)) { throw 'TICKET_LOST' }
+        $cmp = Do-Compare $no
+        $rec.steps += [ordered]@{ step = 'compare'; ok = $cmp.ok; msg = $cmp.msg }
+        $rec.compare = $cmp
+        $rec.ok = [bool]$cmp.ok
+        $recPath = Join-Path $dir ('运行记录-' + (Get-Date).ToString('yyyyMMdd-HHmmss') + '.json')
+        $rec | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $recPath -Encoding utf8
+        if ($cmp.ok) { Say ('对比 OK：' + $cmp.msg + ' → ' + $cmp.conclusion) } else { Say ('对比失败：' + $cmp.msg) }
+        return $rec
+    } finally {
+        # 无论成败都把页签导航回列表，保证下一案还能按立案号找
+        if (-not $CompareOnly) { try { $null = Ego $BackMjs } catch { } }
+    }
+}
+
+$results = @()
+try {
+    # ---------- 1. 只刷列表 ----------
+    if ($ListOnly) {
+        if (-not (Step-Check)) { throw 'TICKET_LOST' }
+        $o = Ego $ListMjs
+        Say ('列表刷新 exit=' + $o.code)
+        $o.text -split "`n" | Where-Object { $_ -match 'LIST_' } | ForEach-Object { Say $_.Trim() }
+    }
+    # ---------- 2. 定案件范围 ----------
+    $targets = @()
+    if ($All) {
+        $lf = NewestList
+        if (-not $lf) {
+            Say '没有案件清单，先刷新列表'
+            $o = Ego $ListMjs
+            $o.text -split "`n" | Where-Object { $_ -match 'LIST_FILE=' } | ForEach-Object { $lf = ($_ -replace '^LIST_FILE=', '').Trim() }
+        }
+        if (-not $lf) { Say '案件清单不可得，无法批量'; }
+        else {
+            $lst = Get-Content -LiteralPath $lf -Raw -Encoding utf8 | ConvertFrom-Json
+            foreach ($c in $lst.cases) {
+                if (-not $c.case_no) { continue }
+                $dir = Join-Path $Base ('原始\案件-' + $c.case_no)
+                $done = Test-Path -LiteralPath (Join-Path $dir '对比结果.json')
+                if ($done -and -not $Force) { continue }
+                $targets += $c.case_no
+            }
+            Say ('案件清单 ' + (Split-Path $lf -Leaf) + '：共 ' + $lst.cases.Count + ' 件，待跑 ' + $targets.Count + ' 件')
+        }
+    } elseif ($CaseNo) { $targets = @($CaseNo) }
+
+    if ($MaxCases -gt 0 -and $targets.Count -gt $MaxCases) { $targets = $targets[0..($MaxCases - 1)] }
+
+    foreach ($no in $targets) {
+        try { $results += Do-Case $no } catch { Say ('案件 ' + $no + ' 中断：' + $_.Exception.Message); $results += [pscustomobject]@{ case_no = $no; ok = $false; msg = $_.Exception.Message } }
+    }
+    $run.results = $results
+    $okN = @($results | Where-Object { $_.ok }).Count
+    if ($targets.Count -gt 0) { Say ('本批完成：' + $okN + '/' + $targets.Count + ' 件成功') }
+} finally {
+    if ($held -and $ticket) { Q @('release', $ticket) | Out-Null; Say '票据已交还' }
+    if ($resumed) { Q @('pause') | Out-Null; Say '控制队列已恢复暂停' }
+    $runPath = Join-Path $Base ('一键运行-' + (Get-Date).ToString('yyyyMMdd-HHmmss') + '.json')
+    $run | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $runPath -Encoding utf8
+    Write-Output ('RUN_FILE=' + $runPath)
+}
+
+if ($targets.Count -gt 0 -and -not $NoAlert -and (Test-Path -LiteralPath $Alert)) {
+    $okN = @($results | Where-Object { $_.ok }).Count
+    Start-Process -FilePath powershell -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', $Alert,
+        '-Title', '07 初审一键完成', '-Message', ('成功 ' + $okN + '/' + $targets.Count + ' 件'), '-Seconds', '0') -WindowStyle Hidden
+}

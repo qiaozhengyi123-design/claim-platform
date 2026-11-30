@@ -1,0 +1,485 @@
+/**
+ * 采集当前案件.mjs
+ * 附着到 EgoLite 当前已打开的「初审详细页面」，只读采集本页案件，
+ * 落盘 4 个 JSON 到 原始\案件-<立案号>\。
+ * 用法：ego-browser nodejs -e "await import('file:///<本文件>)"
+ */
+import { writeFile, mkdir, readFile } from "node:fs/promises";
+
+const ROOT = "C:/Users/qzy/Desktop/智能体平台总工作区/保单层与理赔层信息对比/原始";
+const T0 = Date.now();
+const log = (...a) => console.log("[采集]", ...a);
+console.log("[采集] boot pid=" + process.pid);
+
+const txt = null;
+const TABLE_FN = () => {
+  const t = (e) => ((e.innerText || e.textContent || "") + "").replace(/\s+/g, " ").trim();
+  const vis = (e) => { const r = e.getBoundingClientRect(); return !!(e.offsetWidth || e.offsetHeight || r.width || r.height); };
+  return [...document.querySelectorAll(".el-table")].filter(vis).map((x, i) => ({
+    k: "el-table:" + i,
+    headers: [...x.querySelectorAll(".el-table__header th")].map(t).filter(Boolean),
+    rows: [...x.querySelectorAll(".el-table__body tbody tr")].map((tr) => [...tr.querySelectorAll("td")].map(t)),
+  }));
+};
+// 读险种表：翻完所有分页，返回 {headers, rows}
+async function readRiderPages(pg) {
+  const pickFn = () => {
+    const t = (e) => ((e.innerText || e.textContent || "") + "").replace(/\s+/g, " ").trim();
+    const vis = (e) => { const r = e.getBoundingClientRect(); return !!(e.offsetWidth || e.offsetHeight || r.width || r.height); };
+    const tb = [...document.querySelectorAll(".el-table")].filter(vis).find((x) => [...x.querySelectorAll(".el-table__header th")].map(t).includes("险种名称"));
+    if (!tb) return null;
+    return {
+      headers: [...tb.querySelectorAll(".el-table__header th")].map(t).filter(Boolean),
+      rows: [...tb.querySelectorAll(".el-table__body tbody tr")].map((tr) => [...tr.querySelectorAll("td")].map(t)),
+    };
+  };
+  let headers = null;
+  const all = [];
+  const seen = new Set();
+  for (let p = 0; p < 10; p++) {
+    const d = await pg.evaluate(pickFn);
+    if (!d) break;
+    headers = d.headers;
+    for (const row of d.rows) {
+      const key = row.join("|");
+      if (!seen.has(key)) { seen.add(key); all.push(row); }
+    }
+    const next = await pg.evaluate(() => {
+      const vis = (e) => { const r = e.getBoundingClientRect(); return !!(e.offsetWidth || e.offsetHeight || r.width || r.height); };
+      const ps = [...document.querySelectorAll(".el-pagination")].filter(vis);
+      const pager = ps[0];
+      const b = pager && pager.querySelector(".btn-next");
+      if (!b || b.disabled || (b.className || "").includes("is-disabled")) return false;
+      b.click();
+      return true;
+    });
+    if (!next) break;
+    await pg.waitForTimeout(1500);
+  }
+  return { headers: headers || [], rows: all };
+}
+const FORM_FN = () => {  const t = (e) => ((e.innerText || e.textContent || "") + "").replace(/\s+/g, " ").trim();
+  const vis = (e) => { const r = e.getBoundingClientRect(); return !!(e.offsetWidth || e.offsetHeight || r.width || r.height); };
+  const out = [];
+  for (const it of document.querySelectorAll(".el-form-item")) {
+    if (!vis(it)) continue;
+    const lab = it.querySelector(".el-form-item__label");
+    const con = it.querySelector(".el-form-item__content");
+    if (!lab || !con) continue;
+    const vals = [...con.querySelectorAll("input,textarea")].filter((x) => x.type !== "hidden").map((x) => x.value || "").filter((v) => v !== "");
+    if (!vals.length) { const tx = t(con); if (tx) vals.push(tx); }
+    out.push({ label: t(lab).replace(/[:：]$/, ""), values: vals });
+  }
+  return out;
+};
+
+// ---- 1. 找到当前已打开的详情页（不新开窗口） ----
+let task = null;
+let detail = null;
+let FORCE = process.env.EGO_SPACE_ID ? parseInt(process.env.EGO_SPACE_ID, 10) : 0;
+if (!FORCE) {
+  try { FORCE = parseInt((await readFile("C:/Users/qzy/Desktop/智能体平台总工作区/保单层与理赔层信息对比/_ego_space.txt", "utf8")).trim(), 10) || 0; } catch (e) { FORCE = 0; }
+}
+const WANT_ENV = String(process.env.EGO_CASE_NO || "").trim();
+let WANT = WANT_ENV;
+let DETAIL_URL = "";
+try {
+  const req = JSON.parse(await readFile("C:/Users/qzy/Desktop/智能体平台总工作区/保单层与理赔层信息对比/_请求-采集.json", "utf8"));
+  if (req && req.case_no) WANT = String(req.case_no).trim();
+  if (req && req.detail_url) DETAIL_URL = String(req.detail_url).trim();
+} catch { /* 无请求文件时退回环境变量 */ }
+// 详情页 URL 的 queryHome 是 base64(JSON)，里面有 rgtno/立案号；按它选中指定案件，避免抓到旧详情页
+const homeText = (u) => {
+  try {
+    const m = String(u).match(/queryHome=([^&]+)/);
+    if (!m) return "";
+    return Buffer.from(decodeURIComponent(m[1]), "base64").toString("utf8");
+  } catch (e) { return ""; }
+};
+const spaces = await listTaskSpaces();
+for (const s of spaces) {
+  if (FORCE && s.id !== FORCE) continue;
+  if (!FORCE && s.id === 0) continue; // 空间 0 是用户自己的浏览器上下文，绝不操作
+  if (s.ownership !== "agent") continue;
+  let t = null;
+  try { t = await taskSpace(s.id); } catch (e) { t = null; }
+  if (!t) continue;
+  let tabs = [];
+  try { tabs = await t.tabs(); } catch (e) { tabs = []; }
+  try {
+    const cands = tabs.filter((x) => String(x.url).includes("firstApproveDetail"));
+    if (!cands.length) continue;
+    log("space=" + s.id + " details=" + cands.length + " want=" + WANT);
+    // 指定案件时必须精确命中；宁可失败也不抓错案
+    const hit = WANT ? cands.find((x) => homeText(x.url).includes(WANT)) : cands[0];
+    if (hit) { task = t; detail = hit.label ? t.page(hit.label) : await t.adopt(hit.page); break; }
+  } catch (e) { /* 跳过不可用空间 */ }
+}
+
+// 兜底：页签列表里没看到详情页时，用打开步骤给出的 detail_url 在同空间/专用空间里直接导航
+if (!detail && DETAIL_URL) {
+  let fallbackPage = null;
+  for (const s of await listTaskSpaces()) {
+    if (s.id === 0 || s.ownership !== "agent") continue;
+    let t = null;
+    try { t = await taskSpace(s.id); } catch { continue; }
+    let tabs = [];
+    try { tabs = await t.tabs(); } catch { continue; }
+    if (!tabs.length) continue;
+    try { fallbackPage = tabs[0].label ? t.page(tabs[0].label) : await t.adopt(tabs[0].page); } catch { fallbackPage = null; }
+    if (fallbackPage) { task = t; break; }
+  }
+  if (!fallbackPage) {
+    try {
+      task = await taskSpace("07初审-自动");
+      const tabs = await task.tabs();
+      fallbackPage = tabs.length ? (tabs[0].label ? task.page(tabs[0].label) : await task.adopt(tabs[0].page)) : await task.newPage();
+    } catch { fallbackPage = null; }
+  }
+  if (fallbackPage) {
+    await fallbackPage.goto(DETAIL_URL, { timeout: 90000 }).catch(() => {});
+    await fallbackPage.waitForTimeout(2500);
+    detail = fallbackPage;
+    log("fallback goto detail_url");
+  }
+}
+if (!detail) { console.log("NO_CURRENT_DETAIL_PAGE"); process.exit(2); }
+await detail.waitForLoadState({ timeout: 30000 }).catch(() => {});
+await detail.waitForTimeout(1200);
+log("attach " + (await detail.evaluate(() => document.title + " " + location.pathname)));
+
+// ---- 1.5 详情页保单表：先记下「本案保单号」，后面选保单时优先用它 ----
+let TARGET_POLICIES = [];
+try {
+  const ptables = await detail.evaluate(TABLE_FN);
+  for (const tb of ptables) {
+    const hs = tb.headers || [];
+    if (hs.some((h) => h.includes("保单号")) && hs.some((h) => h.includes("投保人"))) {
+      const ni = hs.findIndex((h) => h.includes("保单号"));
+      (tb.rows || []).forEach((r) => { const v = String(r[ni] || "").trim(); if (v) TARGET_POLICIES.push(v); });
+      break;
+    }
+  }
+} catch (e) { /* 取不到就退回原逻辑 */ }
+log("target_policies=" + TARGET_POLICIES.length + (TARGET_POLICIES.length ? ":" + TARGET_POLICIES.join(",") : ""));
+
+// ---- 2. 详情页：案件信息 / 两表 / 客户 13 项 ----
+const items = await detail.evaluate(FORM_FN);
+const getv = (label, nth = 0) => {
+  const hits = items.filter((x) => x.label === label);
+  return hits[nth] ? (hits[nth].values[0] || "") : "";
+};
+const caseNo = getv("立案号");
+const tables = await detail.evaluate(TABLE_FN);
+const buttons = await detail.evaluate(() => {
+  const t = (e) => ((e.innerText || e.textContent || "") + "").replace(/\s+/g, " ").trim();
+  const vis = (e) => { const r = e.getBoundingClientRect(); return !!(e.offsetWidth || e.offsetHeight || r.width || r.height); };
+  return [...document.querySelectorAll("button,.el-button,[role=button]")].filter(vis).map((b) => t(b)).filter(Boolean);
+});
+const polTable = tables.find((t) => t.headers.some((h) => h.includes("保单号")) && t.headers.some((h) => h.includes("投保人")));
+const evtTable = tables.find((t) => t.headers.some((h) => h.includes("事件号")) && t.headers.some((h) => h.includes("事件")));
+const custIdx = items.findIndex((x) => x.label === "客户姓名");
+const cust = {};
+if (custIdx >= 0) for (const it of items.slice(custIdx, custIdx + 13)) if (!(it.label in cust)) cust[it.label] = it.values[0] || "";
+const claimant = cust["客户姓名"] || "";
+const caseAgent = ((items.find((x) => x.label === "协办人") || { values: [] }).values[0] || "").trim();
+const birth = String(cust["出生日期"] || "").trim();
+let age = "";
+if (birth) { const d = new Date(birth); const now = new Date(); let a = now.getFullYear() - d.getFullYear(); const m = now.getMonth() - d.getMonth(); if (m < 0 || (m === 0 && now.getDate() < d.getDate())) a--; age = String(a); }
+const addrParts = (items.find((x) => x.label === "联系地址" && x.values.length >= 3) || { values: [] }).values;
+const strip = (s) => String(s || "").replace(/^\d+--/, "");
+const addressFull = addrParts.map(strip).filter(Boolean).join("");
+
+// 列表行：从案件号反查（当前页能读到的最近一次列表快照如果没有，则用本页案件号造 1 行）
+const listRow = ["1", caseNo, "", "", "", cust["客户号"] || "", claimant, "", "", "", ""];
+
+// ---- 3. 打开保单信息及保全信息 ----
+async function openEntry(page, name) {
+  let pos = null;
+  for (let i = 0; i < 14; i++) {
+    pos = await page.evaluate((n) => {
+      const t = (e) => ((e.innerText || e.textContent || "") + "").replace(/\s+/g, " ").trim();
+      const b = [...document.querySelectorAll("button,.el-button,[role=button]")].find((x) => t(x) === n);
+      if (!b) return null;
+      b.scrollIntoView({ block: "center", inline: "center" });
+      const r = b.getBoundingClientRect();
+      const cx = Math.round(r.left + r.width / 2), cy = Math.round(r.top + r.height / 2);
+      const at = document.elementFromPoint(cx, cy);
+      return { x: cx, y: cy, ok: !!(at && (at === b || b.contains(at))) };
+    }, name);
+    if (pos && pos.ok) break;
+    await page.waitForTimeout(1500);
+  }
+  if (!pos || !pos.ok) return null;
+  const before = await task.tabs();
+  const pp = page.waitForEvent("popup", { timeout: 15000 }).catch(() => null);
+  await page.mouse.click(pos.x, pos.y, { label: name });
+  const pop = await pp;
+  await new Promise((r) => setTimeout(r, 3000));
+  let target = pop;
+  if (!target) {
+    const after = await task.tabs();
+    const fresh = after.find((t) => !before.some((b) => b.targetId === t.targetId));
+    if (fresh) target = fresh.label ? task.page(fresh.label) : await task.adopt(fresh.page);
+  }
+  if (!target) return null;
+  await target.waitForLoadState({ timeout: 30000 }).catch(() => {});
+  await target.waitForTimeout(2000);
+  return target;
+}
+
+const missing = [];
+let holder = {}, insured = {}, policyNo = "", riders = [], io = [], claims = [], agent = { code: "", name: "", channel: "" };
+
+const polPage = await openEntry(detail, "保单信息及保全信息");
+if (polPage) {
+  const pt = await polPage.evaluate(TABLE_FN);
+  const table = pt[0];
+  const hi = table.headers.findIndex((h) => h.includes("投保人"));
+  const bi = table.headers.findIndex((h) => h.includes("被保人"));
+  const si = table.headers.findIndex((h) => h.includes("保单状态"));
+  const ni = table.headers.findIndex((h) => h.includes("保单号"));
+  const valid = [];
+  table.rows.forEach((r, i) => { if (String(r[si] || "").includes("有效")) valid.push({ i, no: r[ni] }); });
+  log("有效保单=" + valid.length);
+
+  async function openPolicy(no) {
+    const rc = await polPage.evaluate((targetNo) => {
+      const t = (e) => ((e.innerText || e.textContent || "") + "").replace(/\s+/g, " ").trim();
+      const vis = (e) => { const r = e.getBoundingClientRect(); return !!(e.offsetWidth || e.offsetHeight || r.width || r.height); };
+      const tb = [...document.querySelectorAll(".el-table")].filter(vis)[0];
+      const tr = [...tb.querySelectorAll(".el-table__body tbody tr")].find((r) => t(r).includes(targetNo));
+      if (!tr) return null;
+      tr.scrollIntoView({ block: "center" });
+      const td = tr.querySelector("td");
+      const r = td.getBoundingClientRect();
+      return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
+    }, no);
+    if (!rc) return null;
+    const before = await task.tabs();
+    const pp = polPage.waitForEvent("popup", { timeout: 15000 }).catch(() => null);
+    await polPage.mouse.click(rc.x, rc.y, { label: "打开保单" });
+    const pop = await pp;
+    await new Promise((r) => setTimeout(r, 3000));
+    let pd = pop;
+    if (!pd) {
+      const after = await task.tabs();
+      const fresh = after.find((t) => !before.some((b) => b.targetId === t.targetId));
+      if (fresh) pd = fresh.label ? task.page(fresh.label) : await task.adopt(fresh.page);
+    }
+    if (pd) {
+      await pd.waitForLoadState({ timeout: 30000 }).catch(() => {});
+      // 先切回「保单详情」标签，确保险种表在页面上
+      await pd.evaluate(() => {
+        const t = (e) => ((e.innerText || e.textContent || "") + "").replace(/\s+/g, " ").trim();
+        const vis = (e) => { const r = e.getBoundingClientRect(); return !!(e.offsetWidth || e.offsetHeight || r.width || r.height); };
+        const els = [...document.querySelectorAll(".el-tabs__item")].filter(vis);
+        const el = els.find((x) => t(x) === "保单详情") || els[0];
+        if (el) el.click();
+      });
+      for (let i = 0; i < 24; i++) {
+        const has = await pd.evaluate(() => [...document.querySelectorAll(".el-table")].some((t) => {
+          const hs = [...t.querySelectorAll(".el-table__header th")].map((x) => ((x.innerText || "") + "").trim());
+          return hs.includes("险种名称") && t.querySelectorAll(".el-table__body tbody tr").length > 0;
+        }));
+        if (has) break;
+        await pd.waitForTimeout(500);
+      }
+      await pd.waitForTimeout(800);
+    }
+    return pd;
+  }
+
+  let chosen = null, chosenPage = null, chosenRiders = null;
+  const allRiders = [];
+  // 本案保单优先：命中详情页保单号的排前面，避免先打开历史/旧保单导致取错被保人
+  const orderedValid = valid.slice().sort((a, b) => {
+    const ra = TARGET_POLICIES.includes(String(a.no || "").trim()) ? 1 : 0;
+    const rb = TARGET_POLICIES.includes(String(b.no || "").trim()) ? 1 : 0;
+    return rb - ra;
+  });
+  for (const v of orderedValid.slice(0, 3)) {
+    const pd = await openPolicy(v.no);
+    if (!pd) { missing.push("保单 " + v.no + " 打不开"); continue; }
+    let riderTable = await readRiderPages(pd);
+    for (let i = 0; i < 12 && (!riderTable || !riderTable.rows.length); i++) {
+      await pd.waitForTimeout(500);
+      riderTable = await readRiderPages(pd);
+    }
+    if (!riderTable || !riderTable.rows.length) {
+      missing.push("保单 " + v.no + " 险种明细表为空（保单详情页无行）");
+      await pd.close().catch(() => {});
+      continue;
+    }
+    const gi = (n) => riderTable.headers.findIndex((x) => x.includes(n));
+    const iN = gi("险种名称"), iS = gi("险种状态"), iA = gi("生效日期"), iE = gi("保险止期"), iC = gi("险种编码"), iAm = gi("保额");
+    const rs = riderTable.rows.map((r) => ({ policy_no: v.no, rider_code: iC >= 0 ? r[iC] || "" : "", rider_name: r[iN] || "", status: r[iS] || "", amount: iAm >= 0 ? r[iAm] || "" : "", start: String(r[iA] || "").slice(0, 10), end: String(r[iE] || "").slice(0, 10) }));
+    rs.forEach((r) => { r.period = r.start + " 至 " + r.end; });
+    rs.forEach((r) => allRiders.push(r));
+    log("riders " + v.no + "=" + rs.length);
+    const hasMedical = rs.some((r) => r.status.includes("有效") && /医疗|住院|费用补偿/.test(r.rider_name));
+    if (!chosen) { chosen = v; chosenPage = pd; chosenRiders = rs; }
+    if (hasMedical) { chosen = v; chosenPage = pd; chosenRiders = rs; break; }
+    if (chosenPage !== pd) await pd.close().catch(() => {});
+  }
+  if (!chosenPage && orderedValid.length) {
+    const pd = await openPolicy(orderedValid[0].no);
+    if (pd) {
+      const rtb = await readRiderPages(pd);
+      let rs = [];
+      if (rtb && rtb.rows.length) {
+        const gi = (n) => rtb.headers.findIndex((x) => x.includes(n));
+        const iN = gi("险种名称"), iS = gi("险种状态"), iA = gi("生效日期"), iE = gi("保险止期"), iC = gi("险种编码"), iAm = gi("保额");
+        rs = rtb.rows.map((r) => ({ policy_no: valid[0].no, rider_code: iC >= 0 ? r[iC] || "" : "", rider_name: r[iN] || "", status: r[iS] || "", amount: iAm >= 0 ? r[iAm] || "" : "", start: String(r[iA] || "").slice(0, 10), end: String(r[iE] || "").slice(0, 10) }));
+        rs.forEach((r) => { r.period = r.start + " 至 " + r.end; });
+      }
+      chosen = orderedValid[0]; chosenPage = pd; chosenRiders = rs.length ? rs : (chosenRiders || []);
+      if (rs.length) rs.forEach((r) => allRiders.push(r));
+    }
+  }
+  if (chosenPage) {
+    policyNo = chosen.no;
+    riders = allRiders.length ? allRiders : (chosenRiders || []);
+    // 合同及续期交费信息 -> 业务员/渠道
+    await chosenPage.evaluate(() => {
+      const t = (e) => ((e.innerText || e.textContent || "") + "").replace(/\s+/g, " ").trim();
+      const vis = (e) => { const r = e.getBoundingClientRect(); return !!(e.offsetWidth || e.offsetHeight || r.width || r.height); };
+      const el = [...document.querySelectorAll(".el-tabs__item")].filter(vis).find((x) => t(x) === "合同及续期交费信息");
+      if (el) el.click();
+    });
+    for (let i = 0; i < 20; i++) {
+      const n = await chosenPage.evaluate(() => document.querySelectorAll(".el-form-item").length);
+      if (n > 3) break;
+      await chosenPage.waitForTimeout(500);
+    }
+    await chosenPage.waitForTimeout(800);
+    const citems = await chosenPage.evaluate(FORM_FN);
+    const gv = (re, exact) => {
+      const hits = citems.filter((x) => (exact ? x.label === re : re.test(x.label)));
+      for (const h of hits) { const v = String(h.values[0] || "").trim(); if (v) return v; }
+      return "";
+    };
+    agent = {
+      code: gv(/业务员.*(代码|编码|工号)/, false) || gv("业务员代码", true),
+      name: gv("业务员", true) || gv(/业务员姓名/, false),
+      channel: gv(/(销售)?渠道/, false),
+    };
+    if (agent.code && agent.code.includes("-")) {
+      const m = agent.code.match(/^([0-9A-Za-z]+)-(.+)$/);
+      if (m) { agent.code = m[1]; if (!agent.name) agent.name = m[2].trim(); }
+    }
+    log("agent=" + JSON.stringify(agent));
+    const tab = await chosenPage.evaluate(() => {
+      const t = (e) => ((e.innerText || e.textContent || "") + "").replace(/\s+/g, " ").trim();
+      const vis = (e) => { const r = e.getBoundingClientRect(); return !!(e.offsetWidth || e.offsetHeight || r.width || r.height); };
+      const els = [...document.querySelectorAll(".el-tabs__item")].filter(vis);
+      const byText = els.find((x) => t(x) === "客户信息详情");
+      const el = byText || els[1];
+      if (!el) return "notfound:" + els.length;
+      const r = el.getBoundingClientRect();
+      const o = { bubbles: true, cancelable: true, view: window, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2 };
+      for (const type of ["mousedown", "mouseup", "click"]) el.dispatchEvent(new MouseEvent(type, o));
+      return "ok:idx=" + els.indexOf(el) + ":" + t(el);
+    });
+    log("tab=" + tab);
+    for (let i = 0; i < 40; i++) {
+      const n = await chosenPage.evaluate(() => document.querySelectorAll(".el-form-item").length);
+      if (n > 5) break;
+      await chosenPage.waitForTimeout(500);
+    }
+    await chosenPage.waitForTimeout(1000);
+    const fitems = await chosenPage.evaluate(FORM_FN);
+    log("custItems=" + fitems.length + " url=" + (await chosenPage.evaluate(() => location.pathname)));
+    const starts = [];
+    fitems.forEach((it, i) => { if (it.label === "系投保人") starts.push(i); });
+    if (starts.length >= 2) {
+      const pick = (block) => {
+        const g = (names) => { for (const n of names) { const h = block.find((x) => x.label === n); if (h && String(h.values[0] || "").trim() !== "") return String(h.values[0]).trim(); } return ""; };
+        return { 姓名: g(["姓名"]), 性别: g(["性别"]), 出生日期: g(["出生日期"]), 年龄: g(["年龄", "被保人年龄"]), 证件类型: g(["证件类型"]), 证件号码: g(["证件号码"]), 证件有效起期: g(["证件有效起期"]), 证件有效止期: g(["证件有效止期"]), 国籍: g(["国籍"]), 职业: g(["职业"]), 工作单位: g(["工作单位"]), 手机: g(["手机", "手机号"]), 联系地址: g(["联系地址"]), 常住地址: g(["常住地址"]), 婚姻状况: g(["婚姻状况"]), 客户号码: g(["客户号码", "客户号"]) };
+      };
+      let end2 = fitems.findIndex((it, i) => i > starts[1] && it.label === "受益人类别");
+      if (end2 < 0) end2 = fitems.length;
+      holder = pick(fitems.slice(starts[0], starts[1]));
+      insured = pick(fitems.slice(starts[1], end2));
+      const cn = fitems.find((x) => x.label === "客户号码" && x.values[0]);
+      if (!holder.客户号码 && cn) holder.客户号码 = cn.values[0];
+      if (table && !holder.客户号码) holder.客户号码 = (String(table.rows[chosen.i]?.[hi] || "").match(/-(0\d{9})$/) || [])[1] || "";
+      const insNo = table ? (String(table.rows[chosen.i]?.[bi] || "").match(/-(0\d{9})$/) || [])[1] || "" : "";
+      if (insNo) insured.客户号码 = insNo;
+    }
+    // 保全信息 tab -> IO 记录
+    await chosenPage.evaluate(() => {
+      const t = (e) => ((e.innerText || e.textContent || "") + "").replace(/\s+/g, " ").trim();
+      const vis = (e) => { const r = e.getBoundingClientRect(); return !!(e.offsetWidth || e.offsetHeight || r.width || r.height); };
+      const el = [...document.querySelectorAll(".el-tabs__item")].filter(vis).find((x) => t(x) === "保全信息");
+      if (el) el.click();
+    });
+    await chosenPage.waitForTimeout(1800);
+    const at = await chosenPage.evaluate(TABLE_FN);
+    for (const t of at) {
+      if (!t.headers.some((h) => h.includes("批改类型"))) continue;
+      const hi2 = t.headers.findIndex((h) => h.includes("批改类型"));
+      const ti = t.headers.findIndex((h) => h.includes("申请时间") || h.includes("保全生效"));
+      for (const r of t.rows) if (String(r[hi2] || "").includes("IO")) io.push({ 类型: r[hi2], 时间: ti >= 0 ? r[ti] : "" });
+    }
+    await chosenPage.close().catch(() => {});
+  }
+  await polPage.close().catch(() => {});
+} else missing.push("保单信息及保全信息打不开");
+
+// ---- 4. 综合信息查询 -> 既往赔案 ----
+const q = await openEntry(detail, "综合信息查询");
+if (q) {
+  const qt = await q.evaluate(TABLE_FN);
+  const c = qt.find((t) => t.headers.some((h) => h.includes("案件状态")) && t.headers.some((h) => h.includes("立案号")));
+  if (c) {
+    const idx = (n) => c.headers.findIndex((x) => x.includes(n));
+    const iCase = idx("立案号"), iSt = idx("案件状态"), iDate = idx("出险日期"), iFile = idx("立案日期"), iAmt = idx("最终赔付");
+    claims = c.rows.map((r) => ({ date: iDate >= 0 ? r[iDate] : (iFile >= 0 ? r[iFile] : ""), date_type: iDate >= 0 ? "出险日期" : "立案日期", rider: "", amount: iAmt >= 0 ? r[iAmt] : "", status: iSt >= 0 ? r[iSt] : "", case_no: iCase >= 0 ? r[iCase] : "" }));
+  } else missing.push("既往赔案（未找到案件表）");
+  await q.close().catch(() => {});
+} else missing.push("综合信息查询打不开");
+
+// ---- 5. 落盘 ----
+const DIR = ROOT + "/案件-" + caseNo;
+await mkdir(DIR, { recursive: true });
+
+const real = {
+  tool: "EgoLite native browser CLI", route: "/doradoClaim/claimCase/caseAccepting/firstApproveDetail",
+  capturedAt: new Date().toISOString(),
+  listSnapshot: { title: "初审", path: "/doradoClaim/claimCase/caseAccepting/firstApprove", tables: [{ k: "el-table:0", headers: ["序号", "立案号", "扫描时间", "扫描机构", "扫描人员", "客户号", "出险人姓名", "客户层级", "MSP权益等级", "问题件状态", "初审状态"], rows: [listRow] }], buttons: [] },
+  detailSnapshot: { title: "初审详细页面", path: "/doradoClaim/claimCase/caseAccepting/firstApproveDetail", tables: [polTable, evtTable].filter(Boolean).map((t, i) => ({ k: "el-table:" + i, headers: t.headers, rows: t.rows })), buttons: buttons.map((t) => ({ text: t })) },
+  counts: { listTables: 1, listCols: 11, listRows: 1, detailTables: [polTable, evtTable].filter(Boolean).length, detailButtons: buttons.length },
+  sourceNote: "从当前打开的初审详细页面实时读取",
+};
+await writeFile(DIR + "/Ego-07-真实-" + caseNo + ".json", JSON.stringify(real, null, 2), "utf8");
+
+const extra = {
+  tool: "EgoLite native browser CLI", capturedAt: new Date().toISOString(), source: "读取当前案件（详情页客户信息区）",
+  customer: { name: claimant, customer_no: cust["客户号"] || "", id_type: cust["证件类型"] || "", id_no: cust["证件号码"] || "", birth_date: birth, age, gender: String(cust["性别"] || "").includes("男") ? "男" : String(cust["性别"] || "").includes("女") ? "女" : "", gender_raw: cust["性别"] || "", id_valid_from: cust["证件有效起期"] || "", id_valid_to: cust["证件有效止期"] || "", nationality: cust["国籍"] || "", occupation_code: (String(cust["职业"] || "").match(/^(\d+)/) || [])[1] || "", occupation_raw: cust["职业"] || "", phone: cust["联系电话"] || "", risk_level: cust["客户风险等级"] || "", address: addrParts[0] || "", address_parts: addrParts, address_full: addressFull, work_unit: "" },
+  policies: riders, claims, self_pay: { value: "", source: "" }, missing: [...missing],
+  agent,
+  case_agent: caseAgent,
+  policy_used: policyNo,
+  claim_type: "医疗",
+};
+if (!addressFull) extra.missing.push("地址全链路未取到");
+if (!riders.length) extra.missing.push("有效险种明细未取到");
+if (!agent.name) extra.missing.push("业务员（合同及续期交费信息未取到）");
+if (!policyNo) extra.missing.push("policy_used（未选到本次理赔保单）");
+await writeFile(DIR + "/Ego-07-补采2-" + caseNo + ".json", JSON.stringify(extra, null, 2), "utf8");
+
+const pci = { source: "保单信息及保全信息/保单详情/客户信息详情", policy: policyNo, capturedAt: new Date().toISOString(), 投保人: holder, 被保人: insured, missing: [] };
+for (const f of Object.keys(holder || {})) { if (!holder[f]) pci.missing.push("投保人." + f); if (insured && !insured[f]) pci.missing.push("被保人." + f); }
+await writeFile(DIR + "/Ego-07-保单客户信息-" + caseNo + ".json", JSON.stringify(pci, null, 2), "utf8");
+
+const parseOcc = (s) => { const m = String(s || "").match(/^(\d+)-(.+?)\((.*?)\)$/); return m ? { code: m[1], name: m[2], level: m[3] } : { code: (String(s || "").match(/^(\d+)/) || [])[1] || "", name: String(s || "").replace(/^\d+-?/, ""), level: "" }; };
+const ho = parseOcc(holder.职业), io2 = parseOcc(insured.职业);
+const ry = { code: extra.customer.occupation_code, name: String(extra.customer.occupation_raw || "").replace(/^\d+-*/, ""), unit: "" };
+const same = io2.code && ry.code && io2.code === ry.code;
+const occ = { source: "保单信息及保全信息/保单详情/客户信息详情", policy: policyNo, capturedAt: new Date().toISOString(), 投保人: { 姓名: holder.姓名 || "", 职业代码: ho.code, 职业名称: ho.name, 职业等级: ho.level, 工作单位: holder.工作单位 || "" }, 被保人: { 姓名: insured.姓名 || "", 职业代码: io2.code, 职业名称: io2.name, 职业等级: io2.level, 工作单位: insured.工作单位 || "" }, 理赔层职业: { 代码: ry.code, 名称: ry.name, 工作单位: "" }, 批改记录: io, 是否一致: same ? "是" : (io2.code && ry.code ? "否" : "待核"), 不一致说明: same ? "被保人职业与理赔层一致" : "被保人职业 " + (io2.code || "-") + "-" + (io2.name || "-") + " vs 理赔层 " + (ry.code || "-") + "-" + (ry.name || "-") };
+await writeFile(DIR + "/Ego-07-保单职业-" + caseNo + ".json", JSON.stringify(occ, null, 2), "utf8");
+
+log("耗时 " + (Date.now() - T0) + "ms");
+console.log("CASE=" + caseNo);
+console.log("DIR=" + DIR);

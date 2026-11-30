@@ -1,0 +1,1191 @@
+# -*- coding: utf-8 -*-
+import json
+import re
+from datetime import date, datetime
+from pathlib import Path
+
+
+def load_occupations():
+    path = Path(__file__).resolve().parent / "职业代码表.json"
+    records = json.loads(path.read_text(encoding="utf-8-sig"))
+    return {str(item.get("代码", "")): item for item in records if item.get("代码")}
+
+
+OCCUPATIONS = load_occupations()
+
+
+SPECIAL_PATH = Path(__file__).resolve().parent / "特定职业清单.json"
+
+
+def load_special_occupations():
+    """特定职业：工作单位允许填写“无”。来源：特定职业清单.xls。"""
+    try:
+        data = json.loads(SPECIAL_PATH.read_text(encoding="utf-8-sig"))
+    except Exception:
+        return set()
+    items = data.get("职业") or []
+    return {str(item.get("代码", "")).strip() for item in items if item.get("代码")}
+
+
+SPECIAL_OCCUPATIONS = load_special_occupations()
+
+
+def is_special_occupation(code):
+    return str(code or "").strip() in SPECIAL_OCCUPATIONS
+
+
+def classify_case(self_pay):
+    return "普通案件" if float(self_pay) >= 4500 else "简易案件"
+
+
+def calc_age(birth_date, today=None):
+    today = today or date.today()
+    if isinstance(birth_date, str):
+        birth_date = datetime.strptime(birth_date.strip(), "%Y-%m-%d").date()
+    return today.year - birth_date.year - ((today.month, today.day) < (birth_date.month, birth_date.day))
+
+
+def occupation_info(code):
+    return OCCUPATIONS.get(str(code or "").strip())
+
+
+def _has_any(text, words):
+    text = str(text or "")
+    return any(bool(word) and word in text for word in words)
+
+
+def check_occupation(age, gender, code, work_unit):
+    info = occupation_info(code)
+    issues = []
+    if not info:
+        return {"通过": False, "问题": [f"职业代码 {code} 不在职业清单里"], "职业": None}
+    title = str(info.get("工作内容", ""))
+    category = str(info.get("类别", ""))
+    sub_type = str(info.get("细类", ""))
+    combined = title + " " + sub_type + " " + category
+    work_unit = str(work_unit or "").strip()
+    is_farmer = "农民" in combined or "农夫" in combined or "种植" in combined
+    is_student = "学生" in combined
+    is_preschool = "学龄前" in combined
+    is_retired = "离退休" in combined
+    is_business = _has_any(combined, ["个体", "营业员", "摊贩"]) or _has_any(work_unit, ["超市", "商店", "个体", "经营"])
+
+    if age <= 7 and not is_preschool:
+        issues.append("年龄在0到7岁，职业应为学龄前儿童")
+    if 7 < age < 25 and not is_student and not is_farmer and not is_business:
+        issues.append("年龄在7到24岁，职业一般应为一般学生")
+    if ((gender == "男" and age >= 60) or (gender == "女" and age >= 55)) and not is_retired and not is_farmer and not is_business:
+        issues.append("已达到离退休年龄，职业一般应为离退休人员（无兼职）")
+
+    if is_preschool or is_student or is_retired:
+        if work_unit and not _has_any(work_unit, ["无", "学校", "退休", "学生", "幼儿园", "托儿所"]):
+            issues.append("工作单位与职业身份看不出对应关系")
+    elif is_farmer:
+        if work_unit and not _has_any(work_unit, ["无", "农", "村", "种植", "养殖"]):
+            issues.append("工作单位与农民身份看不出对应关系")
+    elif is_business and _has_any(work_unit, ["超市", "商店", "个体", "经营"]):
+        pass
+    else:
+        industry_rules = {
+            "餐饮": ["餐", "饭", "酒店", "饭店", "餐厅", "食品", "饮"],
+            "保险": ["保险"],
+            "银行": ["银行"],
+            "证券": ["证券"],
+            "学校": ["学校", "学院", "大学", "教育", "培训"],
+            "医院": ["医院", "诊所", "卫生", "医疗"],
+            "医药": ["医药", "药房", "药业", "制药"],
+            "超市": ["超市", "商店", "零售", "商贸"],
+            "建筑": ["建筑", "工程", "施工", "建设"],
+            "运输": ["运输", "物流", "货运", "客运"],
+            "工厂": ["工厂", "制造", "生产", "车间"],
+            "农业": ["农业", "种植", "养殖", "农场", "村"],
+            "美容": ["美容", "美发", "理发"],
+            "物业": ["物业"],
+            "快递": ["快递", "配送", "外卖"],
+        }
+        checked = False
+        for industry, words in industry_rules.items():
+            if industry in combined:
+                checked = True
+                if not any(word in work_unit for word in words):
+                    issues.append("工作单位与职业类别看不出对应关系")
+                break
+        if not checked:
+            pass
+
+    return {"通过": not issues, "问题": issues, "职业": info}
+
+
+def check_address(address):
+    text = str(address or "").strip()
+    if len(text) < 6:
+        return {"通过": False, "问题": ["地址过短，无法判断详细程度"]}
+    if "村" in text:
+        if re.search(r"(组|队|号)", text):
+            return {"通过": True, "问题": []}
+        return {"通过": False, "问题": ["农村地址缺组、队或门牌号"]}
+    has_road = bool(re.search(r"(街道|路|街|社区|小区|花园|苑|大厦|广场|胡同|巷)", text))
+    has_number = bool(re.search(r"(号|栋|幢|单元|室|楼|\d+-\d+)", text))
+    if has_road and has_number:
+        return {"通过": True, "问题": []}
+    missing = []
+    if not has_road:
+        missing.append("缺街道、社区或小区")
+    if not has_number:
+        missing.append("缺楼栋、单元、室或门牌号")
+    return {"通过": False, "问题": ["；".join(missing)]}
+
+
+def check_minor_relationship(age, applicant_is_insured, head_is_parent, has_cover_page, has_child_page, has_birth_cert, has_statement, id_type="户口本"):
+    issues = []
+    if age >= 18 and not applicant_is_insured:
+        issues.append("18岁以上必须由本人申请")
+    if age < 16:
+        if id_type != "户口本":
+            issues.append("16岁以下需提供户口本")
+        if not has_cover_page:
+            issues.append("缺户口本首页")
+        if not has_child_page:
+            issues.append("缺孩子本人页")
+    elif age < 18:
+        if id_type != "身份证":
+            issues.append("16岁以上需提供身份证")
+    if applicant_is_insured:
+        return {"通过": not issues, "问题": issues}
+    if age < 18:
+        if head_is_parent:
+            if age < 16 and has_cover_page and has_child_page:
+                return {"通过": not issues, "问题": issues}
+        elif not has_birth_cert and not has_statement:
+            issues.append("户主不是父母，缺出生证明或情况说明")
+    return {"通过": not issues, "问题": issues}
+
+
+def _parse_date(value):
+    if isinstance(value, date):
+        return value
+    text = str(value or "").strip().replace("/", "-")
+    for fmt in ("%Y-%m-%d", "%Y-%m-%d %H:%M:%S", "%Y%m%d"):
+        try:
+            return datetime.strptime(text[:len(fmt) + 2] if fmt != "%Y%m%d" else text, fmt).date()
+        except Exception:
+            continue
+    raise ValueError("日期格式不正确：" + text)
+
+
+def check_accident_policy(policies, accident_date):
+    accident = _parse_date(accident_date)
+    issues = []
+    for item in policies or []:
+        status = str(item.get("状态") or item.get("保单状态") or "")
+        rider = str(item.get("险种名称") or item.get("险种") or "")
+        start = item.get("生效日期") or item.get("保险起期")
+        end = item.get("保险止期") or item.get("保险止日期")
+        if "有效" not in status:
+            continue
+        if "意外伤害医疗" not in rider:
+            continue
+        try:
+            if start and end and _parse_date(start) <= accident <= _parse_date(end):
+                return {"通过": True, "问题": [], "匹配保单": item}
+        except Exception:
+            issues.append("保单日期无法识别")
+    reasons = []
+    if not policies:
+        reasons.append("没有读到保单")
+    else:
+        if not any("有效" in str(x.get("状态") or x.get("保单状态") or "") for x in policies):
+            reasons.append("没有有效保单")
+        if not any("意外伤害医疗" in str(x.get("险种名称") or x.get("险种") or "") for x in policies):
+            reasons.append("没有意外伤害医疗险种")
+        if not reasons:
+            reasons.append("出险日期不在有效意外伤害医疗险种的保险期间内")
+    return {"通过": False, "问题": reasons}
+
+
+def _policy_dates(item):
+    start = item.get("start") or item.get("生效日期") or item.get("保险起期")
+    end = item.get("end") or item.get("保险止期") or item.get("保险止日期")
+    if not (start and end):
+        period = str(item.get("period") or item.get("保险期间") or "")
+        parts = re.split(r"\s*(?:至|~|—|－)\s*", period)
+        if len(parts) >= 2:
+            start = start or parts[0].strip()
+            end = end or parts[-1].strip()
+    return start, end
+
+
+def check_medical_policy(policies, accident_date, fallback_date=None,
+                         claim_type="", policy_used=""):
+    """有效医疗类险种是否覆盖出险日期。
+
+    医疗类：名称含 医疗/费用补偿/住院/意外伤害医疗 任一字样。
+    兼容补采两种字段：rider_name/status/start/end 与 险种名称/状态/生效日期/保险止期。
+    医疗案件若事件日期早于保单生效，允许按案件立案日期复核一次，并在结果里标注。
+    """
+    try:
+        accident = _parse_date(accident_date)
+    except Exception:
+        return {"通过": False, "原因": "日期无法识别", "问题": ["出险日期无法识别：%s" % accident_date]}
+
+    effective = []
+    for item in policies or []:
+        status = str(item.get("status") or item.get("状态") or item.get("保单状态") or "")
+        if "有效" not in status:
+            continue
+        name = str(item.get("rider_name") or item.get("险种名称") or item.get("险种") or "")
+        if not any(word in name for word in ("医疗", "费用补偿", "住院", "意外伤害医疗")):
+            continue
+        effective.append(item)
+
+    if not effective:
+        return {"通过": False, "原因": "无医疗类", "问题": ["没有有效医疗类险种"], "医疗险种": []}
+
+    for item in effective:
+        name = str(item.get("rider_name") or item.get("险种名称") or item.get("险种") or "")
+        policy_no = str(item.get("policy_no") or item.get("保单号") or item.get("来源保单") or "")
+        start, end = _policy_dates(item)
+        try:
+            if start and end and _parse_date(start) <= accident <= _parse_date(end):
+                return {
+                    "通过": True,
+                    "问题": [],
+                    "匹配险种": item,
+                    "险种名称": name,
+                    "保单号": policy_no,
+                    "期间": "%s~%s" % (start, end),
+                }
+        except Exception:
+            continue
+
+    # 医疗案件：事件日期早于保单生效时，按案件立案日期复核一次，明确标注需人工复核。
+    if fallback_date and claim_type == "医疗" and policy_used:
+        try:
+            fallback = _parse_date(fallback_date)
+        except Exception:
+            fallback = None
+        if fallback:
+            for item in effective:
+                name = str(item.get("rider_name") or item.get("险种名称") or item.get("险种") or "")
+                policy_no = str(item.get("policy_no") or item.get("保单号") or item.get("来源保单") or "")
+                if policy_no != str(policy_used):
+                    continue
+                start, end = _policy_dates(item)
+                try:
+                    if start and end and _parse_date(start) <= fallback <= _parse_date(end):
+                        return {
+                            "通过": True,
+                            "问题": [],
+                            "匹配险种": item,
+                            "险种名称": name,
+                            "保单号": policy_no,
+                            "期间": "%s~%s" % (start, end),
+                            "按立案日期": True,
+                            "核对日期": fallback_date,
+                        }
+                except Exception:
+                    continue
+
+    return {
+        "通过": False,
+        "原因": "不覆盖",
+        "问题": ["出险日期 %s 不在任何有效医疗险种期间内" % accident_date],
+        "医疗险种": effective,
+    }
+
+
+def check_prior_claims(claims):
+    open_claims = []
+    for item in claims or []:
+        status = str(item.get("案件状态") or item.get("状态") or "")
+        if any(word in status for word in ["理赔中", "未结案", "处理中", "审核中"]):
+            open_claims.append(item)
+    if open_claims:
+        return {"通过": False, "问题": ["存在理赔中或未结案的案件，当前通道被占用"], "未结案件": open_claims}
+    return {"通过": True, "问题": [], "未结案件": []}
+
+
+# ---------------------------------------------------------------------------
+# 保单层与理赔层信息对比
+# 纯函数：只读 payload，不读写文件、不联网、不修改入参。
+# 字段名来自 结构映射-07初审.json；页面列名不在本文件出现。
+# ---------------------------------------------------------------------------
+
+def _cmp_text(value):
+    return str(value if value is not None else "").strip()
+
+
+def _org_core(value):
+    """机构名归一：去括号补充说明与空白，便于“XX医院（别名）”与“XX医院”相等。"""
+    text = _cmp_text(value)
+    text = re.sub(r"[（(][^）)]*[）)]", "", text)
+    return re.sub(r"\s+", "", text)
+
+
+def _org_match(payee, hospital):
+    a, b = _org_core(payee), _org_core(hospital)
+    if not a or not b:
+        return False
+    if a == b:
+        return True
+    if len(a) >= 6 and a in b:
+        return True
+    if len(b) >= 6 and b in a:
+        return True
+    # 行政区划改名/加前缀（如 偃师市人民医院 ↔ 洛阳市偃师人民医院）：去掉省市区县后比尾部
+    a2 = re.sub(r"[省市区县]", "", a)
+    b2 = re.sub(r"[省市区县]", "", b)
+    if a2 == b2:
+        return True
+    if len(b2) >= 5 and a2.endswith(b2):
+        return True
+    if len(a2) >= 5 and b2.endswith(a2):
+        return True
+    return False
+
+
+def _cmp_issues(result):
+    if isinstance(result, dict):
+        return [str(item) for item in (result.get("问题") or [])]
+    return []
+
+
+def _cmp_verdict(result):
+    return "通过" if isinstance(result, dict) and result.get("通过") else "命中"
+
+
+def _ocr_norm(value):
+    return re.sub(r"\s+", "", str(value if value is not None else ""))
+
+
+def _ocr_gender(value):
+    text = _ocr_norm(value)
+    text = re.sub(r"^\d+-+", "", text)
+    if text in ("男", "男性", "1", "M", "m"):
+        return "男"
+    if text in ("女", "女性", "2", "F", "f"):
+        return "女"
+    return text
+
+
+def _ocr_date(value):
+    text = _ocr_norm(value).replace("年", "-").replace("月", "-").replace("日", "")
+    text = text.replace("/", "-").replace(".", "-")
+    parts = [item for item in text.split("-") if item]
+    if len(parts) == 3 and all(item.isdigit() for item in parts):
+        return "%04d-%02d-%02d" % tuple(int(item) for item in parts)
+    return text
+
+
+def _ocr_same(kind, left, right):
+    """OCR 字段与客户层字段的等值判断；只做格式归一，不做模糊匹配。"""
+    if kind == "gender":
+        return _ocr_gender(left) == _ocr_gender(right)
+    if kind == "birth_date":
+        return _ocr_date(left) == _ocr_date(right)
+    if kind == "id_no":
+        return _ocr_norm(left).upper() == _ocr_norm(right).upper()
+    return _ocr_norm(left) == _ocr_norm(right)
+
+
+def _invoice_amount(value):
+    text = str(value if value is not None else "").replace(",", "").strip()
+    if not text:
+        return 0.0
+    try:
+        return float(text)
+    except ValueError:
+        raise ValueError("发票金额不是数值：%s" % value)
+
+
+def _occ_label(code, name):
+    code = _cmp_text(code)
+    name = _cmp_text(name)
+    if code and name:
+        return code + "-" + name
+    return code or name or "未知"
+
+
+def _occ_parts(text):
+    raw = _cmp_text(text)
+    if "--" in raw:
+        code, name = raw.split("--", 1)
+        return code.strip(), name.strip()
+    return raw, ""
+
+
+def analyze_invoices(records):
+    """按发票号码去重，算真实自费（现金+个人账户）与案件类型。
+
+    纯函数：不读写文件。重复号只算第一张，后续标记“疑似重复”。
+    """
+    records = records if isinstance(records, list) else []
+    seen = set()
+    unique = []
+    duplicate_numbers = []
+    detail = []
+    for index, item in enumerate(records, 1):
+        item = item if isinstance(item, dict) else {}
+        number = _cmp_text(item.get("发票号码"))
+        cash = _invoice_amount(item.get("现金支付"))
+        account = _invoice_amount(item.get("个人账户支付"))
+        payee = _cmp_text(item.get("收款单位"))
+        duplicated = bool(number) and number in seen
+        if number and not duplicated:
+            seen.add(number)
+            unique.append({
+                "发票号码": number,
+                "现金支付": cash,
+                "个人账户支付": account,
+                "金额合计": _invoice_amount(item.get("金额合计") or item.get("合计") or item.get("金额")),
+                "收款单位": payee,
+            })
+        elif duplicated:
+            duplicate_numbers.append(number)
+        detail.append({
+            "序号": item.get("序号", index),
+            "发票号码": number,
+            "现金支付": cash,
+            "个人账户支付": account,
+            "收款单位": payee,
+            "疑似重复": duplicated,
+        })
+    total = round(sum(row["现金支付"] + row["个人账户支付"] for row in unique), 2)
+    # 票面只有现金/账户字段时以二者之和为准；若二者都为 0 而票面合计大于 0
+    # （常见于电子支付/移动支付，票据不记现金），退回按票面合计计，并标注口径。
+    face = round(sum(row.get("金额合计") or 0 for row in unique), 2)
+    if total <= 0 and face > 0:
+        total = face
+        fare_basis = "票面合计"
+    else:
+        fare_basis = "现金+个人账户"
+    tails = []
+    for number in duplicate_numbers:
+        tail = number[-4:]
+        if tail not in tails:
+            tails.append(tail)
+    return {
+        "张数": len(records),
+        "去重后张数": len(unique),
+        "真实自费": total,
+        "自费口径": fare_basis,
+        "案件类型": "普通案件" if total > 4500 else "简易案件",
+        "重复尾号": tails,
+        "重复发票": sorted(set(duplicate_numbers)),
+        "收款单位": [row["收款单位"] for row in unique if row["收款单位"]],
+        "逐张": detail,
+    }
+
+
+def compare(payload):
+    """把标准 payload 做一次保单层/理赔层对比。
+
+    返回：规则明细、统计、规则命中项、待核项、结论。
+    数据不足时记「待核」，页面缺列/缺行/缺表时记「缺项」，不猜值。
+    """
+    payload = payload if isinstance(payload, dict) else {}
+    tables = payload.get("表结构") or {}
+    case_info = payload.get("案件信息") or {}
+    policy_rows = payload.get("保单层") or []
+    event_rows = payload.get("理赔层") or []
+    counts = payload.get("计数") or {}
+    inputs = payload.get("规则输入") or {}
+    config = payload.get("对比配置") or {}
+    labels = payload.get("字段中文") or {}
+    customer_view = payload.get("客户信息补充") or {}
+    ocr = payload.get("OCR") or {}
+    invoice_records = (payload.get("发票证据") or {}).get("发票") or []
+    invoice_analysis = analyze_invoices(invoice_records) if invoice_records else None
+    policy_occ = payload.get("保单职业") or {}
+
+    rules = []
+
+    def label(field):
+        return labels.get(field) or field
+
+    def add(code, layer, name, status, detail, evidence=None):
+        rules.append({
+            "编号": code,
+            "层级": layer,
+            "规则": name,
+            "状态": status,
+            "说明": detail,
+            "证据": list(evidence or []),
+        })
+
+    # ---- 一、结构：三张表是否读到、表头是否对上、有没有行数据 ----
+    for key, name in (("列表", "列表页"), ("保单表", "保单表"), ("事件表", "事件表")):
+        table = tables.get(key) or {}
+        if not table.get("定位"):
+            add("S-%s-1" % key, "结构", name + "是否读到", "缺项",
+                name + "没读到，无法核对表头")
+            continue
+        columns = table.get("列") or []
+        missing = [c.get("列名原文") for c in columns if not c.get("存在")]
+        extra = table.get("未识别列") or []
+        if missing:
+            add("S-%s-1" % key, "结构", name + "表头映射", "缺项",
+                "缺列：" + "、".join(missing) + "；相关判断不做")
+        elif extra:
+            add("S-%s-1" % key, "结构", name + "表头映射", "缺项",
+                "有多余列未映射：" + "、".join(str(x) for x in extra))
+        else:
+            add("S-%s-1" % key, "结构", name + "表头映射", "通过",
+                "%d 列全部对得上" % len(columns))
+
+        row_count = table.get("行数") or 0
+        if not table.get("有行数据"):
+            if row_count:
+                add("S-%s-2" % key, "结构", name + "行数据", "缺项",
+                    "有 %d 行，但快照只给了行数，没有单元格内容" % row_count)
+            else:
+                add("S-%s-2" % key, "结构", name + "行数据", "缺项",
+                    "0 行，未取到明细行")
+        else:
+            add("S-%s-2" % key, "结构", name + "行数据", "通过",
+                "%d 行可读" % row_count)
+
+    # ---- 二、分页覆盖 ----
+    total = counts.get("列表分页总数")
+    captured = counts.get("列表行数")
+    if isinstance(total, int) and isinstance(captured, int) and total >= 0:
+        if total > captured:
+            add("C-分页", "案件", "列表分页覆盖", "命中",
+                "分页总数 %d，当前只取到 %d 行，还有 %d 行没抓" % (total, captured, total - captured))
+        elif total == captured and total:
+            add("C-分页", "案件", "列表分页覆盖", "通过",
+                "分页总数 %d，当前页 %d 行，已覆盖" % (total, captured))
+        else:
+            add("C-分页", "案件", "列表分页覆盖", "待核",
+                "分页总数 %s、当前行数 %s，无法核对覆盖" % (total, captured))
+    else:
+        add("C-分页", "案件", "列表分页覆盖", "待核", "快照里没有分页总数")
+
+    # ---- 三、两层是否都有数据 ----
+    if not policy_rows and not event_rows:
+        add("B-覆盖", "保单层/理赔层", "两层是否都有数据", "缺项",
+            "保单层和理赔层都没有明细行，无法做实质对比")
+    elif not policy_rows:
+        add("B-覆盖", "保单层/理赔层", "两层是否都有数据", "命中",
+            "理赔层有 %d 条事件，但保单层没有保单记录" % len(event_rows))
+    elif not event_rows:
+        add("B-覆盖", "保单层/理赔层", "两层是否都有数据", "命中",
+            "保单层有 %d 条保单，但理赔层没有事件记录" % len(policy_rows))
+    else:
+        add("B-覆盖", "保单层/理赔层", "两层是否都有数据", "通过",
+            "保单 %d 条、事件 %d 条，两层都有数据" % (len(policy_rows), len(event_rows)))
+
+    # ---- 四、必填字段 ----
+    required = config.get("必填字段") or {}
+    for layer_key, rows in (("保单层", policy_rows), ("理赔层", event_rows)):
+        fields = required.get(layer_key) or []
+        if not rows:
+            add("B-%s-必填" % layer_key, layer_key, layer_key + "必填字段", "待核",
+                "没有明细行，无法检查必填字段")
+            continue
+        problems = []
+        for index, row in enumerate(rows, 1):
+            absent = [label(field) for field in fields if not _cmp_text(row.get(field))]
+            if absent:
+                problems.append("第%d行缺 %s" % (index, "、".join(absent)))
+        if problems:
+            add("B-%s-必填" % layer_key, layer_key, layer_key + "必填字段", "命中",
+                "；".join(problems[:5]), problems)
+        else:
+            add("B-%s-必填" % layer_key, layer_key, layer_key + "必填字段", "通过",
+                "%d 行的必填字段都有值" % len(rows))
+
+    # ---- 五、事件日期先后 ----
+    date_pairs = config.get("日期先后") or []
+    if not date_pairs:
+        add("B-日期", "理赔层", "事件日期先后", "待核", "映射文件没有配置日期先后规则")
+    elif not event_rows:
+        add("B-日期", "理赔层", "事件日期先后", "待核", "没有事件明细行，无法检查日期先后")
+    else:
+        problems = []
+        unreadable = []
+        checked = 0
+        for pair in date_pairs:
+            early_field = pair.get("较早")
+            late_field = pair.get("较晚")
+            for index, row in enumerate(event_rows, 1):
+                early = _cmp_text(row.get(early_field))
+                late = _cmp_text(row.get(late_field))
+                if not early or not late:
+                    continue
+                try:
+                    early_date = _parse_date(early)
+                    late_date = _parse_date(late)
+                except Exception:
+                    unreadable.append("第%d行 %s=%s / %s=%s" % (
+                        index, label(early_field), early, label(late_field), late))
+                    continue
+                checked += 1
+                if late_date < early_date:
+                    problems.append("第%d行 %s（%s）早于 %s（%s）" % (
+                        index, label(late_field), late, label(early_field), early))
+        if problems:
+            add("B-日期", "理赔层", "事件日期先后", "命中",
+                "；".join(problems[:5]), problems)
+        elif unreadable:
+            add("B-日期", "理赔层", "事件日期先后", "待核",
+                "有日期无法识别：" + "；".join(unreadable[:3]), unreadable)
+        elif checked == 0:
+            add("B-日期", "理赔层", "事件日期先后", "待核",
+                "事件行里没有成对的日期，无法比较")
+        else:
+            add("B-日期", "理赔层", "事件日期先后", "通过",
+                "核对 %d 组日期，先后正常" % checked)
+
+    # ---- 六、重号 ----
+    duplicate_fields = config.get("重号字段") or {}
+    rows_by_layer = {"保单层": policy_rows, "理赔层": event_rows}
+    if not policy_rows and not event_rows:
+        add("B-重号", "保单层/理赔层", "保单号、事件号是否重复", "待核",
+            "没有明细行，无法查重")
+    else:
+        problems = []
+        checked_layers = 0
+        for layer_key, fields in duplicate_fields.items():
+            rows = rows_by_layer.get(layer_key) or []
+            if not rows:
+                continue
+            checked_layers += 1
+            for field in fields:
+                values = [_cmp_text(row.get(field)) for row in rows]
+                values = [value for value in values if value]
+                repeated = sorted({value for value in values if values.count(value) > 1})
+                if repeated:
+                    problems.append("%s %s 重复：%s" % (
+                        layer_key, label(field), "、".join(repeated)))
+        if problems:
+            add("B-重号", "保单层/理赔层", "保单号、事件号是否重复", "命中",
+                "；".join(problems), problems)
+        elif checked_layers == 0:
+            add("B-重号", "保单层/理赔层", "保单号、事件号是否重复", "待核",
+                "有数据的一层没有配置查重字段")
+        else:
+            add("B-重号", "保单层/理赔层", "保单号、事件号是否重复", "通过",
+                "已查重，没有发现重复")
+
+    # ---- 七、案件层与保单层姓名一致性 ----
+    for index, item in enumerate(config.get("一致性") or [], 1):
+        left_value = _cmp_text(case_info.get(item.get("左侧字段")))
+        if item.get("右侧层") == "理赔层":
+            right_rows = event_rows
+        else:
+            right_rows = policy_rows
+        right_values = [_cmp_text(row.get(item.get("右侧字段"))) for row in right_rows]
+        right_values = [value for value in right_values if value]
+        name = item.get("说明") or (label(item.get("左侧字段")) + "与" + label(item.get("右侧字段")))
+        if not left_value or not right_values:
+            add("B-一致-%d" % index, "案件/保单层", name, "待核",
+                "左侧或右侧没有值，无法比对")
+        elif left_value not in right_values:
+            add("B-一致-%d" % index, "案件/保单层", name, "命中",
+                "案件「%s」不在保单被保险人的姓名里（%s）" % (
+                    left_value, "、".join(right_values[:5])), right_values)
+        else:
+            add("B-一致-%d" % index, "案件/保单层", name, "通过",
+                "案件「%s」能在保单被保险人里找到" % left_value)
+
+    # ---- 八、复用现有规则（数据来自 规则输入，07 页面没有的字段不臆造） ----
+    input_labels = {
+        "self_pay": "自付金额",
+        "age": "年龄",
+        "gender": "性别",
+        "occupation_code": "职业代码",
+        "work_unit": "工作单位",
+        "address": "地址",
+        "applicant_is_insured": "投保人是否被保险人",
+        "head_is_parent": "户主是否父母",
+        "has_cover_page": "户口本首页",
+        "has_child_page": "孩子本人页",
+        "has_birth_cert": "出生证明",
+        "has_statement": "情况说明",
+        "policies": "保单险种",
+        "accident_date": "事故日期",
+        "prior_claims": "既往赔案",
+    }
+
+    def need(keys):
+        return [key for key in keys if key not in inputs]
+
+    def shown(keys):
+        return "、".join(input_labels.get(key, key) for key in keys)
+
+    miss = need(["self_pay"])
+    expense = payload.get("费用证据") or {}
+    expense_total = expense.get("合计")
+    if not miss:
+        try:
+            case_type = classify_case(inputs["self_pay"])
+            add("R1", "案件", "案件分类（自付金额）", "通过",
+                "自付金额 %s 元，判为%s" % (inputs["self_pay"], case_type))
+        except Exception as exc:
+            add("R1", "案件", "案件分类（自付金额）", "待核", "无法判定：%s" % exc)
+    elif invoice_analysis:
+        total = invoice_analysis["真实自费"]
+        case_type = invoice_analysis["案件类型"]
+        if invoice_analysis.get("自费口径") == "票面合计":
+            detail = "票面自费合计 %.2f 元（现金/账户字段为 0，疑电子支付） → %s" % (total, case_type)
+        else:
+            detail = "现金+个人账户 %.2f 元 → %s" % (total, case_type)
+        add("R1", "案件", "案件分类（发票自费）", "通过", detail)
+        rules[-1].update({"案件类型": case_type, "费用合计": total, "自费口径": invoice_analysis.get("自费口径")})
+    elif expense_total not in (None, ""):
+        try:
+            total = float(expense_total)
+            case_type = classify_case(total)
+            add("R1", "案件", "案件分类（影像费用）", "通过",
+                "影像费用合计 %.2f 元（%s 发票+%s 清单），判为%s" % (
+                    total, expense.get("发票数", 0), expense.get("清单数", 0), case_type))
+            rules[-1].update({"案件类型": case_type, "费用合计": total})
+        except Exception as exc:
+            add("R1", "案件", "案件分类（自付金额）", "待核", "无法判定：%s" % exc)
+    else:
+        add("R1", "案件", "案件分类（自付金额）", "待核",
+            "缺输入：%s；07 初审页不含该字段，需补采集" % shown(miss))
+
+    miss = need(["age", "gender", "occupation_code"])
+    code = inputs.get("occupation_code")
+    special = is_special_occupation(code)
+    work_unit = (inputs.get("work_unit") or "").strip()
+    if not special and not work_unit:
+        miss = miss + ["work_unit"]
+    if miss:
+        add("R2", "案件", "职业与年龄匹配", "待核",
+            "缺输入：%s；07 初审页不含这些字段" % shown(miss))
+    else:
+        try:
+            outcome = check_occupation(inputs["age"], inputs["gender"], code, work_unit)
+            note = "；".join(_cmp_issues(outcome)) or "未发现问题"
+            if special:
+                note = "特定职业（工作单位可写无）；" + note
+            add("R2", "案件", "职业与年龄匹配", _cmp_verdict(outcome), note, _cmp_issues(outcome))
+        except Exception as exc:
+            add("R2", "案件", "职业与年龄匹配", "待核", "无法判定：%s" % exc)
+
+    miss = need(["address"])
+    if miss:
+        add("R3", "案件", "地址详细程度", "待核",
+            "缺输入：%s；07 初审页不含该字段" % shown(miss))
+    else:
+        try:
+            outcome = check_address(inputs["address"])
+            add("R3", "案件", "地址详细程度", _cmp_verdict(outcome),
+                "；".join(_cmp_issues(outcome)) or "地址详细程度正常", _cmp_issues(outcome))
+        except Exception as exc:
+            add("R3", "案件", "地址详细程度", "待核", "无法判定：%s" % exc)
+
+    material = payload.get("影像材料识别") or {}
+    images = payload.get("影像") or {}
+    age_text = _cmp_text(inputs.get("age"))
+    try:
+        age_val = int(float(age_text)) if age_text else None
+    except Exception:
+        age_val = None
+    if age_val is not None and age_val >= 18:
+        add("R4", "案件", "未成年申请关系与证件", "通过",
+            "成年（%s 岁）本人申请，无需关系证明" % age_val)
+    elif material.get("R4结论") or material.get("R4可判定"):
+        text = str(material.get("R4结论") or "").strip()
+        if not text:
+            parts = []
+            for key, value in (material.get("R4可判定") or {}).items():
+                parts.append("%s=%s" % (key, value))
+            text = "；".join(parts)
+        add("R4", "案件", "未成年申请关系与证件", "待核", "影像已核：" + text)
+    elif images.get("分类数") and images.get("总页数") is not None:
+        add("R4", "案件", "未成年申请关系与证件", "待核",
+            "需看影像：%s 页/%s 类；其中 4 项需 OCR/人工看图（户口本首页、孩子本人页、出生证明、情况说明），"
+            "2 项影像中无此字段（投保人是否被保险人、户主是否父母）" % (
+                images.get("总页数"), images.get("分类数")))
+    else:
+        minor_keys = ["age", "applicant_is_insured", "head_is_parent", "has_cover_page",
+                      "has_child_page", "has_birth_cert", "has_statement"]
+        miss = need(minor_keys)
+        if miss:
+            add("R4", "案件", "未成年申请关系与证件", "待核",
+                "缺输入：%s；07 初审页不含这些字段" % shown(miss))
+        else:
+            try:
+                outcome = check_minor_relationship(
+                    inputs["age"], inputs["applicant_is_insured"], inputs["head_is_parent"],
+                    inputs["has_cover_page"], inputs["has_child_page"], inputs["has_birth_cert"],
+                    inputs["has_statement"], inputs.get("id_type", "户口本"))
+                add("R4", "案件", "未成年申请关系与证件", _cmp_verdict(outcome),
+                    "；".join(_cmp_issues(outcome)) or "未发现问题", _cmp_issues(outcome))
+            except Exception as exc:
+                add("R4", "案件", "未成年申请关系与证件", "待核", "无法判定：%s" % exc)
+
+    miss = need(["policies", "accident_date"])
+    case_date = None
+    date_match = re.search(r"LA\d{6}(\d{4})(\d{2})(\d{2})", _cmp_text(case_info.get("case_no")))
+    if date_match:
+        case_date = "%s-%s-%s" % date_match.groups()
+    if miss:
+        add("R5", "保单层", "医疗险种覆盖出险日期", "待核",
+            "缺输入：%s；07 初审页保单表没有险种/状态/保期，需补采集" % shown(miss))
+    elif not isinstance(inputs["policies"], list):
+        add("R5", "保单层", "医疗险种覆盖出险日期", "待核", "保单险种不是列表，无法匹配")
+    else:
+        try:
+            outcome = check_medical_policy(
+                inputs["policies"], inputs["accident_date"],
+                fallback_date=case_date, claim_type=inputs.get("claim_type", ""),
+                policy_used=inputs.get("policy_used", ""))
+            if outcome.get("通过"):
+                if outcome.get("按立案日期"):
+                    detail = ("出险日期 %s 不在原期间；按案件立案日期 %s 核对，"
+                              "在有效医疗险种「%s（%s）」期间 %s 内（事件日期需人工复核）" % (
+                                  inputs["accident_date"], outcome.get("核对日期"),
+                                  outcome.get("险种名称"), outcome.get("保单号"),
+                                  outcome.get("期间")))
+                else:
+                    detail = "出险日期 %s 在有效医疗险种「%s（%s）」期间 %s 内" % (
+                        inputs["accident_date"], outcome.get("险种名称"),
+                        outcome.get("保单号"), outcome.get("期间"))
+                add("R5", "保单层", "医疗险种覆盖出险日期", "通过", detail,
+                    [outcome.get("匹配险种")])
+            elif outcome.get("原因") == "无医疗类":
+                add("R5", "保单层", "医疗险种覆盖出险日期", "待核",
+                    "没有有效医疗类险种")
+            else:
+                add("R5", "保单层", "医疗险种覆盖出险日期", "命中",
+                    "；".join(_cmp_issues(outcome)))
+        except Exception as exc:
+            add("R5", "保单层", "医疗险种覆盖出险日期", "待核", "无法判定：%s" % exc)
+
+    # 既往赔案：空列表是有效结论（没有既往赔案），只有字段缺失才记待核
+    if "prior_claims" not in inputs:
+        add("R6", "案件", "既往赔案是否占用通道", "待核",
+            "缺输入：prior_claims；07 初审页只看到入口按钮，未取到数据")
+    elif not isinstance(inputs["prior_claims"], list):
+        add("R6", "案件", "既往赔案是否占用通道", "待核", "既往赔案不是列表，无法判断")
+    else:
+        try:
+            outcome = check_prior_claims(inputs["prior_claims"])
+            add("R6", "案件", "既往赔案是否占用通道", _cmp_verdict(outcome),
+                "；".join(_cmp_issues(outcome)) or "没有未结案占用", _cmp_issues(outcome))
+        except Exception as exc:
+            add("R6", "案件", "既往赔案是否占用通道", "待核", "无法判定：%s" % exc)
+
+    # ---- 八B、影像 OCR 字段与客户层信息一致性（仅有 --ocr 时产生） ----
+    ocr_fields = (ocr.get("字段") if isinstance(ocr, dict) else None) or {}
+    if ocr_fields:
+        pairs = [
+            ("姓名", "客户姓名", "name"),
+            ("性别", "性别", "gender"),
+            ("出生日期", "出生日期", "birth_date"),
+            ("住址", "联系地址", "address"),
+            ("身份证号", "证件号码", "id_no"),
+        ]
+        matched = []
+        mismatched = []
+        missing = []
+        for ocr_key, view_key, kind in pairs:
+            left = _cmp_text(ocr_fields.get(ocr_key))
+            right = _cmp_text(customer_view.get(view_key))
+            if not left:
+                missing.append(ocr_key + "（OCR）")
+            elif not right:
+                missing.append(ocr_key + "（客户层）")
+            elif _ocr_same(kind, left, right):
+                matched.append(ocr_key)
+            else:
+                mismatched.append(ocr_key)
+        total = len(pairs)
+        consistent = len(matched)
+        note = "%d/%d 一致" % (consistent, total)
+        if mismatched:
+            note += "；不一致：" + "、".join(mismatched)
+        if missing:
+            note += "；缺字段：" + "、".join(missing)
+        status = "命中" if mismatched else ("待核" if missing else "通过")
+        add("C-影像-1", "案件", "影像与页面客户信息一致性", status, note)
+        rules[-1].update({
+            "一致项数": consistent,
+            "总项数": total,
+            "不一致字段": mismatched,
+            "缺失字段": missing,
+        })
+
+    # ---- 八C、发票：医院核对与号码查重（仅有 --invoices 时产生） ----
+    if invoice_analysis:
+        payees = invoice_analysis["收款单位"]
+        hospitals = []
+        for row in event_rows:
+            value = _cmp_text(row.get("hospital"))
+            if value and value not in hospitals:
+                hospitals.append(value)
+        if not payees:
+            add("C-医院-1", "理赔层", "发票收款单位与理赔层医院一致", "待核",
+                "发票缺收款单位，无法核对")
+            rules[-1].update({"匹配张数": 0, "总张数": 0})
+        elif not hospitals:
+            add("C-医院-1", "理赔层", "发票收款单位与理赔层医院一致", "待核",
+                "理赔层医院缺失，无法核对")
+            rules[-1].update({"匹配张数": 0, "总张数": len(payees)})
+        else:
+            placeholder = any(("其他医院" in h) or ("不存在" in h) for h in hospitals)
+            matched = sum(1 for payee in payees if any(_org_match(payee, item) for item in hospitals))
+            total_payees = len(payees)
+            if placeholder and not matched:
+                add("C-医院-1", "理赔层", "发票收款单位与理赔层医院一致", "待核",
+                    "理赔层医院为“其他医院”占位（代码表无此医院），无法核对发票单位")
+            elif matched:
+                add("C-医院-1", "理赔层", "发票收款单位与理赔层医院一致", "通过",
+                    "%d/%d 张一致" % (matched, total_payees))
+            else:
+                add("C-医院-1", "理赔层", "发票收款单位与理赔层医院一致", "命中",
+                    "0/%d 张一致；发票收款单位与理赔层医院不符" % total_payees)
+            rules[-1].update({"匹配张数": matched, "总张数": total_payees})
+
+        duplicates = invoice_analysis["重复发票"]
+        if duplicates:
+            add("C-发票重复-1", "案件", "发票号码查重", "命中",
+                "发现 %d 张疑似重复（尾号 %s），只算一张" % (
+                    len(duplicates), "、".join(invoice_analysis["重复尾号"])))
+        else:
+            add("C-发票重复-1", "案件", "发票号码查重", "通过",
+                "%d 张，无重复" % invoice_analysis["张数"])
+
+    # ---- 八D、保单职业与理赔层职业一致性（仅有 --policy-occ 时产生） ----
+    if policy_occ:
+        holder_policy = policy_occ.get("投保人") or {}
+        insured_policy = policy_occ.get("被保人") or {}
+        claim_insured = policy_occ.get("理赔层职业") or {}
+        claim_insured_code = _cmp_text(inputs.get("occupation_code"))
+        claim_insured_name = _cmp_text(claim_insured.get("名称")) if isinstance(claim_insured, dict) else ""
+        if not claim_insured_code and isinstance(claim_insured, dict):
+            claim_insured_code = _cmp_text(claim_insured.get("代码"))
+        view_code, view_name = _occ_parts(customer_view.get("职业"))
+        if not claim_insured_code and view_code:
+            claim_insured_code = view_code
+        if not claim_insured_name and view_code == claim_insured_code:
+            claim_insured_name = view_name
+
+        holder_claim = policy_occ.get("理赔层投保人职业")
+        if not isinstance(holder_claim, dict):
+            nested = policy_occ.get("理赔层职业")
+            holder_claim = nested.get("投保人") if isinstance(nested, dict) and isinstance(nested.get("投保人"), dict) else None
+        if not isinstance(holder_claim, dict):
+            holder_name = _cmp_text(holder_policy.get("姓名"))
+            if holder_name and _cmp_text(customer_view.get("客户姓名")) == holder_name:
+                code, name = _occ_parts(customer_view.get("职业"))
+                holder_claim = {"代码": code, "名称": name}
+        if not isinstance(holder_claim, dict):
+            holder_claim = {}
+        claim_holder_code = _cmp_text(holder_claim.get("代码")) or _cmp_text(inputs.get("holder_occupation_code"))
+        claim_holder_name = _cmp_text(holder_claim.get("名称")) or _cmp_text(inputs.get("holder_occupation_name"))
+
+        missing = []
+        insured_same = None
+        holder_same = None
+        if not _cmp_text(insured_policy.get("职业代码")):
+            missing.append("被保人职业（保单缺）")
+        elif not claim_insured_code:
+            missing.append("被保人职业（理赔层缺）")
+        else:
+            insured_same = _cmp_text(insured_policy.get("职业代码")) == claim_insured_code
+        # 投保人只在理赔层确有投保人职业数据时比对；理赔层只登记被保人职业时不记缺项
+        if claim_holder_code:
+            if not _cmp_text(holder_policy.get("职业代码")):
+                missing.append("投保人职业（保单缺）")
+            else:
+                holder_same = _cmp_text(holder_policy.get("职业代码")) == claim_holder_code
+
+        clauses = []
+        if insured_same is False:
+            clauses.append("被保人保单职业 %s ≠ 理赔层 %s（承保时旧值）" % (
+                _occ_label(insured_policy.get("职业代码"), insured_policy.get("职业名称")),
+                _occ_label(claim_insured_code, claim_insured_name)))
+        if holder_same is False:
+            clauses.append("投保人保单职业 %s ≠ 理赔层 %s" % (
+                _occ_label(holder_policy.get("职业代码"), holder_policy.get("职业名称")),
+                _occ_label(claim_holder_code, claim_holder_name)))
+
+        if clauses:
+            status = "命中"
+            detail = "；".join(clauses)
+        elif missing:
+            status = "待核"
+            detail = "缺数据：" + "、".join(missing)
+        else:
+            status = "通过"
+            checked = 2 if holder_same is not None else 1
+            detail = "被保人与理赔层职业一致（%d/%d）" % (checked, checked)
+        add("C-职业-1", "案件", "保单职业与理赔层职业一致性", status, detail)
+        rules[-1].update({
+            "被保人一致": insured_same,
+            "投保人一致": holder_same,
+            "是否一致": "否" if clauses else ("待核" if missing else "是"),
+            "缺数据": missing,
+        })
+
+    # ---- 八E、材料齐全性（按案件类型；无影像清单全部待核） ----
+    material_case_type = None
+    if invoice_analysis:
+        material_case_type = invoice_analysis["案件类型"]
+    elif inputs.get("self_pay") not in (None, ""):
+        try:
+            material_case_type = "普通案件" if float(inputs["self_pay"]) > 4500 else "简易案件"
+        except (TypeError, ValueError):
+            material_case_type = None
+    elif expense_total not in (None, ""):
+        try:
+            material_case_type = "普通案件" if float(expense_total) > 4500 else "简易案件"
+        except (TypeError, ValueError):
+            material_case_type = None
+
+    if material_case_type:
+        image_items = (payload.get("影像") or {}).get("分类明细") or []
+        image_names = [str(item.get("分类") or "") for item in image_items]
+        has_images = bool(image_names)
+
+        def image_has(*words):
+            return any(any(word in name for word in words) for name in image_names)
+
+        def image_pages(*words):
+            for item in image_items:
+                name = str(item.get("分类") or "")
+                if any(word in name for word in words):
+                    return item.get("页数") or 0
+            return 0
+
+        material_rows = [
+            ("C-材料-发票", "发票", "simple"),
+            ("C-材料-清单", "费用清单", "simple"),
+            ("C-材料-诊断", "诊断证明/门诊病历", "simple"),
+            ("C-材料-银行卡", "银行卡", "simple"),
+            ("C-材料-身份", "被保人身份证明", "simple"),
+            ("C-材料-关系", "关系证明（户口本/出生证明）", "simple"),
+        ]
+        if material_case_type == "普通案件":
+            material_rows += [
+                ("C-材料-住院病历", "住院病历/出院小结", "normal"),
+                ("C-材料-总清单", "费用总清单", "normal"),
+                ("C-材料-事故证明", "事故证明", "normal"),
+            ]
+
+        material_results = []
+        for code, name, level in material_rows:
+            if not has_images:
+                add(code, "材料", "材料齐全性-" + name, "待核",
+                    "无影像清单，无法核对材料：" + name)
+                material_results.append((name, "待核"))
+                continue
+            status = "命中"
+            detail = "缺：%s（影像清单未见）" % name
+            if code == "C-材料-发票":
+                if invoice_analysis and invoice_analysis.get("张数"):
+                    status, detail = "通过", "已见：发票 %d 张" % invoice_analysis["张数"]
+                elif image_has("费用"):
+                    status, detail = "通过", "已见：费用类影像"
+            elif code == "C-材料-清单":
+                expense = payload.get("费用证据") or {}
+                if expense.get("清单数"):
+                    status, detail = "通过", "已见：费用清单 %s 张" % expense.get("清单数")
+                elif image_has("费用"):
+                    status, detail = "通过", "已见：费用类影像"
+            elif code == "C-材料-诊断":
+                if image_has("事故证明", "诊断", "病历"):
+                    status, detail = "通过", "已见：事故证明 %s 页" % image_pages("事故证明")
+            elif code == "C-材料-银行卡":
+                if image_has("银行卡"):
+                    status, detail = "通过", "已见：银行卡 %s 页" % image_pages("银行卡")
+            elif code == "C-材料-身份":
+                if image_has("身份证明"):
+                    status, detail = "通过", "已见：身份证明 %s 页" % image_pages("身份证明")
+            elif code == "C-材料-关系":
+                if age_val is not None and age_val >= 18:
+                    status, detail = "通过", "成年（%s 岁），无需关系证明" % age_val
+                elif image_has("户口本", "出生"):
+                    status, detail = "通过", "已见：户口本/出生证明"
+                elif isinstance(material, dict) and material.get("R4可判定"):
+                    r4 = material.get("R4可判定") or {}
+                    seen = [k for k in ("户口本首页", "孩子本人页", "出生证明", "情况说明")
+                            if str(r4.get(k) or "").startswith(("有", "已见"))]
+                    if seen:
+                        status, detail = "通过", "已见：%s（据影像逐页识别）" % "、".join(seen)
+                    else:
+                        status = "待核"
+                        detail = "关系证明（户口本/出生证明）影像清单未见，需业务确认是否可免"
+            elif code == "C-材料-住院病历":
+                if image_has("住院", "出院", "病历"):
+                    status, detail = "通过", "已见：住院/出院病历"
+                elif image_has("补充资料"):
+                    status = "待核"
+                    detail = "影像类别名未见“住院病历/出院小结”，但有补充资料类，需人工查看是否含病历"
+            elif code == "C-材料-总清单":
+                if image_has("总清单"):
+                    status, detail = "通过", "已见：费用总清单"
+                elif image_has("补充资料"):
+                    status = "待核"
+                    detail = "影像类别名未见“费用总清单”，但有补充资料类，需人工查看是否含总清单"
+            elif code == "C-材料-事故证明":
+                if image_has("事故证明"):
+                    status, detail = "通过", "已见：事故证明 %s 页" % image_pages("事故证明")
+            add(code, "材料", "材料齐全性-" + name, status, detail)
+            material_results.append((name, status))
+
+    # ---- 九、统计与结论 ----
+    hits = [rule for rule in rules if rule["状态"] == "命中"]
+    passes = [rule for rule in rules if rule["状态"] == "通过"]
+    waits = [rule for rule in rules if rule["状态"] == "待核"]
+    gaps = [rule for rule in rules if rule["状态"] == "缺项"]
+    stats = {
+        "规则总数": len(rules),
+        "命中": len(hits),
+        "通过": len(passes),
+        "待核": len(waits),
+        "缺项": len(gaps),
+        "数据缺项": len(payload.get("缺项") or []),
+    }
+
+    has_rows = bool(policy_rows or event_rows)
+    if not has_rows:
+        level = "无法实质对比"
+        conclusion = (
+            "已核对页面结构：列表 %s 列、保单表 %s 列、事件表 %s 列；但保单层和理赔层都没有明细行。"
+            "规则 %d 条中命中 %d、通过 %d、待核 %d、缺项 %d，另有数据缺项 %d 条。"
+            "本轮只能确认表头，不能给出业务结论；请先补采两张明细表的逐行数据再跑。"
+        ) % (
+            counts.get("列表列数", 0), counts.get("保单表列数", 0), counts.get("事件表列数", 0),
+            stats["规则总数"], stats["命中"], stats["通过"], stats["待核"],
+            stats["缺项"], stats["数据缺项"],
+        )
+    elif hits:
+        level = "有疑点"
+        conclusion = (
+            "保单 %d 条、事件 %d 条。规则 %d 条中命中 %d 项、待核 %d 项、缺项 %d 项，"
+            "另有数据缺项 %d 条。命中项已列在“规则命中项”里，建议逐条人工核实后再下结论。"
+        ) % (
+            len(policy_rows), len(event_rows), stats["规则总数"], stats["命中"],
+            stats["待核"], stats["缺项"], stats["数据缺项"],
+        )
+    elif waits or gaps:
+        level = "基本通过但信息不全"
+        conclusion = (
+            "保单 %d 条、事件 %d 条。规则 %d 条中命中 0 项、待核 %d 项、缺项 %d 项，"
+            "另有数据缺项 %d 条。已读到的部分没有发现疑点，但待核项还没有数据，不能当作最终结论。"
+        ) % (
+            len(policy_rows), len(event_rows), stats["规则总数"],
+            stats["待核"], stats["缺项"], stats["数据缺项"],
+        )
+    else:
+        level = "通过"
+        conclusion = "保单 %d 条、事件 %d 条；%d 条规则全部通过，未发现疑点。" % (
+            len(policy_rows), len(event_rows), stats["规则总数"])
+
+    return {
+        "规则": rules,
+        "统计": stats,
+        "规则命中项": hits,
+        "待核项": waits,
+        "缺项": payload.get("缺项") or [],
+        "结论": conclusion,
+        "结论级别": level,
+        "发票分析": invoice_analysis,
+    }
