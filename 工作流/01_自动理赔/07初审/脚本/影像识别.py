@@ -1,5 +1,11 @@
 # -*- coding: utf-8 -*-
-"""07 初审 · 身份证影像识别（本地 OCR，只读取图）。
+"""07 初审 · 影像本地识别（本地 OCR，只读取图，资料不出本机）。
+
+两件事：
+1. 身份证：从「身份证明类」找正面，提取姓名/性别/出生日期/住址/身份证号 → 影像OCR字段-<号>.json（C-影像-1）
+2. 单据：费用/事故/病历类逐页 OCR → 单据规则.classify 分类、发票抠金额
+   → 单据识别-<号>.json（材料齐全、清晰度、缺页、发票-病历对应）+ 费用发票明细-<号>.json（R1、查重）
+
 
 从接口包的 queryImage.urlInfos 取「身份证明类」图片地址，直接 GET 拿 JPEG（010 反馈：签名地址，
 不用点下载），缩图后用 RapidOCR 识别，找出身份证正面，提取 姓名/性别/出生日期/住址/身份证号，
@@ -18,6 +24,12 @@ import time
 import urllib.request
 from datetime import datetime
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import 单据规则  # noqa: E402
+
+DOC_CATEGORIES = ("费用", "事故", "病历", "诊断", "医疗", "补充")
+CLEAR_SCORE = 0.85   # 平均可信度低于这个、或几乎没字，就记看不清
 
 ID_CATEGORY = "身份证明"     # 影像类别名包含这几个字就算
 MAX_SIDE = 1280              # 缩到长边 1280：010 反馈原图 1080×1920、18 秒/张，缩图提速
@@ -52,18 +64,99 @@ def fetch(url, timeout=30):
         return resp.read()
 
 
-def ocr_lines(engine, data):
+def ocr_page(engine, data):
+    """返回（文字行, 平均可信度）。"""
     import cv2
     import numpy as np
     img = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
     if img is None:
-        return []
+        return [], 0.0
     h, w = img.shape[:2]
     scale = MAX_SIDE / max(h, w)
     if scale < 1:
         img = cv2.resize(img, (int(w * scale), int(h * scale)), interpolation=cv2.INTER_AREA)
     result = engine(img)
-    return [str(t).strip() for t in (result.txts or []) if str(t).strip()]
+    lines = [str(t).strip() for t in (result.txts or []) if str(t).strip()]
+    scores = [float(x) for x in (result.scores or [])]
+    return lines, (sum(scores) / len(scores) if scores else 0.0)
+
+
+def doc_image_urls(bundle, host):
+    sub = (((bundle.get("images") or {}).get("data") or {}).get("subInfo")) or []
+    picks = []
+    for item in sub:
+        cat = str(item.get("subTypeName") or "")
+        if not any(k in cat for k in DOC_CATEGORIES):
+            continue
+        for other in item.get("otherInfos") or []:
+            for info in (other or {}).get("urlInfos") or []:
+                url = str(info.get("url") or info.get("tifUrl") or "").strip()
+                if url:
+                    picks.append((cat, url if url.startswith("http") else host.rstrip("/") + url))
+    return picks
+
+
+def page_record(index, cat, lines, score):
+    text = "\n".join(lines)
+    kind = 单据规则.classify(text)
+    rec = {"类型": kind, "清晰": bool(score >= CLEAR_SCORE and len(text) > 20),
+           "页码": 单据规则.page_marker(text), "有合计行": ("合计" in text or "总计" in text)}
+    if kind == "发票":
+        rec.update(单据规则.invoice_fields(text))
+        rec["住院"] = "住院" in text
+    elif 单据规则.hospital(text):
+        rec["医院"] = 单据规则.hospital(text)   # 病历也要有医院名，才能和发票对上
+    if kind in 单据规则.RECORD_TYPES:
+        rec["事故经过"] = 单据规则.accident_cause(text)
+    if kind == "户口本":
+        rec["孙辈"] = 单据规则.grandchild_on_hukou(text)
+    return {"序号": index, "类别": cat, "图片": "单据-%02d.jpg" % index, "可信度": round(score, 3), "识别": rec}
+
+
+def invoices_from(pages):
+    rows = []
+    for p in pages:
+        r = p["识别"]
+        if r.get("类型") != "发票":
+            continue
+        rows.append({"序号": len(rows) + 1, "发票号码": r.get("发票号码", ""), "收款单位": r.get("医院", ""),
+                     "金额合计": r.get("金额合计", 0), "现金支付": r.get("现金支付", 0),
+                     "个人账户支付": r.get("个人账户支付", 0), "统筹支付": r.get("统筹支付", 0),
+                     "住院": bool(r.get("住院")), "来源图片": p["图片"]})
+    return rows
+
+
+def run_docs(engine, bundle, out_dir, host, case_no, extra_pages=()):
+    picks = doc_image_urls(bundle, host)
+    if not picks:
+        print("NO_DOC_IMAGE")
+        return False
+    img_dir = Path(out_dir) / "影像"
+    img_dir.mkdir(parents=True, exist_ok=True)
+    pages, started = list(extra_pages), time.time()
+    for index, (cat, url) in enumerate(picks, len(pages) + 1):
+        try:
+            data = fetch(url)
+            (img_dir / ("单据-%02d.jpg" % index)).write_bytes(data)
+            lines, score = ocr_page(engine, data)
+            pages.append(page_record(index, cat, lines, score))
+        except Exception as exc:
+            pages.append({"序号": index, "类别": cat, "错误": str(exc)[:200]})
+    out = Path(out_dir)
+    (out / ("单据识别-%s.json" % case_no)).write_text(json.dumps({
+        "模型": "本地 RapidOCR + 单据规则", "识别时间": datetime.now().isoformat(timespec="seconds"),
+        "张数": len(picks), "用时秒": round(time.time() - started), "逐页": pages}, ensure_ascii=False, indent=2), encoding="utf-8")
+    invoices = invoices_from([p for p in pages if "识别" in p])
+    inv_file = out / ("费用发票明细-%s.json" % case_no)
+    foreign = inv_file.is_file() and "影像" not in str(json.loads(inv_file.read_text(encoding="utf-8-sig")).get("来源", ""))
+    if invoices and not foreign:   # 别的采集脚本写过的发票明细不覆盖
+        inv_file.write_text(json.dumps({"来源": "影像识别.py（本地 OCR）", "发票": invoices}, ensure_ascii=False, indent=2), encoding="utf-8")
+    kinds = {}
+    for p in pages:
+        k = (p.get("识别") or {}).get("类型", "失败")
+        kinds[k] = kinds.get(k, 0) + 1
+    print("DOC_OK=%s 页数=%d 发票=%d 用时=%ds 类型=%s" % (case_no, len(pages), len(invoices), time.time() - started, json.dumps(kinds, ensure_ascii=False)))
+    return True
 
 
 def parse_id_card(lines, known_name=""):
@@ -100,16 +193,24 @@ def is_front(lines):
     return bool(ID_RE.search(text.replace(" ", ""))) and ("姓名" in text or "住址" in text or "公民身份" in text)
 
 
-def run(bundle, out_dir, host):
+def run(bundle, out_dir, host, docs=True):
     reg = ((bundle.get("registerDetail") or {}).get("data") or {}).get("registerInfoDTO") or {}
     known_name = str(reg.get("rgtantname") or "").strip()
     case_no = str(((bundle.get("registerDetail") or {}).get("data") or {}).get("registerInfoDTO", {}).get("rgtno") or "未知")
+    from rapidocr import RapidOCR
+    engine = RapidOCR()
+    id_ok, id_pages = run_id(engine, bundle, out_dir, host, case_no, known_name)
+    docs_ok = run_docs(engine, bundle, out_dir, host, case_no, id_pages) if docs else False
+    return 0 if (id_ok or docs_ok) else 3
+
+
+def run_id(engine, bundle, out_dir, host, case_no, known_name):
+    """身份证明类每页都过一遍：找身份证正面出 OCR 字段；户口本/出生证明/情况说明记成单据页（关系证明要用）。"""
     urls = id_image_urls(bundle, host)
     if not urls:
         print("NO_ID_IMAGE")
-        return 2
-    from rapidocr import RapidOCR
-    engine = RapidOCR()
+        return False, []
+    extra, found = [], False
     img_dir = Path(out_dir) / "影像"
     img_dir.mkdir(parents=True, exist_ok=True)
     started = time.time()
@@ -121,8 +222,14 @@ def run(bundle, out_dir, host):
             continue
         name = "身份证明-%02d.jpg" % index
         (img_dir / name).write_bytes(data)
-        lines = ocr_lines(engine, data)
-        if not is_front(lines):
+        lines, score = ocr_page(engine, data)
+        kind = 单据规则.classify("\n".join(lines))
+        if kind in ("户口本", "出生证明", "情况说明"):
+            rec = page_record(index, "身份证明类", lines, score)
+            rec["图片"] = name
+            extra.append(rec)
+            continue
+        if found or not is_front(lines):
             continue
         fields = parse_id_card(lines, known_name)
         if "身份证号" not in fields:
@@ -136,9 +243,10 @@ def run(bundle, out_dir, host):
             "字段": fields,
         }, ensure_ascii=False, indent=2), encoding="utf-8")
         print("OCR_OK=%s 字段=%s 用时=%.0fs 第%d/%d张" % (case_no, "、".join(fields), time.time() - started, index, len(urls)))
-        return 0
-    print("NO_ID_FRONT 共%d张，用时%.0fs" % (len(urls), time.time() - started))
-    return 3
+        found = True
+    if not found:
+        print("NO_ID_FRONT 共%d张，用时%.0fs" % (len(urls), time.time() - started))
+    return found, extra
 
 
 def selftest():
@@ -160,6 +268,12 @@ def selftest():
         ("缺字段不臆造", parse_id_card(["性别女"]) == {"性别": "女"}),
         ("姓名标签认丢时按名字原样出现兜底", parse_id_card(["张三", "性别男"], "张三").get("姓名") == "张三"),
         ("证件上没这个名字就不顶替", "姓名" not in parse_id_card(["居民身份证", "性别男"], "张三")),
+        ("单据页：发票带金额进发票明细", invoices_from([page_record(1, "事件1-费用类", ["医疗收费票据", "票据号码：0012345678", "(小写)88.00", "现金支付：88.00"], 0.97)])[0]["现金支付"] == 88.0),
+        ("单据页：低可信度记看不清", page_record(2, "事件1-事故证明", ["诊断证明书", "某某某某某某某某某某某某某某某某某某"], 0.6)["识别"]["清晰"] is False),
+        ("病历页带受伤经过", page_record(3, "事件1-事故证明", ["入院记录", "主诉：骑电动车摔伤致左腿疼痛2小时"], 0.95)["识别"]["事故经过"] == "交通"),
+        ("户口本页带孙辈标记", page_record(4, "身份证明类", ["常住人口登记卡", "户主或与户主关系 孙子"], 0.95)["识别"]["孙辈"] is True),
+        ("住院发票带住院标记和统筹", invoices_from([page_record(5, "费用", ["住院收费票据", "现金支付：10.00", "个人账户支付：0", "医保统筹基金支付：90.00"], 0.95)])[0]["统筹支付"] == 90.0),
+        ("单据类别挑费用/事故，不挑身份证明", [c for c, _ in doc_image_urls(bundle, "https://h")] == ["事件1-费用类"]),
         ("出生标签认丢也能取日期", parse_id_card(["1990年1月1日"]).get("出生日期") == "1990-01-01"),
     ]
     passed = 0
@@ -180,6 +294,7 @@ def main(argv=None):
     parser.add_argument("--input", help="接口包 JSON")
     parser.add_argument("--out", help="案件目录")
     parser.add_argument("--host", default="https://core.minshenglife.com", help="图片相对地址的前缀")
+    parser.add_argument("--no-docs", action="store_true", help="只做身份证，不做单据")
     parser.add_argument("--selftest", action="store_true")
     args = parser.parse_args(argv)
     if args.selftest:
@@ -187,7 +302,7 @@ def main(argv=None):
     if not args.input or not args.out:
         parser.error("需要 --input 和 --out")
     bundle = json.loads(Path(args.input).read_text(encoding="utf-8-sig"))
-    return run(bundle, args.out, args.host)
+    return run(bundle, args.out, args.host, docs=not args.no_docs)
 
 
 if __name__ == "__main__":

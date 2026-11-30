@@ -7,7 +7,7 @@
 涂黑后的图存在本机 影像/已脱敏/，发出去的就是这些图，可以随时抽查。
 
 输出（都在案件目录，不进仓库）：
-  影像云识别-<立案号>.json   每页的识别结果 + 发送记录
+  单据识别-<立案号>.json     每页的识别结果 + 发送记录（与本地识别同名，后跑的覆盖先跑的）
   费用发票明细-<立案号>.json  对比台认的 发票 列表，供 R1 案件分类、发票查重
 环境变量：DASHSCOPE_API_KEY（必填）、DASHSCOPE_VL_MODEL（默认 qwen-vl-max）
 用法：
@@ -28,7 +28,10 @@ from pathlib import Path
 SEND_KEYWORDS = ("费用", "事故", "病历", "诊断", "医疗")
 NEVER_SEND = ("身份", "银行", "存折", "税", "申请书", "声明")
 PII_LABELS = ("姓名", "患者", "病人", "住院号", "病历号", "门诊号", "病案号", "身份证", "证件", "电话",
-              "手机", "住址", "地址", "联系人", "卡号", "账号", "医保编号", "个人编号", "社保号", "参保人")
+              "手机", "住址", "地址", "联系人", "卡号", "账号", "医保编号", "个人编号", "社保号", "参保人",
+              "社保卡", "保障卡", "医保卡", "就诊卡",   # 真实发票上有「社会保障卡号」「社保卡号」
+              # 015 抽查漏涂：发票上的工作人员、病历上的医师签名、报告上的「ID 号」
+              "收款人", "复核", "录入", "开票人", "经办", "医师", "医生", "签名", "ID号", "ID:", "ID：", "检查号", "登记号")
 ID_RE = re.compile(r"(?<!\d)[1-9]\d{16}[\dXx](?![\dXx])")
 PHONE_RE = re.compile(r"(?<!\d)1[3-9]\d{9}(?!\d)")
 API = "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions"
@@ -165,7 +168,7 @@ def run(bundle, out_dir, host, key, model):
         pages.append(page)
     invoices = to_invoices(pages)
     out = Path(out_dir)
-    (out / ("影像云识别-%s.json" % case_no)).write_text(json.dumps({
+    (out / ("单据识别-%s.json" % case_no)).write_text(json.dumps({
         "模型": model, "识别时间": datetime.now().isoformat(timespec="seconds"),
         "张数": len(picks), "失败": sum(1 for p in pages if "错误" in p), "用时秒": round(time.time() - started),
         "tokens": tokens, "发送说明": "只发费用/事故/病历/诊断类，发前已本地涂黑个人信息；发出的图在 影像/已脱敏/",
@@ -209,6 +212,7 @@ def selftest():
         ("已知姓名所在行要涂", is_pii_line("患者 张 三", known) and is_pii_line("缴款人张三", known)),
         ("证件号、手机号要涂", is_pii_line("11010119900101001X", []) and is_pii_line("联系13912345678", [])),
         ("住院号等标签行要涂", is_pii_line("住院号：A12345", [])),
+        ("工作人员、医师、ID 号要涂", is_pii_line("收款人：某某", []) and is_pii_line("主治医师", []) and is_pii_line("ID号 0012", [])),
         ("金额、医院、日期不涂", not is_pii_line("合计 820.50", known) and not is_pii_line("某市人民医院", known) and not is_pii_line("2026-11-01", known)),
         ("发票号码不当手机号涂", not is_pii_line("发票号码 00123456789012345678", [])),
         ("模型回复里夹杂文字也能取出 JSON", pages[0]["识别"].get("金额合计") == 820.5),

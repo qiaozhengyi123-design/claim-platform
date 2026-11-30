@@ -454,6 +454,20 @@ const real = {
 };
 await writeFile(DIR + "/Ego-07-真实-" + caseNo + ".json", JSON.stringify(real, null, 2), "utf8");
 
+// 申请责任：与 采集保单资料.py 同一口径——理赔类型勾了「医疗」时，出险原因含「意外」为意外伤害医疗，否则住院医疗
+const kindInfo = await detail.evaluate(() => {
+  const t = (e) => ((e && (e.innerText || e.textContent)) || "").replace(/\s+/g, "").trim();
+  const items = [...document.querySelectorAll(".el-form-item")];
+  const byLabel = (name) => items.find((i) => t(i.querySelector(".el-form-item__label")).replace(/[:：*]/g, "") === name);
+  const req = byLabel("理赔类型");
+  const checked = req ? [...req.querySelectorAll("input:checked")].map((e) => t(e.closest("label"))) : [];
+  const causeItem = byLabel("出险原因");
+  const inp = causeItem && causeItem.querySelector("input,textarea");
+  const cause = inp ? (inp.value || "") : t(causeItem && causeItem.querySelector(".el-form-item__content"));
+  return { checked, cause };
+}).catch(() => ({ checked: [], cause: "" }));
+const medicalKind = kindInfo.checked.some((x) => x.includes("医疗")) ? (String(kindInfo.cause).includes("意外") ? "意外伤害医疗" : "住院医疗") : "";
+
 const extra = {
   tool: "EgoLite native browser CLI", capturedAt: new Date().toISOString(), source: "读取当前案件（详情页客户信息区）",
   customer: { name: claimant, customer_no: cust["客户号"] || "", id_type: cust["证件类型"] || "", id_no: cust["证件号码"] || "", birth_date: birth, age, gender: String(cust["性别"] || "").includes("男") ? "男" : String(cust["性别"] || "").includes("女") ? "女" : "", gender_raw: cust["性别"] || "", id_valid_from: cust["证件有效起期"] || "", id_valid_to: cust["证件有效止期"] || "", nationality: cust["国籍"] || "", occupation_code: (String(cust["职业"] || "").match(/^(\d+)/) || [])[1] || "", occupation_raw: cust["职业"] || "", phone: cust["联系电话"] || "", risk_level: cust["客户风险等级"] || "", address: addrParts[0] || "", address_parts: addrParts, address_full: addressFull, work_unit: "" },
@@ -462,7 +476,11 @@ const extra = {
   case_agent: caseAgent,
   policy_used: policyNo,
   claim_type: "医疗",
+  medical_kind: medicalKind,
+  claim_checked: kindInfo.checked,
+  accident_cause: kindInfo.cause,
 };
+if (!medicalKind) extra.missing.push("申请责任（理赔类型/出险原因）未取到");
 if (!addressFull) extra.missing.push("地址全链路未取到");
 if (!riders.length) extra.missing.push("有效险种明细未取到");
 if (!agent.name) extra.missing.push("业务员（合同及续期交费信息未取到）");

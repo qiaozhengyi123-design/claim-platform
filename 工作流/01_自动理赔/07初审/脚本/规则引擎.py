@@ -1,4 +1,5 @@
 # -*- coding: utf-8 -*-
+import difflib
 import json
 import re
 from datetime import date, datetime
@@ -486,7 +487,9 @@ def analyze_invoices(records):
     }
 
 
-RECORD_TYPES = ("诊断证明", "门诊病历", "出院小结", "入院记录", "病案首页")
+RECORD_TYPES = ("诊断证明", "门诊病历", "出院小结", "入院记录", "病案首页", "住院病历")
+INPATIENT_TYPES = ("出院小结", "入院记录", "病案首页", "住院病历")
+NO_PAGE_CHECK = ("其他", "未识别", "空白页", "申请声明类")   # 这些类别混了多种单据，不查缺页
 
 
 def analyze_docs(pages):
@@ -495,14 +498,17 @@ def analyze_docs(pages):
     types = {}
     unclear = []
     page_sets = {}
+    unmarked = {}
     invoice_hospitals = set()
     record_hospitals = set()
     has_total_list = False
+    causes = []
+    grandchild = False
     for p in pages:
         t = _cmp_text(p.get("类型")) or "未识别"
         types[t] = types.get(t, 0) + 1
         hospital = _cmp_text(p.get("医院"))
-        if p.get("清晰") is False:
+        if p.get("清晰") is False or t == "空白页":
             unclear.append(_cmp_text(p.get("图片")) or t)
         if t == "发票" and hospital:
             invoice_hospitals.add(hospital)
@@ -510,20 +516,32 @@ def analyze_docs(pages):
             record_hospitals.add(hospital)
         if t == "费用清单" and p.get("有合计行"):
             has_total_list = True
+        if p.get("事故经过"):
+            causes.append(p["事故经过"])
+        grandchild = grandchild or bool(p.get("孙辈"))
         m = re.search(r"第\s*(\d+)\s*页.*?共\s*(\d+)\s*页", _cmp_text(p.get("页码")))
+        if t in NO_PAGE_CHECK:
+            continue
+        if not m:
+            unmarked[t] = unmarked.get(t, 0) + 1
         if m:
-            key = (t, hospital)
+            key = t   # 只按单据类型分组：同一份单据各页认出的院名常有出入
             seen, total = page_sets.get(key, (set(), 0))
             seen.add(int(m.group(1)))
             page_sets[key] = (seen, max(total, int(m.group(2))))
     gaps = []
-    for (t, hospital), (seen, total) in page_sets.items():
+    for t, (seen, total) in page_sets.items():
         missing = [n for n in range(1, min(total, 200) + 1) if n not in seen]
+        # 真实样本：页码常只印在后几页（第 1 页没印），同类没印页码的页先拿来补缺
+        missing = missing[unmarked.get(t, 0):]
         if missing:
-            gaps.append("%s%s 缺第 %s 页" % (hospital + " " if hospital else "", t, "、".join(map(str, missing[:10]))))
-    no_record = sorted(h for h in invoice_hospitals if not any(_org_match(h, r) or _org_match(r, h) for r in record_hospitals))
+            gaps.append("%s 缺第 %s 页" % (t, "、".join(map(str, missing[:10]))))
+    def same_hospital(a, b):
+        # OCR 认出的院名常长短不一、带错字（真实样本：「××县医院」对「××县人民医院」），相似度 ≥0.6 就算同一家
+        return _org_match(a, b) or _org_match(b, a) or difflib.SequenceMatcher(None, a, b).ratio() >= 0.6
+    no_record = sorted(h for h in invoice_hospitals if not any(same_hospital(h, r) for r in record_hospitals))
     return {"类型计数": types, "模糊页": unclear, "缺页": gaps, "有发票无病历": no_record,
-            "有总清单": has_total_list, "页数": len(pages)}
+            "有总清单": has_total_list, "页数": len(pages), "事故经过": causes, "孙辈": grandchild}
 
 
 def compare(payload):
@@ -1093,7 +1111,9 @@ def compare(payload):
             "缺数据": missing,
         })
 
-    # ---- 八E、材料齐全性（按案件类型；无影像清单全部待核） ----
+    # ---- 八E、材料齐全性（只做医疗：意外伤害医疗 / 住院医疗。用户口径 2026-11-30） ----
+    # 意外伤害医疗：发票、费用清单、门诊病历；住了院再加住院病历；病历里要写明受伤经过（即事故证明）
+    # 住院医疗：发票、费用清单、住院病历；简易案件住院病历可以只有出院记录
     material_case_type = None
     if invoice_analysis:
         material_case_type = invoice_analysis["案件类型"]
@@ -1108,131 +1128,189 @@ def compare(payload):
         except (TypeError, ValueError):
             material_case_type = None
 
-    # 基础材料不管案件类型都查（014 反馈：金额缺失时整组材料规则被跳过，规则数 29 掉到 21）；
-    # 普通案件才要的三项，类型没定时记待核
-    if True:
-        image_items = (payload.get("影像") or {}).get("分类明细") or []
-        image_names = [str(item.get("分类") or "") for item in image_items]
-        has_images = bool(image_names)
+    image_items = (payload.get("影像") or {}).get("分类明细") or []
+    image_names = [str(item.get("分类") or "") for item in image_items]
 
-        def image_has(*words):
-            return any(any(word in name for word in words) for name in image_names)
+    def image_has(*words):
+        return any(any(word in name for word in words) for name in image_names)
 
-        def image_pages(*words):
-            for item in image_items:
-                name = str(item.get("分类") or "")
-                if any(word in name for word in words):
-                    return item.get("页数") or 0
-            return 0
+    docs = analyze_docs((payload.get("单据识别") or {}).get("逐页"))
+    doc_types = docs["类型计数"]
 
-        material_rows = [
-            ("C-材料-发票", "发票", "simple"),
-            ("C-材料-清单", "费用清单", "simple"),
-            ("C-材料-诊断", "诊断证明/门诊病历", "simple"),
-            ("C-材料-银行卡", "银行卡", "simple"),
-            ("C-材料-身份", "被保人身份证明", "simple"),
-            ("C-材料-关系", "关系证明（户口本/出生证明）", "simple"),
-        ]
-        if material_case_type == "普通案件":
-            material_rows += [
-                ("C-材料-住院病历", "住院病历/出院小结", "normal"),
-                ("C-材料-总清单", "费用总清单", "normal"),
-                ("C-材料-事故证明", "事故证明", "normal"),
-            ]
+    def seen(*types):
+        return [t for t in types if doc_types.get(t)]
 
-        docs = analyze_docs((payload.get("单据识别") or {}).get("逐页"))
-        doc_types = docs["类型计数"] if docs["页数"] else {}
-        doc_evidence = {
-            "C-材料-发票": ("发票",),
-            "C-材料-清单": ("费用清单",),
-            "C-材料-诊断": ("诊断证明", "门诊病历"),
-            "C-材料-住院病历": ("出院小结", "入院记录", "病案首页"),
-            "C-材料-事故证明": ("事故证明",),
-        }
-        if doc_types:
-            has_images = True   # 有逐页识别就等于有影像
+    def seen_text(types):
+        return "、".join("%s %d 页" % (t, doc_types[t]) for t in types)
 
-        def doc_seen(code):
-            if code == "C-材料-总清单":
-                return "费用清单（含合计行）" if docs["有总清单"] else ""
-            names = [t for t in doc_evidence.get(code, ()) if doc_types.get(t)]
-            return "、".join("%s %d 页" % (t, doc_types[t]) for t in names)
+    has_images = bool(image_items) or bool(docs["页数"])
+    hospitalized = (bool(seen(*INPATIENT_TYPES))
+                    or any("住院" in _cmp_text(row.get("treatment_status")) for row in event_rows)
+                    or any(isinstance(inv, dict) and inv.get("住院") for inv in invoice_records))
+    kind_raw = _cmp_text(inputs.get("medical_kind"))
+    if "意外" in kind_raw:
+        kind, kind_note = "意外伤害医疗", ""
+    elif "住院" in kind_raw:
+        kind, kind_note = "住院医疗", ""
+    elif docs["事故经过"]:
+        kind, kind_note = "意外伤害医疗", "（申请责任未取到，按病历写有受伤经过推断）"
+    elif hospitalized:
+        kind, kind_note = "住院医疗", "（申请责任未取到，按已住院且病历无受伤经过推断）"
+    else:
+        kind, kind_note = "", ""
 
-        material_results = []
-        if not material_case_type:
-            for code, name in (("C-材料-住院病历", "住院病历/出院小结"), ("C-材料-总清单", "费用总清单"), ("C-材料-事故证明", "事故证明")):
-                add(code, "材料", "材料齐全性-" + name, "待核", "案件类型未定（缺自付金额），普通案件才需要：" + name)
-                material_results.append((name, "待核"))
-        for code, name, level in material_rows:
-            if not has_images:
-                add(code, "材料", "材料齐全性-" + name, "待核",
-                    "无影像清单，无法核对材料：" + name)
-                material_results.append((name, "待核"))
-                continue
-            status = "命中"
-            detail = "缺：%s（影像清单未见）" % name
-            if code == "C-材料-发票":
-                if invoice_analysis and invoice_analysis.get("张数"):
-                    status, detail = "通过", "已见：发票 %d 张" % invoice_analysis["张数"]
-                elif image_has("费用"):
-                    status, detail = "通过", "已见：费用类影像"
-            elif code == "C-材料-清单":
-                expense = payload.get("费用证据") or {}
-                if expense.get("清单数"):
-                    status, detail = "通过", "已见：费用清单 %s 张" % expense.get("清单数")
-                elif image_has("费用"):
-                    status, detail = "通过", "已见：费用类影像"
-            elif code == "C-材料-诊断":
-                if image_has("事故证明", "诊断", "病历"):
-                    status, detail = "通过", "已见：事故证明 %s 页" % image_pages("事故证明")
-            elif code == "C-材料-银行卡":
-                if image_has("银行卡"):
-                    status, detail = "通过", "已见：银行卡 %s 页" % image_pages("银行卡")
-            elif code == "C-材料-身份":
-                if image_has("身份证明"):
-                    status, detail = "通过", "已见：身份证明 %s 页" % image_pages("身份证明")
-            elif code == "C-材料-关系":
-                if age_val is not None and age_val >= 18:
-                    status, detail = "通过", "成年（%s 岁），无需关系证明" % age_val
-                elif image_has("户口本", "出生"):
-                    status, detail = "通过", "已见：户口本/出生证明"
-                elif isinstance(material, dict) and material.get("R4可判定"):
-                    r4 = material.get("R4可判定") or {}
-                    seen = [k for k in ("户口本首页", "孩子本人页", "出生证明", "情况说明")
-                            if str(r4.get(k) or "").startswith(("有", "已见"))]
-                    if seen:
-                        status, detail = "通过", "已见：%s（据影像逐页识别）" % "、".join(seen)
-                    else:
-                        status = "待核"
-                        detail = "关系证明（户口本/出生证明）影像清单未见，需业务确认是否可免"
-            elif code == "C-材料-住院病历":
-                if image_has("住院", "出院", "病历"):
-                    status, detail = "通过", "已见：住院/出院病历"
-                elif image_has("补充资料"):
-                    status = "待核"
-                    detail = "影像类别名未见“住院病历/出院小结”，但有补充资料类，需人工查看是否含病历"
-            elif code == "C-材料-总清单":
-                if image_has("总清单"):
-                    status, detail = "通过", "已见：费用总清单"
-                elif image_has("补充资料"):
-                    status = "待核"
-                    detail = "影像类别名未见“费用总清单”，但有补充资料类，需人工查看是否含总清单"
-            elif code == "C-材料-事故证明":
-                if image_has("事故证明"):
-                    status, detail = "通过", "已见：事故证明 %s 页" % image_pages("事故证明")
-            if status != "通过" and doc_seen(code):
-                status, detail = "通过", "已见（逐页识别）：" + doc_seen(code)
-            add(code, "材料", "材料齐全性-" + name, status, detail)
-            material_results.append((name, status))
+    def put(code, name, status, detail):
+        if not has_images:
+            status, detail = "待核", "无影像清单，无法核对：" + name
+        add(code, "材料", "材料齐全性-" + name, status, detail)
+        if code == "C-材料-发票":
+            rules[-1]["医疗类型"] = (kind or "未定") + kind_note
 
-        if docs["页数"]:
-            add("C-单据-清晰", "材料", "影像清晰度", "待核" if docs["模糊页"] else "通过",
-                ("%d 页看不清：%s" % (len(docs["模糊页"]), "、".join(docs["模糊页"][:5]))) if docs["模糊页"] else "%d 页都能看清" % docs["页数"])
-            add("C-单据-缺页", "材料", "多页单据是否缺页", "待核" if docs["缺页"] else "通过",
-                "；".join(docs["缺页"][:5]) if docs["缺页"] else "带页码的单据页码连续")
-            add("C-单据-对应", "材料", "发票与病历对应", "待核" if docs["有发票无病历"] else "通过",
-                ("这些医院有发票但没见病历：" + "、".join(docs["有发票无病历"])) if docs["有发票无病历"] else "每家开票医院都有对应病历")
-            rules[-1]["单据类型"] = docs["类型计数"]
+    # 1. 发票
+    if invoice_analysis and invoice_analysis.get("张数"):
+        put("C-材料-发票", "发票", "通过", "已见：发票 %d 张" % invoice_analysis["张数"])
+    elif seen("发票"):
+        put("C-材料-发票", "发票", "通过", "已见（逐页识别）：" + seen_text(["发票"]))
+    elif image_has("费用"):
+        put("C-材料-发票", "发票", "通过", "已见费用类影像（未逐页确认）")
+    else:
+        put("C-材料-发票", "发票", "命中", "缺：发票")
+
+    # 2. 费用清单（门诊发票也要配门诊清单）
+    expense = payload.get("费用证据") or {}
+    if seen("费用清单"):
+        put("C-材料-清单", "费用清单", "通过", "已见（逐页识别）：" + seen_text(["费用清单"]))
+    elif expense.get("清单数"):
+        put("C-材料-清单", "费用清单", "通过", "已见：费用清单 %s 张" % expense.get("清单数"))
+    elif image_has("费用") and not docs["页数"]:
+        put("C-材料-清单", "费用清单", "通过", "已见费用类影像（未逐页确认）")
+    else:
+        put("C-材料-清单", "费用清单", "命中", "缺：费用清单（门诊发票也要配门诊清单）")
+
+    # 3. 病历
+    inpatient_full = seen("入院记录", "病案首页", "住院病历")
+    if kind == "意外伤害医疗":
+        if seen(*RECORD_TYPES):
+            put("C-材料-病历", "门诊病历", "通过", "已见（逐页识别）：" + seen_text(seen(*RECORD_TYPES)))
+        elif image_has("病历", "诊断", "事故证明") and not docs["页数"]:
+            put("C-材料-病历", "门诊病历", "通过", "已见病历/事故证明类影像（未逐页确认）")
+        else:
+            put("C-材料-病历", "门诊病历", "命中", "缺：门诊病历")
+        if hospitalized:
+            if seen(*INPATIENT_TYPES):
+                put("C-材料-住院病历", "住院病历", "通过", "已见（逐页识别）：" + seen_text(seen(*INPATIENT_TYPES)))
+            else:
+                put("C-材料-住院病历", "住院病历", "命中", "已住院，缺：住院病历")
+    elif kind == "住院医疗":
+        if inpatient_full:
+            put("C-材料-住院病历", "住院病历", "通过", "已见（逐页识别）：" + seen_text(seen(*INPATIENT_TYPES)))
+        elif seen("出院小结"):
+            if material_case_type == "简易案件":
+                put("C-材料-住院病历", "住院病历", "通过", "简易案件，有出院记录即可：" + seen_text(["出院小结"]))
+            elif material_case_type == "普通案件":
+                put("C-材料-住院病历", "住院病历", "待核", "普通住院案件要住院病历，现只见出院记录")
+            else:
+                put("C-材料-住院病历", "住院病历", "待核", "案件类型未定：简易有出院记录即可，普通要住院病历")
+        elif image_has("住院", "出院", "病历") and not docs["页数"]:
+            put("C-材料-住院病历", "住院病历", "通过", "已见住院/出院病历类影像（未逐页确认）")
+        else:
+            put("C-材料-住院病历", "住院病历", "命中", "缺：住院病历")
+    else:
+        put("C-材料-病历", "病历", "待核", "申请责任未取到，也无法从病历推断是意外伤害医疗还是住院医疗")
+
+    # 4. 事故证明（只意外伤害医疗）：入/出院记录或门诊病历开头写的受伤经过
+    if kind == "意外伤害医疗":
+        if "交通" in docs["事故经过"]:
+            put("C-材料-事故证明", "事故证明", "待核",
+                "病历写明交通事故：按理要事故认定书和三方赔付批单，多数没上传，需电话核实")
+        elif docs["事故经过"]:
+            put("C-材料-事故证明", "事故证明", "通过", "病历写明了受伤经过" + kind_note)
+        elif seen(*RECORD_TYPES):
+            put("C-材料-事故证明", "事故证明", "待核",
+                "申请意外伤害医疗，但病历没写受伤经过：可能应为住院医疗（常见腰突住院选了意外），请核对申请责任")
+        else:
+            put("C-材料-事故证明", "事故证明", "待核", "病历没逐页识别，无法确认受伤经过")
+
+    # 5. 医保：住院发票医保报了就行；没报要分割单；都没有就电话核实（门诊发票一般医保不报，不查）
+    inpatient_invoices = [inv for inv in invoice_records if isinstance(inv, dict) and inv.get("住院")]
+    if not inpatient_invoices and hospitalized:
+        inpatient_invoices = [inv for inv in invoice_records if isinstance(inv, dict)]
+    if inpatient_invoices:
+        pooled = sum(_invoice_amount(inv.get("统筹支付")) for inv in inpatient_invoices)
+        if pooled > 0:
+            add("C-医保-分割单", "材料", "医保报销或分割单", "通过", "发票上医保统筹已报 %.2f 元" % pooled)
+        elif seen("分割单"):
+            add("C-医保-分割单", "材料", "医保报销或分割单", "通过", "医保没报，有分割单")
+        else:
+            add("C-医保-分割单", "材料", "医保报销或分割单", "待核", "住院发票医保没报、也没见分割单：需电话核实医保为何没报")
+
+    # 6. 银行卡
+    if image_has("银行卡", "存折") or seen("银行卡"):
+        put("C-材料-银行卡", "银行卡", "通过", "已见：银行卡/存折")
+    else:
+        put("C-材料-银行卡", "银行卡", "命中", "缺：银行卡/存折")
+
+    # 7. 身份证明 + 证件与年龄（卡得严）
+    if image_has("身份证明") or seen("身份证", "户口本"):
+        put("C-材料-身份", "被保人身份证明", "通过", "已见：身份证明")
+    else:
+        put("C-材料-身份", "被保人身份证明", "命中", "缺：被保人身份证明")
+    id_type = _cmp_text(inputs.get("id_type"))
+    if age_val is None or not id_type:
+        add("C-证件-年龄", "案件", "证件类型与年龄相符", "待核", "证件类型或年龄没取到")
+    else:
+        is_id = "身份证" in id_type
+        is_hukou = "户口" in id_type
+        if age_val <= 1 and (is_id or is_hukou or "出生" in id_type):
+            add("C-证件-年龄", "案件", "证件类型与年龄相符", "通过", "%d 岁，%s 可用" % (age_val, id_type))
+        elif age_val < 16:
+            status = "通过" if (is_id or is_hukou) else "命中"
+            add("C-证件-年龄", "案件", "证件类型与年龄相符", status,
+                "%d 岁，%s%s" % (age_val, id_type, "可用" if status == "通过" else "不可用：16 岁以下用户口簿或身份证"))
+        elif age_val < 18:
+            if is_id:
+                add("C-证件-年龄", "案件", "证件类型与年龄相符", "通过", "%d 岁，用身份证" % age_val)
+            elif is_hukou:
+                add("C-证件-年龄", "案件", "证件类型与年龄相符", "待核", "%d 岁原则上要身份证，确实提供不了才可用户口簿" % age_val)
+            else:
+                add("C-证件-年龄", "案件", "证件类型与年龄相符", "命中", "%d 岁，%s 不可用：16–18 岁用身份证" % (age_val, id_type))
+        else:
+            status = "通过" if is_id else "命中"
+            add("C-证件-年龄", "案件", "证件类型与年龄相符", status,
+                "成年，%s%s" % (id_type, "可用" if is_id else "不可用：成年人须用居民身份证或临时身份证（中国护照不行）"))
+
+    # 8. 关系证明（未成年）：户口本首页+被保人页，或出生证明；被保人是孙辈要出生证明，实际补情况说明
+    if age_val is not None and age_val >= 18:
+        add("C-材料-关系", "材料", "材料齐全性-关系证明", "通过", "成年（%s 岁），无需关系证明" % age_val)
+    else:
+        hukou_pages = doc_types.get("户口本", 0)
+        birth = bool(seen("出生证明")) or image_has("出生")
+        statement = bool(seen("情况说明"))
+        if docs["孙辈"] and not birth and not statement:
+            put("C-材料-关系", "关系证明", "待核",
+                "户口本上被保人是孙辈，要出生证明；没有就用 情况说明生成.py 出一份情况说明")
+        elif birth:
+            put("C-材料-关系", "关系证明", "通过", "已见：出生证明")
+        elif docs["孙辈"] and statement:
+            put("C-材料-关系", "关系证明", "通过", "被保人是孙辈，已附情况说明")
+        elif hukou_pages >= 2:
+            put("C-材料-关系", "关系证明", "通过", "已见：户口本 %d 页" % hukou_pages)
+        elif hukou_pages == 1:
+            put("C-材料-关系", "关系证明", "待核", "户口本只见 1 页，要首页和被保人那一页")
+        elif image_has("户口") and not docs["页数"]:
+            put("C-材料-关系", "关系证明", "通过", "已见户口本类影像（未逐页确认首页和被保人页）")
+        else:
+            put("C-材料-关系", "关系证明", "命中" if age_val is not None else "待核",
+                "未成年缺关系证明（户口本首页+被保人页，或出生证明）" if age_val is not None else "年龄没取到，无法判断要不要关系证明")
+
+    if docs["页数"]:
+        add("C-单据-清晰", "材料", "影像清晰度", "待核" if docs["模糊页"] else "通过",
+            ("%d 页看不清：%s" % (len(docs["模糊页"]), "、".join(docs["模糊页"][:5]))) if docs["模糊页"] else "%d 页都能看清" % docs["页数"])
+        add("C-单据-缺页", "材料", "多页单据是否缺页", "待核" if docs["缺页"] else "通过",
+            "；".join(docs["缺页"][:5]) if docs["缺页"] else "带页码的单据页码连续")
+        add("C-单据-对应", "材料", "发票与病历对应", "待核" if docs["有发票无病历"] else "通过",
+            ("这些医院有发票但没见病历：" + "、".join(docs["有发票无病历"])) if docs["有发票无病历"] else "每家开票医院都有对应病历")
+        rules[-1]["单据类型"] = docs["类型计数"]
 
     # ---- 九、统计与结论 ----
     hits = [rule for rule in rules if rule["状态"] == "命中"]

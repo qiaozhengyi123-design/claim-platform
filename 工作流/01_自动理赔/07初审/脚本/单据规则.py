@@ -1,0 +1,161 @@
+# -*- coding: utf-8 -*-
+"""07 初审 · 单据分类与发票字段抽取（纯规则，吃 OCR 文字）。
+
+规则按 5 件真实案件（194 页）的版式校准（2026-11-30）：分类 85/87，发票金额字段 6/6。
+校准时发现的坑都写在规则旁边。样本本身不入库。
+自测：python 单据规则.py --selftest   （全部是编造的文字，不含真实数据）
+"""
+import re
+import sys
+
+# 顺序即优先级
+TYPE_RULES = [
+    # 申请书、声明书、授权、受益人签字页对理赔判断没区别，合成一类
+    ("申请声明类", lambda s: any(k in s for k in ("理赔申请", "税收居民", "声明书", "授权", "委托"))
+                         or ("声明" in s and "本人" in s) or ("受益人" in s and "签字" in s)),
+    # 情况说明/调查报告：孙辈缺出生证明时用户自己出的说明（情况说明生成.py）
+    ("情况说明", lambda s: ("情况说明" in s or "调查报告" in s) and "特此说明" in s),
+    ("出生证明", lambda s: "出生医学证明" in s),
+    ("分割单", lambda s: "分割单" in s or ("报销" in s and "分割" in s)),
+    # 病案首页里有「户口地址」，必须排在户口本前面
+    ("病案首页", lambda s: "病案首页" in s),
+    ("户口本", lambda s: "常住人口" in s or "户口簿" in s or ("户主" in s and "关系" in s) or ("户口" in s and "派出所" in s)),
+    ("身份证", lambda s: "公民身份号码" in s or "居民身份证" in s or "签发机关" in s),
+    ("银行卡", lambda s: any(k in s for k in ("银联", "UnionPay", "借记卡", "储蓄卡"))),
+    ("医保结算单", lambda s: "结算" in s and any(k in s for k in ("个人支付", "个人现金", "报销合计", "先行自付"))),
+    ("发票", lambda s: any(k in s for k in ("票据代码", "收费票据", "电子票据", "医疗收费", "发票"))),
+    # 费用清单经常没有标题，靠表头组合认
+    ("费用清单", lambda s: any(k in s for k in ("费用清单", "费用明细", "明细清单", "收费明细"))
+                         or ("项目名称" in s and "单价" in s and "数量" in s)),
+    ("诊断证明", lambda s: any(k in s for k in ("诊断证明", "疾病证明", "诊断书"))),
+    ("出院小结", lambda s: "出院记录" in s or "出院小结" in s),
+    ("入院记录", lambda s: "入院记录" in s),
+    ("门诊病历", lambda s: any(k in s for k in ("门诊病历", "门急诊病历", "门(急)诊病历", "就诊记录"))),
+    ("检查报告", lambda s: any(k in s for k in ("报告单", "检查报告", "检验报告", "影像诊断"))),
+    ("住院病历", lambda s: "住院号" in s and any(k in s for k in ("床号", "病区", "记录", "医师"))),
+    ("事故证明", lambda s: any(k in s for k in ("事故证明", "事故认定", "事故经过", "受伤经过"))),
+]
+RECORD_TYPES = ("诊断证明", "门诊病历", "出院小结", "入院记录", "病案首页", "住院病历")
+INPATIENT_TYPES = ("出院小结", "入院记录", "病案首页", "住院病历")
+
+# 事故证明 = 入/出院记录或门诊病历开头写的受伤经过（用户口径，2026-11-30）
+_ACCIDENT = ("车祸", "交通事故", "撞", "电动车", "摩托", "骑车", "驾驶", "摔伤", "摔倒", "跌倒", "跌伤", "扭伤",
+             "砸伤", "割伤", "切伤", "烫伤", "烧伤", "咬伤", "抓伤", "不慎", "外伤", "意外")
+_TRAFFIC = ("车祸", "交通事故", "撞", "电动车", "摩托", "骑车", "驾驶", "汽车")
+
+_AMT = r"[:：;；]?\s*([0-9][0-9,]*\.?[0-9]{0,2})"
+# 标签允许 OCR 错一个字（真实样本里有「现全支付」「个人际户支册」「医保统芳基全支付」）
+_FIELDS = {
+    "现金支付": r"现.支付",
+    "个人账户支付": r"个人.户支.",
+    "统筹支付": r"统.基.支付",
+    "自费": r"(?<![全先])自费",
+    "按比例自付": r".比例自付",
+}
+
+
+def _flat(text):
+    return re.sub(r"\s", "", text or "")
+
+
+def invoice_amounts(text):
+    s = _flat(text)
+    out = {}
+    for key, label in _FIELDS.items():
+        m = re.search(label + _AMT, s)
+        if m:
+            try:
+                out[key] = float(m.group(1).replace(",", ""))
+            except ValueError:
+                pass
+    return out
+
+
+def classify(text):
+    s = _flat(text)
+    if len(s) < 10:
+        return "空白页"
+    if len(invoice_amounts(s)) >= 3 and "结算" not in s:
+        return "发票"   # 标题扫糊了，但现金/账户/统筹这些字段在，就是发票
+    for name, test in TYPE_RULES:
+        if test(s):
+            return name
+    return "未识别"
+
+
+def invoice_fields(text):
+    """发票上抠：号码（查重用）、合计、医院、各支付项。抠不到的不写。"""
+    s = _flat(text)
+    out = dict(invoice_amounts(s))
+    m = re.search(r"据号码[:：]?([A-Z]?\d{6,20})", s)   # 「柔据号码」「车据号码」都是 OCR 把「票」认错
+    if m:
+        out["发票号码"] = m.group(1)
+    m = re.search(r"[（(]小写[)）][:：]?[¥￥]?(\d[\d,]*\.\d{2})", s)
+    if m:
+        out["金额合计"] = float(m.group(1).replace(",", ""))
+    if hospital(s):
+        out["医院"] = hospital(s)
+    return out
+
+
+def hospital(text):
+    m = re.search(r"([\u4e00-\u9fff]{2,20}?(?:医院|卫生院|诊所|医疗中心))", _flat(text))
+    return m.group(1) if m else ""
+
+
+def accident_cause(text):
+    """病历里有没有写受伤经过：返回 交通 / 意外 / 空。交通事故按理要认定书和三方批单，但多半不传，要电话核实。"""
+    s = _flat(text)
+    if any(k in s for k in _TRAFFIC):
+        return "交通"
+    if any(k in s for k in _ACCIDENT):
+        return "意外"
+    return ""
+
+
+def grandchild_on_hukou(text):
+    """户口本被保人页写的是孙子/孙女/外孙这一辈：按理要出生证明，实际补情况说明。"""
+    return bool(re.search(r"(外?孙子|外?孙女|孙媳|外孙)", _flat(text)))
+
+
+def page_marker(text):
+    m = re.search(r"第\s*(\d+)\s*页.{0,6}?共\s*(\d+)\s*页", _flat(text))
+    return "第%s页/共%s页" % m.groups() if m else ""
+
+
+def selftest():
+    invoice = "医疗住院收费票据\n票据代码：410000\n柔据号码：0012345678\n金额合计(大写)壹仟元整\n(小写)1000.00\n现全支付：300.00 个人际户支册：0\n医保统芳基全支付：700.00\n自费：0\n按比例自付：120.50\n收款单位(章)：某县人民医院"
+    no_title = "某某\n现金支付：50.00\n个人账户支付：0\n医保统筹基金支付：80.00"
+    settle = "门诊费用结算单\n先行自付：12.00\n个人支付总额：300.00"
+    checks = [
+        ("发票：错字标签也能抠金额", invoice_amounts(invoice) == {"现金支付": 300.0, "个人账户支付": 0.0, "统筹支付": 700.0, "自费": 0.0, "按比例自付": 120.5}),
+        ("发票：号码、小写合计、医院", invoice_fields(invoice).get("发票号码") == "0012345678" and invoice_fields(invoice).get("金额合计") == 1000.0 and invoice_fields(invoice).get("医院") == "某县人民医院"),
+        ("标题扫糊的发票靠字段认", classify(no_title) == "发票"),
+        ("结算单不当发票", classify(settle) == "医保结算单"),
+        ("无标题费用清单靠表头认", classify("项目名称 规格 单价 数量 金额") == "费用清单"),
+        ("病案首页不被「户口地址」带偏", classify("住院病案首页 户口地址 某省某县") == "病案首页"),
+        ("户口本", classify("常住人口登记卡 户主或与户主关系 子") == "户口本"),
+        ("申请/声明/受益人签字页合一类", classify("受益人（签字）： 日期： 年 月 日") == "申请声明类" and classify("个人税收居民身份声明文件") == "申请声明类"),
+        ("住院病程记录", classify("住院号 ZY01 医师 签名 病程记录") == "住院病历"),
+        ("空白页", classify("  ") == "空白页"),
+        ("页码", page_marker("第 2 页 / 共 3 页") == "第2页/共3页" and page_marker("没有页码") == ""),
+        ("情况说明不当事故证明", classify("调查报告 立案号：LA1，出险人：甲，申请人：乙。特此说明！") == "情况说明"),
+        ("出生医学证明", classify("出生医学证明 新生儿姓名 性别 出生时间") == "出生证明"),
+        ("分割单", classify("医疗费用报销分割单 已报销金额 剩余金额") == "分割单"),
+        ("病历里的受伤经过", accident_cause("患者于2小时前骑电动车与汽车相撞") == "交通" and accident_cause("不慎摔伤右腕") == "意外" and accident_cause("反复腰痛3年加重1周") == ""),
+        ("户口本孙辈", grandchild_on_hukou("户主或与户主关系 孙女") and not grandchild_on_hukou("户主或与户主关系 长女")),
+    ]
+    passed = 0
+    for name, ok in checks:
+        print(("  ✓ " if ok else "  ✗ ") + name)
+        passed += bool(ok)
+    print("\n自测：%d/%d 通过" % (passed, len(checks)))
+    return 0 if passed == len(checks) else 1
+
+
+if __name__ == "__main__":
+    try:
+        sys.stdout.reconfigure(encoding="utf-8")
+    except Exception:
+        pass
+    raise SystemExit(selftest() if "--selftest" in sys.argv else 0)

@@ -37,3 +37,6 @@ jobs:
           python 接口对比.py --selftest
           python 影像识别.py --selftest
           python 影像云识别.py --selftest
+          python 单据规则.py --selftest
+          python 材料规则测试.py
+          python 情况说明生成.py --selftest

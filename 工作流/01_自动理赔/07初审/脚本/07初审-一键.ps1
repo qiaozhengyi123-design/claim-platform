@@ -15,7 +15,8 @@ param(
     [int]$MaxCases = 0,
     [switch]$SkipImages,
     [switch]$NoAlert,
-    [switch]$Api
+    [switch]$Api,
+    [switch]$Cloud
 )
 $ErrorActionPreference = 'Continue'
 try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}
@@ -105,7 +106,7 @@ function Do-Compare([string]$CaseNo) {
         @('--material', '影像材料识别-*.json'),
         @('--expense', 'Ego-07-补充证据-*.json'),
         @('--invoices', '费用发票明细-*.json'),
-        @('--docs', '影像云识别-*.json')
+        @('--docs', '单据识别-*.json')
     )
     foreach ($p in $pairs) {
         $f = LatestFile $dir $p[1]
@@ -136,12 +137,14 @@ function Do-ImageAI([string]$no) {
     $r.ok = $true
     if ($SkipImages) { return [pscustomobject]$r }
     if (Test-Path -LiteralPath $OcrPy) {
+        # 本地：身份证 + 费用/事故/病历逐页分类、发票抠金额（资料不出本机）
         $x = & $OcrPy $OcrScript --input $bundle --out $dir 2>&1 | Out-String
-        if ($LASTEXITCODE -eq 0) { $r.note += '身份证 OCR 已核' } else { $r.note += ('身份证 OCR 未取到：' + (($x.Trim() -split "`n") | Select-Object -Last 1)) }
-        if ($env:DASHSCOPE_API_KEY) {
+        $r.note += (($x -split "`n") | Where-Object { $_ -match '^(DOC_OK|OCR_OK|NO_)' } | ForEach-Object { $_.Trim() })
+        # 云端：只有加 -Cloud 且设了 key 才跑（先脱敏再发），结果覆盖本地的单据识别
+        if ($Cloud -and $env:DASHSCOPE_API_KEY) {
             $y = & $OcrPy $CloudScript --input $bundle --out $dir 2>&1 | Out-String
             $r.note += ('云识别：' + (($y.Trim() -split "`n") | Select-Object -Last 1))
-        } else { $r.note += '未设 DASHSCOPE_API_KEY，跳过费用/病历云识别' }
+        }
     } else { $r.note += '未找到 OCR 环境，跳过影像识别' }
     return [pscustomobject]$r
 }
@@ -153,7 +156,7 @@ function Do-ApiCompare([string]$no) {
     $extra = @()
     $f = Join-Path $dir ('影像OCR字段-' + $no + '.json'); if (Test-Path -LiteralPath $f) { $extra += @('--ocr', $f) }
     $f = Join-Path $dir ('费用发票明细-' + $no + '.json'); if (Test-Path -LiteralPath $f) { $extra += @('--invoices', $f) }
-    $f = Join-Path $dir ('影像云识别-' + $no + '.json'); if (Test-Path -LiteralPath $f) { $extra += @('--docs', $f) }
+    $f = Join-Path $dir ('单据识别-' + $no + '.json'); if (Test-Path -LiteralPath $f) { $extra += @('--docs', $f) }
     $out = & $Py $ApiPy --input (Join-Path $dir ('接口包-' + $no + '.json')) --out $dir @extra 2>&1 | Out-String
     $resPath = Join-Path $dir '对比结果.json'
     if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $resPath)) { return [pscustomobject]@{ ok = $false; msg = ('接口对比失败 ' + $out.Trim()) } }

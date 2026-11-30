@@ -1,0 +1,66 @@
+# -*- coding: utf-8 -*-
+"""07 初审材料规则自测（用户口径 2026-11-30：只做医疗）。全部虚构数据。"""
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import 规则引擎 as E
+
+
+def run(pages=(), kind="", self_pay=None, age=30, id_type="身份证", invoices=(), events=()):
+    inputs = {"age": age, "id_type": id_type}
+    if kind:
+        inputs["medical_kind"] = kind
+    if self_pay is not None:
+        inputs["self_pay"] = self_pay
+    payload = {"规则输入": inputs, "理赔层": list(events),
+               "单据识别": {"逐页": [dict(p, 清晰=True) for p in pages]},
+               "影像": {"分类明细": [{"分类": "身份证明类", "页数": 2}, {"分类": "转账银行卡/存折", "页数": 1}]}}
+    if invoices:
+        payload["发票证据"] = {"发票": list(invoices)}
+    return {r["编号"]: r for r in E.compare(payload)["规则"]}
+
+
+def st(rules, code):
+    return (rules.get(code) or {}).get("状态")
+
+
+FEE = [{"类型": "发票"}, {"类型": "费用清单"}]
+checks = []
+r = run(FEE + [{"类型": "门诊病历", "事故经过": "意外"}], kind="意外伤害医疗", self_pay=800)
+checks.append(("意外门诊：发票/清单/门诊病历/事故证明齐", [st(r, c) for c in ("C-材料-发票", "C-材料-清单", "C-材料-病历", "C-材料-事故证明")] == ["通过"] * 4))
+checks.append(("意外门诊：没住院就不查住院病历", "C-材料-住院病历" not in r))
+r = run(FEE + [{"类型": "门诊病历", "事故经过": "交通"}], kind="意外伤害医疗", self_pay=800)
+checks.append(("交通事故：要认定书和三方批单，记待核", st(r, "C-材料-事故证明") == "待核" and "电话核实" in r["C-材料-事故证明"]["说明"]))
+r = run(FEE + [{"类型": "入院记录", "事故经过": ""}], kind="意外伤害医疗", self_pay=800)
+checks.append(("选了意外但病历没写受伤经过→提示腰突类选错", st(r, "C-材料-事故证明") == "待核" and "腰突" in r["C-材料-事故证明"]["说明"]))
+checks.append(("意外且住了院→要住院病历，已见入院记录", st(r, "C-材料-住院病历") == "通过"))
+r = run(FEE + [{"类型": "出院小结"}], kind="住院医疗", self_pay=3000)
+checks.append(("住院简易：只有出院记录也行", st(r, "C-材料-住院病历") == "通过"))
+r = run(FEE + [{"类型": "出院小结"}], kind="住院医疗", self_pay=6000)
+checks.append(("住院普通：只有出院记录→待核", st(r, "C-材料-住院病历") == "待核"))
+checks.append(("住院医疗不查事故证明", "C-材料-事故证明" not in r))
+r = run(FEE + [{"类型": "入院记录"}], kind="住院医疗", self_pay=6000, invoices=[{"发票号码": "1", "现金支付": 100, "统筹支付": 0, "住院": True}])
+checks.append(("住院发票医保没报又没分割单→电话核实", st(r, "C-医保-分割单") == "待核"))
+r = run(FEE + [{"类型": "入院记录"}, {"类型": "分割单"}], kind="住院医疗", invoices=[{"发票号码": "1", "现金支付": 100, "统筹支付": 0, "住院": True}])
+checks.append(("医保没报但有分割单→通过", st(r, "C-医保-分割单") == "通过"))
+r = run(FEE + [{"类型": "门诊病历"}], kind="意外伤害医疗", invoices=[{"发票号码": "1", "现金支付": 100, "统筹支付": 0}])
+checks.append(("门诊发票不查医保", "C-医保-分割单" not in r))
+checks.append(("成年用身份证→通过", st(run(FEE, kind="住院医疗", age=30, id_type="身份证"), "C-证件-年龄") == "通过"))
+checks.append(("成年用户口本→命中（卡得严）", st(run(FEE, kind="住院医疗", age=30, id_type="户口本"), "C-证件-年龄") == "命中"))
+checks.append(("17 岁用户口本→待核", st(run(FEE, kind="住院医疗", age=17, id_type="户口本"), "C-证件-年龄") == "待核"))
+checks.append(("10 岁用户口本→通过", st(run(FEE, kind="住院医疗", age=10, id_type="户口本"), "C-证件-年龄") == "通过"))
+r = run(FEE + [{"类型": "户口本"}, {"类型": "户口本", "孙辈": True}], kind="住院医疗", age=6, id_type="户口本")
+checks.append(("孙辈且没出生证明/情况说明→待核并指向工具", st(r, "C-材料-关系") == "待核" and "情况说明生成" in r["C-材料-关系"]["说明"]))
+r = run(FEE + [{"类型": "户口本"}, {"类型": "户口本", "孙辈": True}, {"类型": "情况说明"}], kind="住院医疗", age=6, id_type="户口本")
+checks.append(("孙辈附了情况说明→通过", st(r, "C-材料-关系") == "通过"))
+r = run(FEE + [{"类型": "户口本"}], kind="住院医疗", age=6, id_type="户口本")
+checks.append(("户口本只有 1 页→待核（要首页+被保人页）", st(r, "C-材料-关系") == "待核"))
+r = run(FEE + [{"类型": "入院记录"}], self_pay=6000)
+checks.append(("申请责任没取到：住了院且无受伤经过→按住院医疗查", "住院医疗" in r["C-材料-发票"].get("医疗类型", "")))
+
+passed = 0
+for name, ok in checks:
+    print(("  ✓ " if ok else "  ✗ ") + name)
+    passed += bool(ok)
+print("\n自测：%d/%d 通过" % (passed, len(checks)))
+raise SystemExit(0 if passed == len(checks) else 1)

@@ -508,6 +508,8 @@ def apply_extra(inputs, extra):
         inputs["prior_claims"] = claims
     if str(extra.get("claim_type") or "").strip():
         inputs["claim_type"] = str(extra["claim_type"]).strip()
+    if str(extra.get("medical_kind") or "").strip():
+        inputs["medical_kind"] = str(extra["medical_kind"]).strip()   # 意外伤害医疗 / 住院医疗，决定要哪些材料
     if str(extra.get("policy_used") or "").strip():
         inputs["policy_used"] = str(extra["policy_used"]).strip()
     return inputs
