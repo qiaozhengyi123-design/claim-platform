@@ -66,8 +66,12 @@ def ocr_lines(engine, data):
     return [str(t).strip() for t in (result.txts or []) if str(t).strip()]
 
 
-def parse_id_card(lines):
-    """身份证正面文字行 → 字段。认不出的字段就不写，交给规则记待核。"""
+def parse_id_card(lines, known_name=""):
+    """身份证正面文字行 → 字段。认不出的字段就不写，交给规则记待核。
+
+    known_name：系统里的出险人姓名。OCR 把「姓名」标签认丢或拆开时，只要这个名字原样出现在证件上就算认到；
+    没出现就不写（记缺失），绝不拿系统值顶替。
+    """
     text = "".join(lines).replace(" ", "")
     fields = {}
     for m in ID_RE.finditer(text):
@@ -77,10 +81,12 @@ def parse_id_card(lines):
     m = re.search(r"姓名(.{2,6}?)(?=性别|民族|$)", text)
     if m:
         fields["姓名"] = m.group(1)
+    if known_name and known_name in text and fields.get("姓名") != known_name:
+        fields["姓名"] = known_name   # 名字原样印在证件上，标签认丢也算
     m = re.search(r"性别([男女])", text) or re.search(r"([男女])民族", text)
     if m:
         fields["性别"] = m.group(1)
-    m = re.search(r"出生(\d{4})年(\d{1,2})月(\d{1,2})日", text)
+    m = re.search(r"出生(\d{4})年(\d{1,2})月(\d{1,2})日", text) or re.search(r"(\d{4})年(\d{1,2})月(\d{1,2})日", text)
     if m:
         fields["出生日期"] = "%s-%02d-%02d" % (m.group(1), int(m.group(2)), int(m.group(3)))
     m = re.search(r"住址(.+?)(?=公民身份号码|公民身份|$)", text)
@@ -95,6 +101,8 @@ def is_front(lines):
 
 
 def run(bundle, out_dir, host):
+    reg = ((bundle.get("registerDetail") or {}).get("data") or {}).get("registerInfoDTO") or {}
+    known_name = str(reg.get("rgtantname") or "").strip()
     case_no = str(((bundle.get("registerDetail") or {}).get("data") or {}).get("registerInfoDTO", {}).get("rgtno") or "未知")
     urls = id_image_urls(bundle, host)
     if not urls:
@@ -116,7 +124,7 @@ def run(bundle, out_dir, host):
         lines = ocr_lines(engine, data)
         if not is_front(lines):
             continue
-        fields = parse_id_card(lines)
+        fields = parse_id_card(lines, known_name)
         if "身份证号" not in fields:
             continue   # 号码没认准（校验不过）就看下一张，正反面/多张复印件里总有一张清楚的
         out = Path(out_dir) / ("影像OCR字段-%s.json" % case_no)
@@ -150,6 +158,9 @@ def selftest():
         ("正面判定", is_front(lines) and not is_front(["中华人民共和国", "居民身份证", "签发机关"])),
         ("只取身份证明类、补全地址", urls == ["https://core.example/download/api/v1/download/file?objectKey=a", "https://x/b"]),
         ("缺字段不臆造", parse_id_card(["性别女"]) == {"性别": "女"}),
+        ("姓名标签认丢时按名字原样出现兜底", parse_id_card(["张三", "性别男"], "张三").get("姓名") == "张三"),
+        ("证件上没这个名字就不顶替", "姓名" not in parse_id_card(["居民身份证", "性别男"], "张三")),
+        ("出生标签认丢也能取日期", parse_id_card(["1990年1月1日"]).get("出生日期") == "1990-01-01"),
     ]
     passed = 0
     for name, ok in checks:

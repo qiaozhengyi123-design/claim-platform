@@ -486,6 +486,46 @@ def analyze_invoices(records):
     }
 
 
+RECORD_TYPES = ("诊断证明", "门诊病历", "出院小结", "入院记录", "病案首页")
+
+
+def analyze_docs(pages):
+    """云识别逐页结果 → 单据层面的结论。纯函数。AI 认出来的东西只给待核，不直接判命中。"""
+    pages = [p for p in (pages or []) if isinstance(p, dict)]
+    types = {}
+    unclear = []
+    page_sets = {}
+    invoice_hospitals = set()
+    record_hospitals = set()
+    has_total_list = False
+    for p in pages:
+        t = _cmp_text(p.get("类型")) or "未识别"
+        types[t] = types.get(t, 0) + 1
+        hospital = _cmp_text(p.get("医院"))
+        if p.get("清晰") is False:
+            unclear.append(_cmp_text(p.get("图片")) or t)
+        if t == "发票" and hospital:
+            invoice_hospitals.add(hospital)
+        if t in RECORD_TYPES and hospital:
+            record_hospitals.add(hospital)
+        if t == "费用清单" and p.get("有合计行"):
+            has_total_list = True
+        m = re.search(r"第\s*(\d+)\s*页.*?共\s*(\d+)\s*页", _cmp_text(p.get("页码")))
+        if m:
+            key = (t, hospital)
+            seen, total = page_sets.get(key, (set(), 0))
+            seen.add(int(m.group(1)))
+            page_sets[key] = (seen, max(total, int(m.group(2))))
+    gaps = []
+    for (t, hospital), (seen, total) in page_sets.items():
+        missing = [n for n in range(1, min(total, 200) + 1) if n not in seen]
+        if missing:
+            gaps.append("%s%s 缺第 %s 页" % (hospital + " " if hospital else "", t, "、".join(map(str, missing[:10]))))
+    no_record = sorted(h for h in invoice_hospitals if not any(_org_match(h, r) or _org_match(r, h) for r in record_hospitals))
+    return {"类型计数": types, "模糊页": unclear, "缺页": gaps, "有发票无病历": no_record,
+            "有总清单": has_total_list, "页数": len(pages)}
+
+
 def compare(payload):
     """把标准 payload 做一次保单层/理赔层对比。
 
@@ -1059,16 +1099,18 @@ def compare(payload):
         material_case_type = invoice_analysis["案件类型"]
     elif inputs.get("self_pay") not in (None, ""):
         try:
-            material_case_type = "普通案件" if float(inputs["self_pay"]) > 4500 else "简易案件"
+            material_case_type = classify_case(inputs["self_pay"])
         except (TypeError, ValueError):
             material_case_type = None
     elif expense_total not in (None, ""):
         try:
-            material_case_type = "普通案件" if float(expense_total) > 4500 else "简易案件"
+            material_case_type = classify_case(expense_total)
         except (TypeError, ValueError):
             material_case_type = None
 
-    if material_case_type:
+    # 基础材料不管案件类型都查（014 反馈：金额缺失时整组材料规则被跳过，规则数 29 掉到 21）；
+    # 普通案件才要的三项，类型没定时记待核
+    if True:
         image_items = (payload.get("影像") or {}).get("分类明细") or []
         image_names = [str(item.get("分类") or "") for item in image_items]
         has_images = bool(image_names)
@@ -1098,7 +1140,29 @@ def compare(payload):
                 ("C-材料-事故证明", "事故证明", "normal"),
             ]
 
+        docs = analyze_docs((payload.get("单据识别") or {}).get("逐页"))
+        doc_types = docs["类型计数"] if docs["页数"] else {}
+        doc_evidence = {
+            "C-材料-发票": ("发票",),
+            "C-材料-清单": ("费用清单",),
+            "C-材料-诊断": ("诊断证明", "门诊病历"),
+            "C-材料-住院病历": ("出院小结", "入院记录", "病案首页"),
+            "C-材料-事故证明": ("事故证明",),
+        }
+        if doc_types:
+            has_images = True   # 有逐页识别就等于有影像
+
+        def doc_seen(code):
+            if code == "C-材料-总清单":
+                return "费用清单（含合计行）" if docs["有总清单"] else ""
+            names = [t for t in doc_evidence.get(code, ()) if doc_types.get(t)]
+            return "、".join("%s %d 页" % (t, doc_types[t]) for t in names)
+
         material_results = []
+        if not material_case_type:
+            for code, name in (("C-材料-住院病历", "住院病历/出院小结"), ("C-材料-总清单", "费用总清单"), ("C-材料-事故证明", "事故证明")):
+                add(code, "材料", "材料齐全性-" + name, "待核", "案件类型未定（缺自付金额），普通案件才需要：" + name)
+                material_results.append((name, "待核"))
         for code, name, level in material_rows:
             if not has_images:
                 add(code, "材料", "材料齐全性-" + name, "待核",
@@ -1156,8 +1220,19 @@ def compare(payload):
             elif code == "C-材料-事故证明":
                 if image_has("事故证明"):
                     status, detail = "通过", "已见：事故证明 %s 页" % image_pages("事故证明")
+            if status != "通过" and doc_seen(code):
+                status, detail = "通过", "已见（逐页识别）：" + doc_seen(code)
             add(code, "材料", "材料齐全性-" + name, status, detail)
             material_results.append((name, status))
+
+        if docs["页数"]:
+            add("C-单据-清晰", "材料", "影像清晰度", "待核" if docs["模糊页"] else "通过",
+                ("%d 页看不清：%s" % (len(docs["模糊页"]), "、".join(docs["模糊页"][:5]))) if docs["模糊页"] else "%d 页都能看清" % docs["页数"])
+            add("C-单据-缺页", "材料", "多页单据是否缺页", "待核" if docs["缺页"] else "通过",
+                "；".join(docs["缺页"][:5]) if docs["缺页"] else "带页码的单据页码连续")
+            add("C-单据-对应", "材料", "发票与病历对应", "待核" if docs["有发票无病历"] else "通过",
+                ("这些医院有发票但没见病历：" + "、".join(docs["有发票无病历"])) if docs["有发票无病历"] else "每家开票医院都有对应病历")
+            rules[-1]["单据类型"] = docs["类型计数"]
 
     # ---- 九、统计与结论 ----
     hits = [rule for rule in rules if rule["状态"] == "命中"]

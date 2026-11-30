@@ -423,6 +423,20 @@ def load_invoices(path):
     return data
 
 
+def load_docs(path):
+    """读取逐页单据识别（--docs，影像云识别.py 的输出）：只取每页的识别结果。"""
+    data = _load_json(path)
+    pages = data.get("逐页") if isinstance(data, dict) else None
+    if not isinstance(pages, list):
+        raise ValueError("单据识别文件没有 逐页 列表：%s" % path)
+    rows = []
+    for p in pages:
+        r = (p or {}).get("识别") or {}
+        if r:
+            rows.append(dict(r, 图片=(p or {}).get("图片")))
+    return {"来源": data.get("模型"), "逐页": rows}
+
+
 def load_policy_occ(path):
     """读取保单职业 JSON（--policy-occ）。只做结构校验，职业比对交给规则引擎。"""
     data = _load_json(path)
@@ -1112,6 +1126,7 @@ def main(argv=None):
     parser.add_argument("--invoices", default=None, help="费用发票明细 JSON（可选，按发票去重算真实自费）")
     parser.add_argument("--policy-occ", default=None, help="保单职业 JSON（可选，核对投保人/被保人职业）")
     parser.add_argument("--self_pay", default=None, help="页面自付金额（可选，优先于影像费用合计）")
+    parser.add_argument("--docs", default=None, help="逐页单据识别 JSON（可选，影像云识别.py 生成）")
     args = parser.parse_args(argv)
 
     try:
@@ -1189,6 +1204,9 @@ def main(argv=None):
             payload["元信息"]["发票文件"] = str(invoices_path.resolve())
         if policy_occ_path is not None:
             payload["元信息"]["保单职业文件"] = str(policy_occ_path.resolve())
+        if args.docs:
+            payload["单据识别"] = load_docs(Path(args.docs))
+            payload["元信息"]["单据识别文件"] = str(Path(args.docs).resolve())
         if args.self_pay not in (None, ""):
             try:
                 payload["规则输入"]["self_pay"] = float(

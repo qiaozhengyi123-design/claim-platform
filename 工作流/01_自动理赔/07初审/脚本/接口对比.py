@@ -186,12 +186,14 @@ def build_payload(bundle, mapping):
     }
 
 
-def run(bundle, out_dir, ocr_path=None, invoices_path=None):
+def run(bundle, out_dir, ocr_path=None, invoices_path=None, docs_path=None):
     mapping = CLI._load_json(规则引擎.rule_file("结构映射-07初审.json"))
     payload = build_payload(bundle, mapping)
     if ocr_path:
         payload["OCR"] = CLI.load_ocr(Path(ocr_path))
         payload["元信息"]["OCR文件"] = str(Path(ocr_path).resolve())
+    if docs_path:
+        payload["单据识别"] = CLI.load_docs(Path(docs_path))
     if invoices_path:
         payload["发票证据"] = CLI.load_invoices(Path(invoices_path))
         payload["元信息"]["发票文件"] = str(Path(invoices_path).resolve())
@@ -235,6 +237,15 @@ def selftest():
         inv_file.write_text(json.dumps({"发票": [{"发票号码": "A1", "现金支付": 3000, "个人账户支付": 1500},
                                                 {"发票号码": "A1", "现金支付": 3000}]}, ensure_ascii=False), encoding="utf-8")
         with_inv, _ = run(MOCK, tmp, None, inv_file)
+        docs_file = Path(tmp) / "docs.json"
+        docs_file.write_text(json.dumps({"逐页": [
+            {"图片": "1", "识别": {"类型": "发票", "医院": "某市人民医院", "清晰": True}},
+            {"图片": "2", "识别": {"类型": "费用清单", "医院": "某市人民医院", "页码": "第1页/共3页", "清晰": True}},
+            {"图片": "3", "识别": {"类型": "费用清单", "医院": "某市人民医院", "页码": "第3页/共3页", "清晰": False}},
+            {"图片": "4", "识别": {"类型": "发票", "医院": "某县中医院", "清晰": True}},
+            {"图片": "5", "识别": {"类型": "诊断证明", "医院": "某市人民医院", "清晰": True}}]}, ensure_ascii=False), encoding="utf-8")
+        with_docs, _ = run(MOCK, tmp, None, None, docs_file)
+    dr = {r["编号"]: r for r in with_docs["规则"]}
     r1 = next((r for r in with_inv["规则"] if r["编号"] == "R1"), {})
     ocr_rule = next((r for r in with_ocr["规则"] if r["编号"] == "C-影像-1"), {})
     rules = {r["编号"]: r for r in result["规则"]}
@@ -256,6 +267,10 @@ def selftest():
         ("接口失败写进缺项", any(g["位置"] == "投被保人关系" for g in bad["缺项"])),
         ("带 OCR 时身份证四项一致即通过", ocr_rule.get("状态") == "通过"),
         ("带发票时 R1 按去重后自费判普通（4500 整）", r1.get("状态") == "通过" and r1.get("案件类型") == "普通案件"),
+        ("逐页识别：诊断证明补上材料", dr.get("C-材料-诊断", {}).get("状态") == "通过"),
+        ("逐页识别：清单缺第 2 页记待核", "缺第 2 页" in dr.get("C-单据-缺页", {}).get("说明", "")),
+        ("逐页识别：模糊页记待核", dr.get("C-单据-清晰", {}).get("状态") == "待核"),
+        ("逐页识别：有发票没病历的医院点名", "某县中医院" in dr.get("C-单据-对应", {}).get("说明", "")),
         ("性别按证件号推算", payload["规则输入"].get("gender") == "男" and gender_from_id("11010119900101002X") == "女"),
         ("职业只认代码、名称不猜", resolve_occupation("4030110") == "4030110" and resolve_occupation("餐厅服务人员") == ""),
     ]
@@ -280,6 +295,7 @@ def main(argv=None):
     parser.add_argument("--out", help="输出目录")
     parser.add_argument("--ocr", help="影像OCR字段 JSON（可选，由 影像识别.py 生成）")
     parser.add_argument("--invoices", help="费用发票明细 JSON（可选，由 影像云识别.py 生成）")
+    parser.add_argument("--docs", help="影像云识别 JSON（可选，逐页单据类型）")
     parser.add_argument("--selftest", action="store_true")
     args = parser.parse_args(argv)
     if args.selftest:
@@ -288,7 +304,7 @@ def main(argv=None):
         parser.error("需要 --input 和 --out")
     try:
         bundle = CLI._load_json(Path(args.input))
-        result, _ = run(bundle, args.out, args.ocr, args.invoices)
+        result, _ = run(bundle, args.out, args.ocr, args.invoices, args.docs)
     except Exception as exc:
         print("失败：%s" % exc, file=sys.stderr)
         return 1

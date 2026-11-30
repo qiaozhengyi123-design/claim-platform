@@ -104,7 +104,8 @@ function Do-Compare([string]$CaseNo) {
         @('--ocr', '影像OCR字段-*.json'),
         @('--material', '影像材料识别-*.json'),
         @('--expense', 'Ego-07-补充证据-*.json'),
-        @('--invoices', '费用发票明细-*.json')
+        @('--invoices', '费用发票明细-*.json'),
+        @('--docs', '影像云识别-*.json')
     )
     foreach ($p in $pairs) {
         $f = LatestFile $dir $p[1]
@@ -152,6 +153,7 @@ function Do-ApiCompare([string]$no) {
     $extra = @()
     $f = Join-Path $dir ('影像OCR字段-' + $no + '.json'); if (Test-Path -LiteralPath $f) { $extra += @('--ocr', $f) }
     $f = Join-Path $dir ('费用发票明细-' + $no + '.json'); if (Test-Path -LiteralPath $f) { $extra += @('--invoices', $f) }
+    $f = Join-Path $dir ('影像云识别-' + $no + '.json'); if (Test-Path -LiteralPath $f) { $extra += @('--docs', $f) }
     $out = & $Py $ApiPy --input (Join-Path $dir ('接口包-' + $no + '.json')) --out $dir @extra 2>&1 | Out-String
     $resPath = Join-Path $dir '对比结果.json'
     if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $resPath)) { return [pscustomobject]@{ ok = $false; msg = ('接口对比失败 ' + $out.Trim()) } }
