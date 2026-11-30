@@ -1,9 +1,10 @@
-# 07 初审一键（模板主入口）
+﻿# 07 初审一键（模板主入口）
 # 用法：
 #   .\07初审-一键.ps1 -CaseNo LA8641032026000001        # 单案：换案→采集→对比→意见
 #   .\07初审-一键.ps1 -All -MaxCases 3                    # 按案件清单批量，跳过已完成
 #   .\07初审-一键.ps1 -ListOnly                           # 只刷新 07 列表案件清单
 #   .\07初审-一键.ps1 -CompareOnly -CaseNo <no>           # 只重跑本地对比（不动浏览器）
+#   .\07初审-一键.ps1 -Api -CaseNo <no>                   # 接口路线：打开案件→被动抓接口→规则打分（不爬页面）
 # 只读业务系统：不点保存/提交/删除/下发/确定；真实数据只留本机。
 param(
     [string]$CaseNo,
@@ -13,7 +14,8 @@ param(
     [switch]$Force,
     [int]$MaxCases = 0,
     [switch]$SkipImages,
-    [switch]$NoAlert
+    [switch]$NoAlert,
+    [switch]$Api
 )
 $ErrorActionPreference = 'Continue'
 try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}
@@ -28,6 +30,8 @@ $CapMjs = Join-Path $Base '采集当前案件.mjs'
 $ListMjs = Join-Path $Base '07初审-采集列表.mjs'
 $ImgMjs = Join-Path $Base '07初审-采集影像.mjs'
 $BackMjs = Join-Path $Base '07初审-回列表.mjs'
+$ApiMjs = Join-Path $Base '接口拉取_只读.mjs'
+$ApiPy = Join-Path $Base '接口对比.py'
 $Log = Join-Path $Base '班次运行日志.txt'
 $Alert = Join-Path $Root '管理调度\任务栏提醒.ps1'
 $env:PYTHONIOENCODING = 'utf-8'
@@ -59,6 +63,7 @@ if ($All) { $run.mode += 'All' }
 if ($ListOnly) { $run.mode += 'ListOnly' }
 if ($CompareOnly) { $run.mode += 'CompareOnly' }
 if ($CaseNo) { $run.mode += ('CaseNo=' + $CaseNo) }
+if ($Api) { $run.mode += 'Api' }
 
 # ---------- 0. 取控制权（CompareOnly 也要票，保证与其它执行者串行） ----------
 $st = Q @('status')
@@ -112,6 +117,20 @@ function Do-Compare([string]$CaseNo) {
     return [pscustomobject]@{ ok = $false; msg = ('对比失败 exit=' + $code + ' ' + $o.Trim()) }
 }
 
+function Do-ApiCompare([string]$no) {
+    $o = Ego $ApiMjs
+    $got = [regex]::Match($o.text, 'API_OK=(\S+)').Groups[1].Value
+    if ($got -ne $no) { return [pscustomobject]@{ ok = $false; msg = ('接口拉取失败 exit=' + $o.code + ' ' + $o.text.Trim()) } }
+    $dir = Join-Path $Base ('原始\案件-' + $no)
+    $bundle = Join-Path $dir ('接口包-' + $no + '.json')
+    $out = & $Py $ApiPy --input $bundle --out $dir 2>&1 | Out-String
+    $resPath = Join-Path $dir '对比结果.json'
+    if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $resPath)) { return [pscustomobject]@{ ok = $false; msg = ('接口对比失败 ' + $out.Trim()) } }
+    $r = Get-Content -LiteralPath $resPath -Raw -Encoding utf8 | ConvertFrom-Json
+    $s = $r.统计
+    return [pscustomobject]@{ ok = $true; msg = ('接口路线 规则 {0}：命中 {1}、通过 {2}、待核 {3}、缺项 {4}；{5}' -f $s.规则总数, $s.命中, $s.通过, $s.待核, $s.缺项, ($o.text -replace '(?s).*API_OK=\S+\s*', '').Trim()); ruleTotal = $s.规则总数; hit = $s.命中; pass = $s.通过; pending = $s.待核; missing = $s.缺项; conclusion = $r.结论 }
+}
+
 function Do-Case([string]$no) {
     $dir = Join-Path $Base ('原始\案件-' + $no)
     $rec = [ordered]@{ case_no = $no; at = (Get-Date).ToString('s'); steps = @() }
@@ -137,6 +156,14 @@ function Do-Case([string]$no) {
             }
             Say '打开案件 OK'
             if (-not (Step-Check)) { throw 'TICKET_LOST' }
+            if ($Api) {
+                $cmp = Do-ApiCompare $no
+                $rec.steps += [ordered]@{ step = 'api'; ok = $cmp.ok; msg = $cmp.msg }
+                $rec.compare = $cmp
+                $rec.ok = [bool]$cmp.ok
+                if ($cmp.ok) { Say ('接口对比 OK：' + $cmp.msg + ' → ' + $cmp.conclusion) } else { Say $cmp.msg }
+                return $rec
+            }
             $capReq = @{ case_no = $no; at = (Get-Date).ToString('s') }
             $openInfoPath = Join-Path $Base '原始\_open_case_last.json'
             if (Test-Path -LiteralPath $openInfoPath) {

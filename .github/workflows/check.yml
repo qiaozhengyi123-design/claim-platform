@@ -25,3 +25,13 @@ jobs:
         shell: pwsh
         run: |
           Get-ChildItem 源码 -Filter *.py | ForEach-Object { python -m py_compile $_.FullName }
+
+      - name: 07 初审规则自测
+        shell: pwsh
+        working-directory: 工作流/01_自动理赔/07初审/脚本
+        env:
+          PYTHONIOENCODING: utf-8
+        run: |
+          python 规则测试.py
+          if (-not (Select-String -Path 自测结果.txt -Pattern '全部通过' -Quiet)) { exit 1 }
+          python 接口对比.py --selftest

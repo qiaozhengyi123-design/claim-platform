@@ -1115,7 +1115,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
 
     try:
-        mapping_path = Path(args.mapping) if args.mapping else BASE_DIR / "结构映射-07初审.json"
+        mapping_path = Path(args.mapping) if args.mapping else 规则引擎.rule_file("结构映射-07初审.json")
         snapshot_path = Path(args.input)
         if not snapshot_path.is_file():
             raise FileNotFoundError("输入快照不存在：%s" % snapshot_path)

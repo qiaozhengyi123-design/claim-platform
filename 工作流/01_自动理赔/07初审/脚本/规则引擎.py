@@ -5,8 +5,17 @@ from datetime import date, datetime
 from pathlib import Path
 
 
+def rule_file(name):
+    """规则表优先找同目录（旧布局），再找 ../规则/（005 整理后的仓库布局）。"""
+    here = Path(__file__).resolve().parent
+    for path in (here / name, here.parent / "规则" / name):
+        if path.is_file():
+            return path
+    return here.parent / "规则" / name
+
+
 def load_occupations():
-    path = Path(__file__).resolve().parent / "职业代码表.json"
+    path = rule_file("职业代码表.json")
     records = json.loads(path.read_text(encoding="utf-8-sig"))
     return {str(item.get("代码", "")): item for item in records if item.get("代码")}
 
@@ -14,7 +23,7 @@ def load_occupations():
 OCCUPATIONS = load_occupations()
 
 
-SPECIAL_PATH = Path(__file__).resolve().parent / "特定职业清单.json"
+SPECIAL_PATH = rule_file("特定职业清单.json")
 
 
 def load_special_occupations():
@@ -516,6 +525,16 @@ def compare(payload):
     # ---- 一、结构：三张表是否读到、表头是否对上、有没有行数据 ----
     for key, name in (("列表", "列表页"), ("保单表", "保单表"), ("事件表", "事件表")):
         table = tables.get(key) or {}
+        if table.get("来源") == "接口":
+            # 接口直取的数据没有页面表头，只看采没采到、有没有行
+            if table.get("未采集"):
+                add("S-%s-1" % key, "结构", name + "接口数据", "缺项", name + "这一项接口还没采集")
+                continue
+            add("S-%s-1" % key, "结构", name + "接口数据", "通过", "接口直取，不依赖页面表头")
+            rows = table.get("行数") or 0
+            add("S-%s-2" % key, "结构", name + "行数据", "通过" if rows else "缺项",
+                "%d 行可读" % rows if rows else "接口返回 0 行")
+            continue
         if not table.get("定位"):
             add("S-%s-1" % key, "结构", name + "是否读到", "缺项",
                 name + "没读到，无法核对表头")
@@ -548,7 +567,9 @@ def compare(payload):
     # ---- 二、分页覆盖 ----
     total = counts.get("列表分页总数")
     captured = counts.get("列表行数")
-    if isinstance(total, int) and isinstance(captured, int) and total >= 0:
+    if counts.get("来源") == "接口":
+        pass  # 单案接口直取，不存在列表分页覆盖问题
+    elif isinstance(total, int) and isinstance(captured, int) and total >= 0:
         if total > captured:
             add("C-分页", "案件", "列表分页覆盖", "命中",
                 "分页总数 %d，当前只取到 %d 行，还有 %d 行没抓" % (total, captured, total - captured))
@@ -568,6 +589,9 @@ def compare(payload):
     elif not policy_rows:
         add("B-覆盖", "保单层/理赔层", "两层是否都有数据", "命中",
             "理赔层有 %d 条事件，但保单层没有保单记录" % len(event_rows))
+    elif not event_rows and (tables.get("事件表") or {}).get("未采集"):
+        add("B-覆盖", "保单层/理赔层", "两层是否都有数据", "缺项",
+            "保单层有 %d 条保单；理赔层事件接口还没采集，不能据此判断" % len(policy_rows))
     elif not event_rows:
         add("B-覆盖", "保单层/理赔层", "两层是否都有数据", "命中",
             "保单层有 %d 条保单，但理赔层没有事件记录" % len(policy_rows))

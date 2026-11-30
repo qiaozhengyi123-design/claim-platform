@@ -1,0 +1,79 @@
+/**
+ * 07初审 · 接口拉取（只读，被动监听）
+ *
+ * 做法：找到已打开的初审详情页，挂上响应监听后原地刷新一次，
+ * 把页面自己发出的 5 个接口响应原样存成「接口包」，交给 接口对比.py 打分。
+ * 不自己拼请求、不伪造签名，只记录页面本来就会收到的数据。
+ *
+ * 前提：先用 07初审-打开案件.mjs 打开目标案件。
+ * 参数：环境变量 EGO_CASE_NO 或 _请求-打开案件.json {case_no}
+ * 输出：原始\案件-<立案号>\接口包-<立案号>.json
+ * 退出码：0 成功；2 无案件号；3 找不到详情页；4 本浏览器不支持响应监听；5 一个接口都没抓到
+ */
+import { writeFile, readFile, mkdir } from "node:fs/promises";
+
+const BASE = "C:/Users/qzy/Desktop/智能体平台总工作区/保单层与理赔层信息对比";
+const REQ = BASE + "/_请求-打开案件.json";
+const WAIT_MS = Number(process.env.EGO_API_WAIT_MS || 12000);
+const log = (...a) => console.log("[接口拉取]", ...a);
+
+// 接口路径片段 → 接口包里的键名（见 内网地图/理赔核心接口与字典.md 第八节）
+const WANT = {
+  "/register/registerinit": "registerDetail",
+  "/scan/queryScanDetail": "scanDetail",
+  "/llrelation/queryAppntAndInsured": "relation",
+  "/comprehensivequerybutton/policylist": "policies",
+  "/Image/queryImage": "images",
+};
+
+let CASE = String(process.env.EGO_CASE_NO || "").trim();
+try {
+  const req = JSON.parse(await readFile(REQ, "utf8"));
+  if (req && req.case_no) CASE = String(req.case_no).trim();
+} catch { /* 无请求文件 */ }
+if (!CASE) { console.log("NO_CASE_NO"); process.exit(2); }
+
+const homeText = (u) => {
+  try {
+    const m = String(u).match(/queryHome=([^&]+)/);
+    return m ? Buffer.from(decodeURIComponent(m[1]), "base64").toString("utf8") : "";
+  } catch { return ""; }
+};
+
+let detail = null;
+for (const s of await listTaskSpaces()) {
+  if (s.id === 0 || s.ownership !== "agent") continue; // 空间 0 是用户自己的浏览器，绝不操作
+  let t = null, tabs = [];
+  try { t = await taskSpace(s.id); tabs = await t.tabs(); } catch { continue; }
+  const hit = tabs.find((x) => String(x.url).includes("firstApproveDetail") && homeText(x.url).includes(CASE));
+  if (hit) { detail = hit.label ? t.page(hit.label) : await t.adopt(hit.page); break; }
+}
+if (!detail) { console.log("NO_DETAIL_FOR_CASE"); process.exit(3); }
+if (typeof detail.on !== "function") { console.log("NO_RESPONSE_EVENT"); process.exit(4); }
+
+const bundle = { 采集时间: new Date().toISOString(), 来源: "详情页被动监听" };
+const pending = [];
+detail.on("response", (res) => {
+  const url = String(res.url());
+  const key = Object.entries(WANT).find(([path]) => url.includes(path))?.[1];
+  if (!key || bundle[key]) return;
+  pending.push(res.json().then((body) => { bundle[key] = body; }).catch(() => {}));
+});
+
+await detail.reload({ waitUntil: "networkidle", timeout: 30000 }).catch(() => {});
+const deadline = Date.now() + WAIT_MS;
+while (Date.now() < deadline && Object.values(WANT).some((k) => !bundle[k])) {
+  await new Promise((r) => setTimeout(r, 500));
+}
+await Promise.all(pending);
+
+const got = Object.values(WANT).filter((k) => bundle[k]);
+const lost = Object.values(WANT).filter((k) => !bundle[k]);
+if (!got.length) { console.log("NO_API_CAPTURED"); process.exit(5); }
+
+const dir = BASE + "/原始/案件-" + CASE;
+await mkdir(dir, { recursive: true });
+const file = dir + "/接口包-" + CASE + ".json";
+await writeFile(file, JSON.stringify(bundle, null, 1), "utf8");
+log("saved " + file);
+console.log("API_OK=" + CASE + " got=" + got.join(",") + (lost.length ? " missing=" + lost.join(",") : ""));
