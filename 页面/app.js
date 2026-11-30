@@ -985,13 +985,10 @@
     const center = $('#topbarCenter');
     const actions = $('#topbarActions');
     const builder = state.view === 'builder' && state.flow;
-    const detail = builder || state.view === 'agent';
-    $('#workspaceNav').classList.toggle('hidden', detail);
-    center.classList.toggle('hidden', !detail);
+    const page = ({ desk: '工作台', flows: '工作流库', tools: '工具与能力', agent: '本地 Agent' })[state.view] || '';
     center.innerHTML = builder
       ? `<nav class="crumbs" aria-label="当前位置"><button class="crumb-link" id="crumbLibrary">工作流库</button><span class="sep">/</span><span class="current" aria-current="page">${escapeHtml(state.flow.name || '未命名流程')}</span></nav>`
-      : (detail ? '<button class="text-action" id="crumbHome">← 工作台</button>' : '');
-    if ($('#crumbHome')) $('#crumbHome').onclick = goHome;
+      : `<nav class="crumbs" aria-label="当前位置"><span class="crumb-root">工作区</span><span class="sep">/</span><span class="current" aria-current="page">${page}</span></nav>`;
     if ($('#crumbLibrary')) $('#crumbLibrary').onclick = openFlowLibrary;
     if (builder) {
       actions.innerHTML = `
@@ -1108,7 +1105,7 @@
     $('#deskView').classList.toggle('hidden', name !== 'desk' && !directory);
     $('#deskStart').classList.toggle('hidden', name !== 'desk');
     $('#directoryPage').classList.toggle('hidden', !directory);
-    for (const [id, view] of [['deskTask','desk'], ['deskLibrary','flows'], ['deskTools','tools']].filter(([id]) => document.getElementById(id))) {
+    for (const [id, view] of [['deskTask','desk'], ['deskLibrary','flows'], ['deskTools','tools'], ['deskAgent','agent']].filter(([id]) => document.getElementById(id))) {
       const btn = document.getElementById(id);
       if (name === view) btn.setAttribute('aria-current','page'); else btn.removeAttribute('aria-current');
     }
@@ -2475,6 +2472,7 @@
     $('#deskTask').onclick = goHome;
     $('#deskLibrary').onclick = openFlowLibrary;
     $('#deskTools').onclick = openCapabilities;
+    $('#deskAgent').onclick = openAgent;
 
     $('#deskCreate').onclick = openNewFlow;
     $('#deskHistory').onclick = () => { location.hash = '#/agent/history'; };
