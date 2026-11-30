@@ -1,0 +1,4 @@
+﻿# 系统代理例外名单备份（HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings\ProxyOverride）
+# 备份时间：2026-11-30 10:20
+# 还原方法：Set-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings' -Name ProxyOverride -Value '<下面这一行>'
+localhost;127.*;192.168.*;10.*;172.16.*;172.17.*;172.18.*;172.19.*;172.20.*;172.21.*;172.22.*;172.23.*;172.24.*;172.25.*;172.26.*;172.27.*;172.28.*;172.29.*;172.30.*;172.31.*;*.local;<local>
