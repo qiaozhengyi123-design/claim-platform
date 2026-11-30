@@ -34,7 +34,7 @@ $ApiMjs = Join-Path $Base '接口拉取_只读.mjs'
 $ApiPy = Join-Path $Base '接口对比.py'
 $OcrScript = Join-Path $Base '影像识别.py'
 # 装了 rapidocr 的那个 python（010 反馈：C:\Users\qzy\Tools\rapidocr，DSH 自带 python 没有 rapidocr）。找不到就跳过 OCR
-$OcrPy = 'C:\Users\qzy\Tools\rapidocr\.venv\Scripts\python.exe'
+$OcrPy = 'C:\Users\qzy\Tools\rapidocr\Scripts\python.exe'
 $Log = Join-Path $Base '班次运行日志.txt'
 $Alert = Join-Path $Root '管理调度\任务栏提醒.ps1'
 $env:PYTHONIOENCODING = 'utf-8'
