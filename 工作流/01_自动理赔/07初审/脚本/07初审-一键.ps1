@@ -33,6 +33,7 @@ $BackMjs = Join-Path $Base '07初审-回列表.mjs'
 $ApiMjs = Join-Path $Base '接口拉取_只读.mjs'
 $ApiPy = Join-Path $Base '接口对比.py'
 $OcrScript = Join-Path $Base '影像识别.py'
+$CloudScript = Join-Path $Base '影像云识别.py'
 # 装了 rapidocr 的那个 python（010 反馈：C:\Users\qzy\Tools\rapidocr，DSH 自带 python 没有 rapidocr）。找不到就跳过 OCR
 $OcrPy = 'C:\Users\qzy\Tools\rapidocr\Scripts\python.exe'
 $Log = Join-Path $Base '班次运行日志.txt'
@@ -120,26 +121,43 @@ function Do-Compare([string]$CaseNo) {
     return [pscustomobject]@{ ok = $false; msg = ('对比失败 exit=' + $code + ' ' + $o.Trim()) }
 }
 
-function Do-ApiCompare([string]$no) {
-    $o = Ego $ApiMjs
-    $got = [regex]::Match($o.text, 'API_OK=(\S+)').Groups[1].Value
-    if ($got -ne $no) { return [pscustomobject]@{ ok = $false; msg = ('接口拉取失败 exit=' + $o.code + ' ' + $o.text.Trim()) } }
+# 影像 AI：两条路线共用。拉接口包（只为拿影像地址）→ 身份证本地 OCR → 费用/病历先脱敏再云识别（有 key 才跑）
+# 产物：影像OCR字段-<号>.json、费用发票明细-<号>.json，Do-Compare 按文件名自动带上
+function Do-ImageAI([string]$no) {
     $dir = Join-Path $Base ('原始\案件-' + $no)
     $bundle = Join-Path $dir ('接口包-' + $no + '.json')
-    $ocrArgs = @()
-    $ocrNote = ''
-    if (-not $SkipImages -and (Test-Path -LiteralPath $OcrPy)) {
-        $ocrOut = & $OcrPy $OcrScript --input $bundle --out $dir 2>&1 | Out-String
-        $ocrFile = Join-Path $dir ('影像OCR字段-' + $no + '.json')
-        if ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $ocrFile)) { $ocrArgs = @('--ocr', $ocrFile); $ocrNote = '；身份证 OCR 已核' }
-        else { $ocrNote = '；身份证 OCR 未取到（' + (($ocrOut -split "`n") | Select-Object -Last 1).Trim() + '）' }
-    } elseif (-not $SkipImages) { $ocrNote = '；未找到 OCR 环境，跳过身份证核对' }
-    $out = & $Py $ApiPy --input $bundle --out $dir @ocrArgs 2>&1 | Out-String
+    $r = [ordered]@{ ok = $false; api = ''; note = @() }
+    $o = Ego $ApiMjs
+    $r.api = ($o.text -replace '(?s).*API_OK=', 'API_OK=').Trim()
+    if ([regex]::Match($o.text, 'API_OK=(\S+)').Groups[1].Value -ne $no -or -not (Test-Path -LiteralPath $bundle)) {
+        $r.note += ('接口包未取到 exit=' + $o.code); return [pscustomobject]$r
+    }
+    $r.ok = $true
+    if ($SkipImages) { return [pscustomobject]$r }
+    if (Test-Path -LiteralPath $OcrPy) {
+        $x = & $OcrPy $OcrScript --input $bundle --out $dir 2>&1 | Out-String
+        if ($LASTEXITCODE -eq 0) { $r.note += '身份证 OCR 已核' } else { $r.note += ('身份证 OCR 未取到：' + (($x.Trim() -split "`n") | Select-Object -Last 1)) }
+        if ($env:DASHSCOPE_API_KEY) {
+            $y = & $OcrPy $CloudScript --input $bundle --out $dir 2>&1 | Out-String
+            $r.note += ('云识别：' + (($y.Trim() -split "`n") | Select-Object -Last 1))
+        } else { $r.note += '未设 DASHSCOPE_API_KEY，跳过费用/病历云识别' }
+    } else { $r.note += '未找到 OCR 环境，跳过影像识别' }
+    return [pscustomobject]$r
+}
+
+function Do-ApiCompare([string]$no) {
+    $ai = Do-ImageAI $no
+    if (-not $ai.ok) { return [pscustomobject]@{ ok = $false; msg = ('接口拉取失败：' + ($ai.note -join '；')) } }
+    $dir = Join-Path $Base ('原始\案件-' + $no)
+    $extra = @()
+    $f = Join-Path $dir ('影像OCR字段-' + $no + '.json'); if (Test-Path -LiteralPath $f) { $extra += @('--ocr', $f) }
+    $f = Join-Path $dir ('费用发票明细-' + $no + '.json'); if (Test-Path -LiteralPath $f) { $extra += @('--invoices', $f) }
+    $out = & $Py $ApiPy --input (Join-Path $dir ('接口包-' + $no + '.json')) --out $dir @extra 2>&1 | Out-String
     $resPath = Join-Path $dir '对比结果.json'
     if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $resPath)) { return [pscustomobject]@{ ok = $false; msg = ('接口对比失败 ' + $out.Trim()) } }
     $r = Get-Content -LiteralPath $resPath -Raw -Encoding utf8 | ConvertFrom-Json
     $s = $r.统计
-    return [pscustomobject]@{ ok = $true; msg = ('接口路线 规则 {0}：命中 {1}、通过 {2}、待核 {3}、缺项 {4}；{5}' -f $s.规则总数, $s.命中, $s.通过, $s.待核, $s.缺项, (($o.text -replace '(?s).*API_OK=\S+\s*', '').Trim() + $ocrNote)); ruleTotal = $s.规则总数; hit = $s.命中; pass = $s.通过; pending = $s.待核; missing = $s.缺项; conclusion = $r.结论 }
+    return [pscustomobject]@{ ok = $true; msg = ('接口路线 规则 {0}：命中 {1}、通过 {2}、待核 {3}、缺项 {4}；{5}；{6}' -f $s.规则总数, $s.命中, $s.通过, $s.待核, $s.缺项, $ai.api, ($ai.note -join '；')); ruleTotal = $s.规则总数; hit = $s.命中; pass = $s.通过; pending = $s.待核; missing = $s.缺项; conclusion = $r.结论 }
 }
 
 function Do-Case([string]$no) {
@@ -200,6 +218,10 @@ function Do-Case([string]$no) {
                 $rec.steps += [ordered]@{ step = 'images'; code = $o3.code; out = $o3.text }
                 $imgOk = [regex]::Match($o3.text, 'IMG_OK=(\S+)').Groups[1].Value
                 if ($imgOk -eq $no) { Say '影像清单 OK' } else { Say ('影像清单未取到 exit=' + $o3.code + '（继续，材料项记待核）') }
+                # 页面路线也接影像 AI：页面采集负责 29 条规则的数据，接口包只用来拿影像地址
+                $ai = Do-ImageAI $no
+                $rec.steps += [ordered]@{ step = 'image_ai'; ok = $ai.ok; msg = ($ai.note -join '；') }
+                Say ('影像 AI：' + ($ai.note -join '；'))
             }
         }
         if (-not (Step-Check)) { throw 'TICKET_LOST' }

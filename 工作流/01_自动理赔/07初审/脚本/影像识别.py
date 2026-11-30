@@ -21,7 +21,16 @@ from pathlib import Path
 
 ID_CATEGORY = "身份证明"     # 影像类别名包含这几个字就算
 MAX_SIDE = 1280              # 缩到长边 1280：010 反馈原图 1080×1920、18 秒/张，缩图提速
-ID_RE = re.compile(r"[1-9]\d{16}[\dXx]")
+ID_RE = re.compile(r"(?<!\d)[1-9]\d{16}[\dXx](?![\dXx])")
+
+
+def id_checksum_ok(id_no):
+    """GB 11643 校验码：OCR 把一位认错时校验不过，避免拿错号去比对（013 反馈有一件身份证号不一致）。"""
+    s = str(id_no).upper()
+    if not re.fullmatch(r"\d{17}[\dX]", s):
+        return False
+    weights = (7, 9, 10, 5, 8, 4, 2, 1, 6, 3, 7, 9, 10, 5, 8, 4, 2)
+    return "10X98765432"[sum(int(c) * w for c, w in zip(s, weights)) % 11] == s[17]
 
 
 def id_image_urls(bundle, host):
@@ -61,9 +70,10 @@ def parse_id_card(lines):
     """身份证正面文字行 → 字段。认不出的字段就不写，交给规则记待核。"""
     text = "".join(lines).replace(" ", "")
     fields = {}
-    m = ID_RE.search(text)
-    if m:
-        fields["身份证号"] = m.group(0).upper()
+    for m in ID_RE.finditer(text):
+        if id_checksum_ok(m.group(0)):
+            fields["身份证号"] = m.group(0).upper()
+            break
     m = re.search(r"姓名(.{2,6}?)(?=性别|民族|$)", text)
     if m:
         fields["姓名"] = m.group(1)
@@ -107,8 +117,8 @@ def run(bundle, out_dir, host):
         if not is_front(lines):
             continue
         fields = parse_id_card(lines)
-        if not fields:
-            continue
+        if "身份证号" not in fields:
+            continue   # 号码没认准（校验不过）就看下一张，正反面/多张复印件里总有一张清楚的
         out = Path(out_dir) / ("影像OCR字段-%s.json" % case_no)
         out.write_text(json.dumps({
             "来源": "影像识别.py（RapidOCR）",
@@ -124,7 +134,7 @@ def run(bundle, out_dir, host):
 
 
 def selftest():
-    lines = ["姓名张三", "性别男民族汉", "出生1990年1月1日", "住址河南省洛阳市偃师区", "某村1号", "公民身份号码", "11010119900101001X"]
+    lines = ["姓名张三", "性别男民族汉", "出生1990年1月1日", "住址河南省洛阳市偃师区", "某村1号", "公民身份号码", "110101199001010015"]
     f = parse_id_card(lines)
     bundle = {"images": {"data": {"subInfo": [
         {"subTypeName": "身份证明类", "otherInfos": [{"urlInfos": [{"url": "/download/api/v1/download/file?objectKey=a"}, {"tifUrl": "https://x/b"}]}]},
@@ -135,7 +145,8 @@ def selftest():
         ("性别", f.get("性别") == "男"),
         ("出生日期补零", f.get("出生日期") == "1990-01-01"),
         ("住址跨行拼接", f.get("住址") == "河南省洛阳市偃师区某村1号"),
-        ("身份证号含X大写", f.get("身份证号") == "11010119900101001X"),
+        ("身份证号校验通过才收", f.get("身份证号") == "110101199001010015" and "身份证号" not in parse_id_card(["110101199001010018"])),
+        ("校验码 X 大写", id_checksum_ok("11010519491231002x")),
         ("正面判定", is_front(lines) and not is_front(["中华人民共和国", "居民身份证", "签发机关"])),
         ("只取身份证明类、补全地址", urls == ["https://core.example/download/api/v1/download/file?objectKey=a", "https://x/b"]),
         ("缺字段不臆造", parse_id_card(["性别女"]) == {"性别": "女"}),

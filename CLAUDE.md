@@ -18,7 +18,7 @@
 ## 4. 本地一键自验（改完必须跑）
 ```powershell
 # ① 规则与接口路线自测（纯虚构数据）
-cd 工作流\01_自动理赔\07初审\脚本; python 规则测试.py; python 接口对比.py --selftest; python 影像识别.py --selftest; cd -
+cd 工作流\01_自动理赔\07初审\脚本; python 规则测试.py; python 接口对比.py --selftest; python 影像识别.py --selftest; python 影像云识别.py --selftest; cd -
 # ② 07 初审产物自检（有本地案件数据时校验齐全性与隐私红线）
 & "C:\Users\qzy\.dsh\dsh-runtimes\dsh-primary-runtime\dependencies\python\python.exe" 工作流\01_自动理赔\07初审\脚本\07初审-自检.py
 # ③ 主服务 JS 语法检查

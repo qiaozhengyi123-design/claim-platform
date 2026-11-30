@@ -101,7 +101,8 @@ for (let attempt = 1; attempt <= 2; attempt++) {
     await sleep(500);
   }
   await drain(); // 最后一次补齐
-  if (NEED.some((k) => bundle[k])) break;
+  // 立案详情/关系/影像三个核心接口齐了才算成（013 反馈：有一件只抓到 scanDetail 却没重试）
+  if (["registerDetail", "relation", "images"].every((k) => bundle[k])) break;
   log("第 " + attempt + " 次刷新没抓到接口，重试");
 }
 

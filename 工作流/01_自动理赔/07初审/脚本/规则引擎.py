@@ -478,7 +478,7 @@ def analyze_invoices(records):
         "去重后张数": len(unique),
         "真实自费": total,
         "自费口径": fare_basis,
-        "案件类型": "普通案件" if total > 4500 else "简易案件",
+        "案件类型": classify_case(total),  # 与 R1 同一口径：≥4500 为普通
         "重复尾号": tails,
         "重复发票": sorted(set(duplicate_numbers)),
         "收款单位": [row["收款单位"] for row in unique if row["收款单位"]],
@@ -898,11 +898,12 @@ def compare(payload):
     # ---- 八B、影像 OCR 字段与客户层信息一致性（仅有 --ocr 时产生） ----
     ocr_fields = (ocr.get("字段") if isinstance(ocr, dict) else None) or {}
     if ocr_fields:
+        # 身份证上的「住址」是户籍地，客户层的是联系地址，本来就常不一样（013 反馈 4/4 件住址不一致）。
+        # 所以住址只做提示，不计入一致性判断。
         pairs = [
             ("姓名", "客户姓名", "name"),
             ("性别", "性别", "gender"),
             ("出生日期", "出生日期", "birth_date"),
-            ("住址", "联系地址", "address"),
             ("身份证号", "证件号码", "id_no"),
         ]
         matched = []
@@ -922,6 +923,10 @@ def compare(payload):
         total = len(pairs)
         consistent = len(matched)
         note = "%d/%d 一致" % (consistent, total)
+        ocr_addr = _cmp_text(ocr_fields.get("住址"))
+        view_addr = _cmp_text(customer_view.get("联系地址"))
+        if ocr_addr and view_addr and not _ocr_same("address", ocr_addr, view_addr):
+            note += "（身份证住址与联系地址不同，户籍地与现住址常不一致，仅提示）"
         if mismatched:
             note += "；不一致：" + "、".join(mismatched)
         if missing:

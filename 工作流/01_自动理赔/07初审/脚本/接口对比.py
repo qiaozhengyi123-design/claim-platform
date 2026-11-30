@@ -186,12 +186,15 @@ def build_payload(bundle, mapping):
     }
 
 
-def run(bundle, out_dir, ocr_path=None):
+def run(bundle, out_dir, ocr_path=None, invoices_path=None):
     mapping = CLI._load_json(规则引擎.rule_file("结构映射-07初审.json"))
     payload = build_payload(bundle, mapping)
     if ocr_path:
         payload["OCR"] = CLI.load_ocr(Path(ocr_path))
         payload["元信息"]["OCR文件"] = str(Path(ocr_path).resolve())
+    if invoices_path:
+        payload["发票证据"] = CLI.load_invoices(Path(invoices_path))
+        payload["元信息"]["发票文件"] = str(Path(invoices_path).resolve())
     result = CLI.build_result(payload)
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -228,6 +231,11 @@ def selftest():
         ocr_file.write_text(json.dumps({"字段": {"姓名": "张三", "性别": "男", "出生日期": "1990-01-01",
             "住址": "河南省某市某区某路8号3单元601室", "身份证号": "110101199001010011"}}, ensure_ascii=False), encoding="utf-8")
         with_ocr, _ = run(MOCK, tmp, ocr_file)
+        inv_file = Path(tmp) / "inv.json"
+        inv_file.write_text(json.dumps({"发票": [{"发票号码": "A1", "现金支付": 3000, "个人账户支付": 1500},
+                                                {"发票号码": "A1", "现金支付": 3000}]}, ensure_ascii=False), encoding="utf-8")
+        with_inv, _ = run(MOCK, tmp, None, inv_file)
+    r1 = next((r for r in with_inv["规则"] if r["编号"] == "R1"), {})
     ocr_rule = next((r for r in with_ocr["规则"] if r["编号"] == "C-影像-1"), {})
     rules = {r["编号"]: r for r in result["规则"]}
     status = lambda code: (rules.get(code) or {}).get("状态")
@@ -246,7 +254,8 @@ def selftest():
         ("影像同类合并、页数相加", payload["影像"]["分类数"] == 2 and payload["影像"]["总页数"] == 5),
         ("自付金额缺失不臆造", "self_pay" not in payload["规则输入"]),
         ("接口失败写进缺项", any(g["位置"] == "投被保人关系" for g in bad["缺项"])),
-        ("带 OCR 时身份证五项全一致", ocr_rule.get("状态") == "通过"),
+        ("带 OCR 时身份证四项一致即通过", ocr_rule.get("状态") == "通过"),
+        ("带发票时 R1 按去重后自费判普通（4500 整）", r1.get("状态") == "通过" and r1.get("案件类型") == "普通案件"),
         ("性别按证件号推算", payload["规则输入"].get("gender") == "男" and gender_from_id("11010119900101002X") == "女"),
         ("职业只认代码、名称不猜", resolve_occupation("4030110") == "4030110" and resolve_occupation("餐厅服务人员") == ""),
     ]
@@ -270,6 +279,7 @@ def main(argv=None):
     parser.add_argument("--input", help="接口原始响应包 JSON")
     parser.add_argument("--out", help="输出目录")
     parser.add_argument("--ocr", help="影像OCR字段 JSON（可选，由 影像识别.py 生成）")
+    parser.add_argument("--invoices", help="费用发票明细 JSON（可选，由 影像云识别.py 生成）")
     parser.add_argument("--selftest", action="store_true")
     args = parser.parse_args(argv)
     if args.selftest:
@@ -278,7 +288,7 @@ def main(argv=None):
         parser.error("需要 --input 和 --out")
     try:
         bundle = CLI._load_json(Path(args.input))
-        result, _ = run(bundle, args.out, args.ocr)
+        result, _ = run(bundle, args.out, args.ocr, args.invoices)
     except Exception as exc:
         print("失败：%s" % exc, file=sys.stderr)
         return 1

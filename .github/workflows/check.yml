@@ -36,3 +36,4 @@ jobs:
           if (-not (Select-String -Path 自测结果.txt -Pattern '全部通过' -Quiet)) { exit 1 }
           python 接口对比.py --selftest
           python 影像识别.py --selftest
+          python 影像云识别.py --selftest
