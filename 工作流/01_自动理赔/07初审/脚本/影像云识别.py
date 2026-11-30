@@ -1,15 +1,19 @@
 # -*- coding: utf-8 -*-
-"""07 初审 · 费用/病历影像云端识别（先本地脱敏，再发阿里千问视觉模型）。
+"""07 初审 · 费用/病历影像云端识别（先本地脱敏，再发平台已配置的图片模型）。
+
+本地识别（影像识别.py）认不准时的补充手段，默认不跑（一键脚本加 -Cloud 才跑）。
+模型用平台「接口设置」里的那一套（数据/settings.json：endpoint、key、imageModel），不另接别家。
 
 只处理费用、事故证明、病历、诊断类影像；身份证明、银行卡、税单、申请书、声明书一律不发。
 每张图：下载 → 本地 RapidOCR 找字的位置 → 把客户姓名/证件号/电话、病历号/住院号等整块涂黑 →
-缩图 → 发千问视觉模型认单据类型、医院、日期、金额 → 汇总。
+缩图 → 发图片模型认单据类型、医院、日期、金额 → 汇总。
 涂黑后的图存在本机 影像/已脱敏/，发出去的就是这些图，可以随时抽查。
 
 输出（都在案件目录，不进仓库）：
   单据识别-<立案号>.json     每页的识别结果 + 发送记录（与本地识别同名，后跑的覆盖先跑的）
   费用发票明细-<立案号>.json  对比台认的 发票 列表，供 R1 案件分类、发票查重
-环境变量：DASHSCOPE_API_KEY（必填）、DASHSCOPE_VL_MODEL（默认 qwen-vl-max）
+配置：--settings 指定平台 settings.json；不指定就从脚本目录往上找 数据/settings.json；
+      环境变量 VL_ENDPOINT / VL_KEY / VL_MODEL 可临时覆盖
 用法：
   python 影像云识别.py --input <接口包.json> --out <案件目录>
   python 影像云识别.py --selftest      # 不联网、不跑 OCR
@@ -34,7 +38,6 @@ PII_LABELS = ("姓名", "患者", "病人", "住院号", "病历号", "门诊号
               "收款人", "复核", "录入", "开票人", "经办", "医师", "医生", "签名", "ID号", "ID:", "ID：", "检查号", "登记号")
 ID_RE = re.compile(r"(?<!\d)[1-9]\d{16}[\dXx](?![\dXx])")
 PHONE_RE = re.compile(r"(?<!\d)1[3-9]\d{9}(?!\d)")
-API = "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions"
 MAX_SIDE = 1600
 PROMPT = """你是保险理赔初审助手。看这一页理赔影像（个人信息已涂黑），只输出一个 JSON 对象，不要解释：
 {"类型":"发票|费用清单|诊断证明|门诊病历|出院小结|入院记录|病案首页|事故证明|其他",
@@ -104,7 +107,25 @@ def mask_image(engine, data, known):
     return (buf.tobytes() if ok else None), len(hit)
 
 
-def ask_model(jpeg, key, model):
+def load_config(settings_path=None):
+    """读平台接口设置。返回 (endpoint, key, model)；没 key 返回 None。"""
+    data = {}
+    candidates = [Path(settings_path)] if settings_path else []
+    if os.environ.get("CLAIMS_SETTINGS"):
+        candidates.append(Path(os.environ["CLAIMS_SETTINGS"]))
+    here = Path(__file__).resolve().parent
+    candidates += [d / "数据" / "settings.json" for d in [here, *here.parents]]
+    for c in candidates:
+        if c.is_file():
+            data = json.loads(c.read_text(encoding="utf-8-sig"))
+            break
+    endpoint = os.environ.get("VL_ENDPOINT") or data.get("endpoint") or "https://api.deepseek.com"
+    key = os.environ.get("VL_KEY") or data.get("key") or ""
+    model = os.environ.get("VL_MODEL") or data.get("imageModel") or data.get("textModel") or "deepseek-flash"
+    return (endpoint.rstrip("/"), key, model) if key else None
+
+
+def ask_model(jpeg, key, model, endpoint):
     body = json.dumps({
         "model": model,
         "temperature": 0,
@@ -112,7 +133,8 @@ def ask_model(jpeg, key, model):
             {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(jpeg).decode()}},
             {"type": "text", "text": PROMPT}]}],
     }).encode("utf-8")
-    req = urllib.request.Request(API, data=body, headers={"Authorization": "Bearer " + key, "Content-Type": "application/json"})
+    req = urllib.request.Request(endpoint + "/chat/completions", data=body,
+                                 headers={"Authorization": "Bearer " + key, "Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=90) as resp:
         data = json.loads(resp.read().decode("utf-8"))
     return data["choices"][0]["message"]["content"], data.get("usage") or {}
@@ -140,7 +162,7 @@ def to_invoices(pages):
     return rows
 
 
-def run(bundle, out_dir, host, key, model):
+def run(bundle, out_dir, host, key, model, endpoint):
     case_no = _text((((bundle.get("registerDetail") or {}).get("data") or {}).get("registerInfoDTO") or {}).get("rgtno")) or "未知"
     picks = pick_images(bundle, host)
     if not picks:
@@ -160,7 +182,7 @@ def run(bundle, out_dir, host, key, model):
                 raise ValueError("图片解不开")
             name = "%02d-%s.jpg" % (index, re.sub(r"[^\w一-鿿-]", "", cat))
             (masked_dir / name).write_bytes(jpeg)
-            reply, usage = ask_model(jpeg, key, model)
+            reply, usage = ask_model(jpeg, key, model, endpoint)
             tokens += int(usage.get("total_tokens") or 0)
             page.update({"图片": name, "涂黑块数": n_mask, "识别": parse_reply(reply)})
         except Exception as exc:
@@ -192,6 +214,23 @@ def run(bundle, out_dir, host, key, model):
     return 0
 
 
+def _cfg_ok():
+    import tempfile
+    with tempfile.TemporaryDirectory() as tmp:
+        f = Path(tmp) / "settings.json"
+        f.write_text(json.dumps({"endpoint": "https://api.example.com/", "key": "k1", "imageModel": "m1"}), encoding="utf-8")
+        saved = {k: os.environ.pop(k, None) for k in ("VL_ENDPOINT", "VL_KEY", "VL_MODEL", "CLAIMS_SETTINGS")}
+        try:
+            got = load_config(str(f))
+            f.write_text(json.dumps({"endpoint": "https://x"}), encoding="utf-8")
+            none = load_config(str(f))
+        finally:
+            for k, v in saved.items():
+                if v is not None:
+                    os.environ[k] = v
+        return got == ("https://api.example.com", "k1", "m1") and none is None
+
+
 def selftest():
     bundle = {
         "registerDetail": {"data": {"registerInfoDTO": {"rgtno": "LA1", "rgtantname": "张三", "rgtidno": "11010119900101001X", "rgtantmobile": "13800000000"}}},
@@ -216,6 +255,7 @@ def selftest():
         ("金额、医院、日期不涂", not is_pii_line("合计 820.50", known) and not is_pii_line("某市人民医院", known) and not is_pii_line("2026-11-01", known)),
         ("发票号码不当手机号涂", not is_pii_line("发票号码 00123456789012345678", [])),
         ("模型回复里夹杂文字也能取出 JSON", pages[0]["识别"].get("金额合计") == 820.5),
+        ("读平台接口设置", _cfg_ok()),
         ("只把发票转成发票明细", len(inv) == 1 and inv[0]["收款单位"] == "某市人民医院" and inv[0]["现金支付"] == 300),
     ]
     passed = 0
@@ -236,18 +276,20 @@ def main(argv=None):
     parser.add_argument("--input")
     parser.add_argument("--out")
     parser.add_argument("--host", default="https://core.minshenglife.com")
+    parser.add_argument("--settings", help="平台 数据/settings.json 路径")
     parser.add_argument("--selftest", action="store_true")
     args = parser.parse_args(argv)
     if args.selftest:
         return selftest()
     if not args.input or not args.out:
         parser.error("需要 --input 和 --out")
-    key = os.environ.get("DASHSCOPE_API_KEY", "").strip()
-    if not key:
-        print("NO_API_KEY：没设置环境变量 DASHSCOPE_API_KEY")
+    config = load_config(args.settings)
+    if not config:
+        print("NO_API_KEY：平台接口设置里没有 key（数据/settings.json）")
         return 4
+    endpoint, key, model = config
     bundle = json.loads(Path(args.input).read_text(encoding="utf-8-sig"))
-    return run(bundle, args.out, args.host, key, os.environ.get("DASHSCOPE_VL_MODEL", "qwen-vl-max"))
+    return run(bundle, args.out, args.host, key, model, endpoint)
 
 
 if __name__ == "__main__":
