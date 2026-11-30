@@ -17,8 +17,8 @@
 
 ## 4. 本地一键自验（改完必须跑）
 ```powershell
-# ① 接口适配层自测（纯虚构数据，8 项断言）
-node 工作流\01_自动理赔\07初审\脚本\接口适配_只读.mjs --selftest
+# ① 规则与接口路线自测（纯虚构数据）
+cd 工作流\01_自动理赔\07初审\脚本; python 规则测试.py; python 接口对比.py --selftest; python 影像识别.py --selftest; cd -
 # ② 07 初审产物自检（有本地案件数据时校验齐全性与隐私红线）
 & "C:\Users\qzy\.dsh\dsh-runtimes\dsh-primary-runtime\dependencies\python\python.exe" 工作流\01_自动理赔\07初审\脚本\07初审-自检.py
 # ③ 主服务 JS 语法检查
@@ -37,6 +37,5 @@ node --check server.js
 - `[辅助]` `工具/`、`模板/`、`文档/`、`案例/`
 
 ## 7. 已知坑（别重复踩）
-- `规则测试.py` 目前读不到 `职业代码表.json`（它在 `规则/` 子目录，脚本按同目录找），已列在 009 待修清单。
 - 云盘 G 盘上改 `.mjs`/`.ps1` 会报 Win32 87，脚本放本地改，改完再拷回来。
 - git 推送走 SSH（2026-11-30 已配好，私钥 `~/.ssh/id_ed25519_dsh`），直接 `git push` 即可，不再需要 PAT。

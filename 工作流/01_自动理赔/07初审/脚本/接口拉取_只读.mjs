@@ -28,7 +28,7 @@ const WANT = {
   "/register/registerinit": "registerDetail",
   "/scan/queryScanDetail": "scanDetail",
   "/llrelation/queryAppntAndInsured": "relation",
-  "/comprehensivequerybutton/policylist": "policies",
+  "/comprehensivequerybutton/policylist": "policies", // 可选：详情页一般不发，不等它
   "/Image/queryImage": "images",
 };
 
@@ -62,6 +62,8 @@ if (typeof detail.cdp !== "function" || typeof detail.events !== "function") {
   process.exit(4);
 }
 
+// 必需接口：缺了就判失败重刷；policies 详情页通常不请求，抓到算赚到（011 反馈 5/5 件都没有）
+const NEED = Object.values(WANT).filter((k) => k !== "policies");
 const bundle = { 采集时间: new Date().toISOString(), 来源: "详情页被动监听(CDP)" };
 
 async function drain() {
@@ -90,15 +92,18 @@ try {
 }
 await detail.events(); // 清空旧缓冲
 
-await detail.reload({ timeout: 30000 }).catch(() => {});
-
-const deadline = Date.now() + WAIT_MS;
-while (Date.now() < deadline && Object.values(WANT).some((k) => !bundle[k])) {
-  await drain();
-  if (Object.values(WANT).every((k) => bundle[k])) break;
-  await sleep(500);
+// 刷新一次没抓到任何必需接口（011 反馈 3/10 件），再刷一次
+for (let attempt = 1; attempt <= 2; attempt++) {
+  await detail.reload({ timeout: 30000 }).catch(() => {});
+  const deadline = Date.now() + WAIT_MS;
+  while (Date.now() < deadline && NEED.some((k) => !bundle[k])) {
+    await drain();
+    await sleep(500);
+  }
+  await drain(); // 最后一次补齐
+  if (NEED.some((k) => bundle[k])) break;
+  log("第 " + attempt + " 次刷新没抓到接口，重试");
 }
-await drain(); // 最后一次补齐
 
 const got = Object.values(WANT).filter((k) => bundle[k]);
 const lost = Object.values(WANT).filter((k) => !bundle[k]);

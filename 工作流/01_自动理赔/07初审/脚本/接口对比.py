@@ -51,9 +51,18 @@ def resolve_occupation(raw):
     return raw if 规则引擎.occupation_info(raw) else ""
 
 
+def gender_from_id(id_no):
+    """18 位身份证第 17 位：奇数男、偶数女。接口性别是 1/2 代码，含义未经字典确认，所以以证件号为准。"""
+    text = _text(id_no).upper()
+    if len(text) == 18 and text[16].isdigit():
+        return "男" if int(text[16]) % 2 else "女"
+    return ""
+
+
 def build_extra(reg, scan):
     """立案详情 + 扫描概况 → 对比台的 extra.customer 结构（只填有值的）。"""
-    gender = _text(reg.get("rgtantsex") or scan.get("customersex"))
+    id_no = _text(reg.get("rgtidno") or scan.get("customeridno"))
+    gender = gender_from_id(id_no)
     occupation_raw = _text(reg.get("rgtoccupation") or scan.get("occupation"))
     address = _text(reg.get("rgtantaddress")) or "".join(
         _text(reg.get(k)) for k in ("rgtprovince", "rgtcity", "rgtcounty", "rgtstreet"))
@@ -61,9 +70,9 @@ def build_extra(reg, scan):
         "name": _text(reg.get("rgtantname") or scan.get("customername")),
         "customer_no": _text(scan.get("customerno")),
         "id_type": _text(reg.get("rgtidtype") or scan.get("customeridtype")),
-        "id_no": _text(reg.get("rgtidno") or scan.get("customeridno")),
+        "id_no": id_no,
         "birth_date": _text(reg.get("rgtbirthday") or scan.get("custbirthday"))[:10],
-        "gender": gender if gender in ("男", "女") else "",
+        "gender": gender,
         "gender_raw": gender,
         "occupation_code": resolve_occupation(occupation_raw),
         "occupation_raw": occupation_raw,
@@ -83,14 +92,15 @@ def build_images(sub_info):
         name = _text(item.get("subTypeName"))
         if not name:
             continue
-        pages = len(item.get("otherInfos") or []) or 1
+        # 011 反馈：每类只有 1 条 otherInfo，真正的张数是 otherInfos[*].urlInfos 的条数
+        pages = sum(len(o.get("urlInfos") or []) for o in (item.get("otherInfos") or []) if isinstance(o, dict))
         group = groups.setdefault(name, {"分类": name, "名称": name, "页数": 0,
                                          "分类代码": _text(item.get("subType")), "影像类别": name})
         group["页数"] += pages
     detail = list(groups.values())
     return {
         "来源文件": "queryImage 接口",
-        "页数口径": "按 otherInfos 条数计，待真机核对",
+        "页数口径": "otherInfos[*].urlInfos 条数（011 真机核对）",
         "分类数": len(detail),
         "总页数": sum(g["页数"] for g in detail),
         "分类明细": detail,
@@ -176,9 +186,12 @@ def build_payload(bundle, mapping):
     }
 
 
-def run(bundle, out_dir):
+def run(bundle, out_dir, ocr_path=None):
     mapping = CLI._load_json(规则引擎.rule_file("结构映射-07初审.json"))
     payload = build_payload(bundle, mapping)
+    if ocr_path:
+        payload["OCR"] = CLI.load_ocr(Path(ocr_path))
+        payload["元信息"]["OCR文件"] = str(Path(ocr_path).resolve())
     result = CLI.build_result(payload)
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -193,14 +206,15 @@ MOCK = {
     "采集时间": "2026-11-30T20:00:00",
     "registerDetail": {"code": "0", "data": {"registerInfoDTO": {
         "rgtno": "LA0000000000000001", "rgtantname": "张三", "rgtantsex": "男", "rgtbirthday": "1990-01-01",
-        "rgtoccupation": "4030110", "rgtidtype": "居民身份证", "rgtidno": "110101199001010000",
+        "rgtoccupation": "4030110", "rgtantsex": "1", "rgtidtype": "居民身份证", "rgtidno": "110101199001010011",
         "rgtantmobile": "13800000000", "rgtantaddress": "河南省某市某区某路8号3单元601室"}}},
     "scanDetail": {"code": "0", "data": {"rgtno": "LA0000000000000001", "customerno": "C0001", "customername": "张三"}},
     "relation": {"code": "0", "data": [{"contno": "P0001", "appntno": "C0001", "appntname": "张三",
                                          "insuredno": "C0001", "insuredname": "张三", "relationtoappnt1": "本人"}]},
     "images": {"code": "0", "data": {"subInfo": [
-        {"subTypeName": "身份证", "otherInfos": [{}, {}]}, {"subTypeName": "发票", "otherInfos": [{}]},
-        {"subTypeName": "发票", "otherInfos": [{}, {}]}]}},
+        {"subTypeName": "身份证明类", "otherInfos": [{"urlInfos": [{}, {}]}]},
+        {"subTypeName": "事件1-费用类", "otherInfos": [{"urlInfos": [{}]}]},
+        {"subTypeName": "事件1-费用类", "otherInfos": [{"urlInfos": [{}, {}]}]}]}},
 }
 
 
@@ -209,6 +223,12 @@ def selftest():
     with tempfile.TemporaryDirectory() as tmp:
         result, payload = run(MOCK, tmp)
         files_ok = all((Path(tmp) / n).is_file() for n in ("对比结果.json", "对比摘要.md", "初审意见.md"))
+    with tempfile.TemporaryDirectory() as tmp:
+        ocr_file = Path(tmp) / "ocr.json"
+        ocr_file.write_text(json.dumps({"字段": {"姓名": "张三", "性别": "男", "出生日期": "1990-01-01",
+            "住址": "河南省某市某区某路8号3单元601室", "身份证号": "110101199001010011"}}, ensure_ascii=False), encoding="utf-8")
+        with_ocr, _ = run(MOCK, tmp, ocr_file)
+    ocr_rule = next((r for r in with_ocr["规则"] if r["编号"] == "C-影像-1"), {})
     rules = {r["编号"]: r for r in result["规则"]}
     status = lambda code: (rules.get(code) or {}).get("状态")
     bad_mock = dict(MOCK, relation={"code": "500", "data": None})
@@ -226,6 +246,8 @@ def selftest():
         ("影像同类合并、页数相加", payload["影像"]["分类数"] == 2 and payload["影像"]["总页数"] == 5),
         ("自付金额缺失不臆造", "self_pay" not in payload["规则输入"]),
         ("接口失败写进缺项", any(g["位置"] == "投被保人关系" for g in bad["缺项"])),
+        ("带 OCR 时身份证五项全一致", ocr_rule.get("状态") == "通过"),
+        ("性别按证件号推算", payload["规则输入"].get("gender") == "男" and gender_from_id("11010119900101002X") == "女"),
         ("职业只认代码、名称不猜", resolve_occupation("4030110") == "4030110" and resolve_occupation("餐厅服务人员") == ""),
     ]
     passed = 0
@@ -247,6 +269,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description="07 初审：接口包 → 规则打分")
     parser.add_argument("--input", help="接口原始响应包 JSON")
     parser.add_argument("--out", help="输出目录")
+    parser.add_argument("--ocr", help="影像OCR字段 JSON（可选，由 影像识别.py 生成）")
     parser.add_argument("--selftest", action="store_true")
     args = parser.parse_args(argv)
     if args.selftest:
@@ -255,7 +278,7 @@ def main(argv=None):
         parser.error("需要 --input 和 --out")
     try:
         bundle = CLI._load_json(Path(args.input))
-        result, _ = run(bundle, args.out)
+        result, _ = run(bundle, args.out, args.ocr)
     except Exception as exc:
         print("失败：%s" % exc, file=sys.stderr)
         return 1

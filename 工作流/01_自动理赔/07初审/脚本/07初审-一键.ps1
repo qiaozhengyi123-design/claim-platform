@@ -32,6 +32,9 @@ $ImgMjs = Join-Path $Base '07初审-采集影像.mjs'
 $BackMjs = Join-Path $Base '07初审-回列表.mjs'
 $ApiMjs = Join-Path $Base '接口拉取_只读.mjs'
 $ApiPy = Join-Path $Base '接口对比.py'
+$OcrScript = Join-Path $Base '影像识别.py'
+# 装了 rapidocr 的那个 python（010 反馈：C:\Users\qzy\Tools\rapidocr，DSH 自带 python 没有 rapidocr）。找不到就跳过 OCR
+$OcrPy = 'C:\Users\qzy\Tools\rapidocr\.venv\Scripts\python.exe'
 $Log = Join-Path $Base '班次运行日志.txt'
 $Alert = Join-Path $Root '管理调度\任务栏提醒.ps1'
 $env:PYTHONIOENCODING = 'utf-8'
@@ -123,12 +126,20 @@ function Do-ApiCompare([string]$no) {
     if ($got -ne $no) { return [pscustomobject]@{ ok = $false; msg = ('接口拉取失败 exit=' + $o.code + ' ' + $o.text.Trim()) } }
     $dir = Join-Path $Base ('原始\案件-' + $no)
     $bundle = Join-Path $dir ('接口包-' + $no + '.json')
-    $out = & $Py $ApiPy --input $bundle --out $dir 2>&1 | Out-String
+    $ocrArgs = @()
+    $ocrNote = ''
+    if (-not $SkipImages -and (Test-Path -LiteralPath $OcrPy)) {
+        $ocrOut = & $OcrPy $OcrScript --input $bundle --out $dir 2>&1 | Out-String
+        $ocrFile = Join-Path $dir ('影像OCR字段-' + $no + '.json')
+        if ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $ocrFile)) { $ocrArgs = @('--ocr', $ocrFile); $ocrNote = '；身份证 OCR 已核' }
+        else { $ocrNote = '；身份证 OCR 未取到（' + (($ocrOut -split "`n") | Select-Object -Last 1).Trim() + '）' }
+    } elseif (-not $SkipImages) { $ocrNote = '；未找到 OCR 环境，跳过身份证核对' }
+    $out = & $Py $ApiPy --input $bundle --out $dir @ocrArgs 2>&1 | Out-String
     $resPath = Join-Path $dir '对比结果.json'
     if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $resPath)) { return [pscustomobject]@{ ok = $false; msg = ('接口对比失败 ' + $out.Trim()) } }
     $r = Get-Content -LiteralPath $resPath -Raw -Encoding utf8 | ConvertFrom-Json
     $s = $r.统计
-    return [pscustomobject]@{ ok = $true; msg = ('接口路线 规则 {0}：命中 {1}、通过 {2}、待核 {3}、缺项 {4}；{5}' -f $s.规则总数, $s.命中, $s.通过, $s.待核, $s.缺项, ($o.text -replace '(?s).*API_OK=\S+\s*', '').Trim()); ruleTotal = $s.规则总数; hit = $s.命中; pass = $s.通过; pending = $s.待核; missing = $s.缺项; conclusion = $r.结论 }
+    return [pscustomobject]@{ ok = $true; msg = ('接口路线 规则 {0}：命中 {1}、通过 {2}、待核 {3}、缺项 {4}；{5}' -f $s.规则总数, $s.命中, $s.通过, $s.待核, $s.缺项, (($o.text -replace '(?s).*API_OK=\S+\s*', '').Trim() + $ocrNote)); ruleTotal = $s.规则总数; hit = $s.命中; pass = $s.通过; pending = $s.待核; missing = $s.缺项; conclusion = $r.结论 }
 }
 
 function Do-Case([string]$no) {
