@@ -130,9 +130,10 @@ function Do-ImageAI([string]$no) {
     $bundle = Join-Path $dir ('接口包-' + $no + '.json')
     $r = [ordered]@{ ok = $false; api = ''; note = @() }
     $o = Ego $ApiMjs
+    if ([regex]::Match($o.text, 'API_OK=(\S+)').Groups[1].Value -ne $no) { Start-Sleep -Seconds 3; $o = Ego $ApiMjs }   # 017 反馈：2/5 件没取到，再试一次
     $r.api = ($o.text -replace '(?s).*API_OK=', 'API_OK=').Trim()
     if ([regex]::Match($o.text, 'API_OK=(\S+)').Groups[1].Value -ne $no -or -not (Test-Path -LiteralPath $bundle)) {
-        $r.note += ('接口包未取到 exit=' + $o.code); return [pscustomobject]$r
+        $r.note += ('接口包未取到 exit=' + $o.code + ' ' + (($o.text -split "`n") | Where-Object { $_ -match 'NO_' } | Select-Object -Last 1)); return [pscustomobject]$r
     }
     $r.ok = $true
     if ($SkipImages) { return [pscustomobject]$r }

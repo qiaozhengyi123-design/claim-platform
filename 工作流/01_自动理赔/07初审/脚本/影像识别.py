@@ -29,7 +29,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import 单据规则  # noqa: E402
 
 DOC_CATEGORIES = ("费用", "事故", "病历", "诊断", "医疗", "补充")
-CLEAR_SCORE = 0.85   # 平均可信度低于这个、或几乎没字，就记看不清
+CLEAR_SCORE = 0.85
+DOC_SIDE = 1024      # 非费用类单据的 OCR 长边   # 平均可信度低于这个、或几乎没字，就记看不清
 
 ID_CATEGORY = "身份证明"     # 影像类别名包含这几个字就算
 MAX_SIDE = 1280              # 缩到长边 1280：010 反馈原图 1080×1920、18 秒/张，缩图提速
@@ -64,15 +65,15 @@ def fetch(url, timeout=30):
         return resp.read()
 
 
-def ocr_page(engine, data):
-    """返回（文字行, 平均可信度）。"""
+def ocr_page(engine, data, side=None):
+    """返回（文字行, 平均可信度）。side：缩到的长边像素，默认 MAX_SIDE。"""
     import cv2
     import numpy as np
     img = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
     if img is None:
         return [], 0.0
     h, w = img.shape[:2]
-    scale = MAX_SIDE / max(h, w)
+    scale = (side or MAX_SIDE) / max(h, w)
     if scale < 1:
         img = cv2.resize(img, (int(w * scale), int(h * scale)), interpolation=cv2.INTER_AREA)
     result = engine(img)
@@ -138,7 +139,8 @@ def run_docs(engine, bundle, out_dir, host, case_no, extra_pages=()):
         try:
             data = fetch(url)
             (img_dir / ("单据-%02d.jpg" % index)).write_bytes(data)
-            lines, score = ocr_page(engine, data)
+            # 017 反馈平均 14 秒/页、慢的 20 秒：病历/报告只要认类型和关键词，缩到 1024；费用类要抠金额，保持 1280
+            lines, score = ocr_page(engine, data, MAX_SIDE if "费用" in cat else DOC_SIDE)
             pages.append(page_record(index, cat, lines, score))
         except Exception as exc:
             pages.append({"序号": index, "类别": cat, "错误": str(exc)[:200]})

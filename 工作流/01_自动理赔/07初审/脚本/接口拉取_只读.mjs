@@ -66,6 +66,7 @@ if (typeof detail.cdp !== "function" || typeof detail.events !== "function") {
 const NEED = Object.values(WANT).filter((k) => k !== "policies");
 const bundle = { 采集时间: new Date().toISOString(), 来源: "详情页被动监听(CDP)" };
 
+const seenPaths = new Set();
 async function drain() {
   let evs = [];
   try { evs = await detail.events(); } catch { return; }
@@ -73,6 +74,8 @@ async function drain() {
   for (const e of evs) {
     if (!e || e.method !== "Network.responseReceived") continue;
     const url = String(e.params?.response?.url || "");
+    const m = url.match(/\/(aclaim|contract)\/[^?]*/);
+    if (m) seenPaths.add(m[0]);   // 只记路径，失败时打印出来排查
     const key = Object.entries(WANT).find(([path]) => url.includes(path))?.[1];
     if (!key || bundle[key]) continue;
     try {
@@ -108,7 +111,10 @@ for (let attempt = 1; attempt <= 2; attempt++) {
 
 const got = Object.values(WANT).filter((k) => bundle[k]);
 const lost = Object.values(WANT).filter((k) => !bundle[k]);
-if (!got.length) { console.log("NO_API_CAPTURED"); process.exit(5); }
+if (!got.length) {
+  console.log("NO_API_CAPTURED url=" + String(await detail.url().catch(() => "")).split("?")[0] + " seen=" + [...seenPaths].slice(0, 15).join(","));
+  process.exit(5);
+}
 
 const dir = BASE + "/原始/案件-" + CASE;
 await mkdir(dir, { recursive: true });

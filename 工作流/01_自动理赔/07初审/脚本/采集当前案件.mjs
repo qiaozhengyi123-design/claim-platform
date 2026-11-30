@@ -461,12 +461,20 @@ const kindInfo = await detail.evaluate(() => {
   const byLabel = (name) => items.find((i) => t(i.querySelector(".el-form-item__label")).replace(/[:：*]/g, "") === name);
   const req = byLabel("理赔类型");
   const checked = req ? [...req.querySelectorAll("input:checked")].map((e) => t(e.closest("label"))) : [];
+  // 017 反馈：5 件 cause 全空——字段多半不是输入框。依次试：勾选项、下拉已选文字、输入框值、整格文字
   const causeItem = byLabel("出险原因");
-  const inp = causeItem && causeItem.querySelector("input,textarea");
-  const cause = inp ? (inp.value || "") : t(causeItem && causeItem.querySelector(".el-form-item__content"));
-  return { checked, cause };
-}).catch(() => ({ checked: [], cause: "" }));
-const medicalKind = kindInfo.checked.some((x) => x.includes("医疗")) ? (String(kindInfo.cause).includes("意外") ? "意外伤害医疗" : "住院医疗") : "";
+  const box = causeItem && causeItem.querySelector(".el-form-item__content");
+  const picked = box ? [...box.querySelectorAll("input:checked")].map((e) => t(e.closest("label"))).filter(Boolean) : [];
+  const tags = box ? [...box.querySelectorAll(".el-select__tags-text,.el-tag")].map(t).filter(Boolean) : [];
+  const inp = box && box.querySelector("input:not([type=checkbox]):not([type=radio]),textarea");
+  const cause = picked.join("、") || tags.join("、") || (inp && inp.value) || t(box);
+  const causeShape = box ? box.innerHTML.replace(/>[^<]*</g, "><").replace(/\s+/g, " ").slice(0, 300) : "";
+  return { checked, cause, causeShape };
+}).catch(() => ({ checked: [], cause: "", causeShape: "" }));
+// 出险原因读不到时不下结论（之前读空就一律判住院医疗，门诊意外案也被要住院病历），交给规则引擎按病历推断
+const causeText = String(kindInfo.cause || "");
+const medicalKind = !kindInfo.checked.some((x) => x.includes("医疗")) || !causeText ? ""
+  : (causeText.includes("意外") ? "意外伤害医疗" : "住院医疗");
 
 const extra = {
   tool: "EgoLite native browser CLI", capturedAt: new Date().toISOString(), source: "读取当前案件（详情页客户信息区）",
@@ -479,6 +487,7 @@ const extra = {
   medical_kind: medicalKind,
   claim_checked: kindInfo.checked,
   accident_cause: kindInfo.cause,
+  accident_cause_shape: kindInfo.causeShape,   // 只有标签结构、不含文字，供排查字段长什么样
 };
 if (!medicalKind) extra.missing.push("申请责任（理赔类型/出险原因）未取到");
 if (!addressFull) extra.missing.push("地址全链路未取到");

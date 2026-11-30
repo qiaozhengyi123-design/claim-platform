@@ -58,6 +58,10 @@ checks.append(("户口本只有 1 页→待核（要首页+被保人页）", st(
 r = run(FEE + [{"类型": "入院记录"}], self_pay=6000)
 checks.append(("申请责任没取到：住了院且无受伤经过→按住院医疗查", "住院医疗" in r["C-材料-发票"].get("医疗类型", "")))
 
+r = E.compare({"规则输入": {"age": 30, "id_type": "身份证", "medical_kind": "住院医疗"},
+               "影像": {"分类明细": [{"分类": "事件1-费用类", "页数": 3}, {"分类": "事件1-事故证明", "页数": 7}]}})
+r = {x["编号"]: x for x in r["规则"]}
+checks.append(("没逐页识别时不判缺，改待核", st(r, "C-材料-住院病历") == "待核" and "没逐页识别" in r["C-材料-住院病历"]["说明"]))
 passed = 0
 for name, ok in checks:
     print(("  ✓ " if ok else "  ✗ ") + name)

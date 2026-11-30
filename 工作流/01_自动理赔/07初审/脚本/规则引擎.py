@@ -1162,6 +1162,10 @@ def compare(payload):
     def put(code, name, status, detail):
         if not has_images:
             status, detail = "待核", "无影像清单，无法核对：" + name
+        elif status == "命中" and not docs["页数"]:
+            # 017 反馈：接口包没取到时影像没逐页识别，只看分类名（如「事件1-事故证明」）认不出里面有没有病历，
+            # 判「缺」会误报，改待核
+            status, detail = "待核", detail + "（影像没逐页识别，只看了分类名，无法确认）"
         add(code, "材料", "材料齐全性-" + name, status, detail)
         if code == "C-材料-发票":
             rules[-1]["医疗类型"] = (kind or "未定") + kind_note
