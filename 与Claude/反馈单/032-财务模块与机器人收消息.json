@@ -1,0 +1,36 @@
+{
+  "任务号": "032-财务模块与机器人收消息",
+  "下发方": "Claude",
+  "执行方": "DSH",
+  "执行时间": "2026-12-01 21:46–22:05",
+  "R1_财务摸底": "**没做完**。内网首页有「财务平台」菜单，click 不展开（可能是 hover 型），hover 也没抓到子菜单（ego 空间当时没标签页、浏览器还被关了）。明天继续。",
+  "R2_机器人收消息": "**没做**（要用户发飞书，今晚没等到）。dry-run 已经确认 im.message.receive_v1 是 ready 状态（credentials/console_event_published/scopes_granted 全 ok），只差真收一条。",
+  "R3_能不能回复": "依赖 R2，未做",
+  "R4_本地Agent验收": {
+    "重启与巡检": "已完成：平台重启、主 DSH 巡检已去掉「平台消息」检查（改由平台叫后台 DSH）",
+    "待用户": "还没让用户在「本地 Agent」发两句有前后关系的话"
+  },
+  "R5_工作台新卡片": {
+    "台账路径": "已填 C:\\Users\\qzy\\Desktop\\新系统理赔登记.xlsx（b2 节点 ledger 字段）",
+    "卡片数字": "「1 件问题件还没通知」「今天 1 件有备注」",
+    "人工核对": "openpyxl 数台账：今天立案 11 件，其中 M 列有备注 **1 件**（嵩县/无有效险种）——**数字对得上**",
+    "WPS 占用": "能读（卡片拿到了数字，用户那边 WPS 开着也没报占用）",
+    "开关": "API 试过 on/off 正常（当前已关，见下）"
+  },
+  "重大发现_自动付款一直没成功": {
+    "现象": "从 21:10 到 22:00，每一轮都失败，records 12 条全是 ok=false，result 固定为：「Agent note: ego-browser cannot connect to the ego_cli bootstrap from the default agent sandbox. Retry with Full Access or run ego-browser outside the agent sandbox.」",
+    "已排查": [
+      "平台进程带了 DSH_* 环境变量（DSH_SHELL/DSH_SESSION_ID 等）→ 在 autopayRunOnce 的 spawn 里显式删掉这些变量，仍失败",
+      "ego lite 当时没在跑 → 已重新启动（ego.exe），手动跑同样的命令成功（自动登录→QUEUE_EMPTY）",
+      "平台 spawn 用了 shell:true + 参数里带引号（`\"${code}\"`），怀疑 Windows 下引号被 shell 二次处理成错误命令 → 待验证",
+      "平台由 程序\\自动理赔平台.exe 守护拉起（server.js 被杀会自动重启），所以换环境重启不生效，必须以它拉起的进程为准"
+    ],
+    "当前处置": "**已关闭自动付款（enabled=false）**，避免每 5 分钟失败刷记录；文件付完款还是能手跑 `资料确认-一键.ps1 -Mode pay -Max all`",
+    "建议": [
+      "把 spawn 的 shell:true 去掉（ego-browser 是 exe，不需要 shell），或改用 cmd /c 显式传参",
+      "或者在平台里改成调 资料确认-一键.ps1（走 powershell 子进程），跟 07初审 一样稳",
+      "临时替代：Windows 计划任务每 5 分钟跑一次 一键.ps1 -Mode pay -Max all"
+    ]
+  },
+  "提交": "ad4b6af 031..035 补丁；本反馈随仓库推送"
+}

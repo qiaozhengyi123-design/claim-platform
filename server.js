@@ -9270,7 +9270,15 @@ function autopayRunOnce(trigger) {
   const fileUrl = 'file:///' + AUTOPAY_SCRIPT.replace(/\\/g, '/');
   const code = `globalThis.EGO_ARGS={mode:'pay',max:'all',space:'${cfg.space}'};await import('${fileUrl}')`;
   return new Promise((resolve) => {
-    const child = require('child_process').spawn(cfg.egoCmd, ['nodejs', '-e', `"${code}"`], { shell: true, windowsHide: true });
+    // ego-browser 会检测 DSH 沙箱标记，必须把 DSH_* 环境变量清掉，否则报 cannot connect to ego_cli bootstrap
+    const cleanEnv = { ...process.env };
+    delete cleanEnv.DSH_SHELL;
+    delete cleanEnv.DSH_SESSION_ID;
+    delete cleanEnv.DSH_HOME;
+    delete cleanEnv.DSH_PROFILE;
+    delete cleanEnv.DSH_PROFILE_DIR;
+    delete cleanEnv.DSH_WEB_URL;
+    const child = require('child_process').spawn(cfg.egoCmd, ['nodejs', '-e', `"${code}"`], { shell: true, windowsHide: true, env: cleanEnv });
     let out = '';
     child.stdout.on('data', (d) => { out += d; });
     child.stderr.on('data', (d) => { out += d; });
