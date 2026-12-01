@@ -8309,14 +8309,12 @@ const NODE_TYPES = {
       const rows = Array.isArray(ctx.case.rows) ? ctx.case.rows : [];
       const contacts = bujianContacts(cfg.contacts);
       const days = Number(cfg.days) > 0 ? Number(cfg.days) : 5;
-      const sent = bujianSent();
       const groups = new Map();
       const problems = [];
       for (const r of rows) {
         const remark = String(r.remark || '').trim();
         if (!remark) continue;
         const key = bujianKey(r);
-        if (sent[key]) { problems.push(`第 ${r.row} 行 ${r.insured || ''}：${sent[key].slice(0, 10)} 已发过`); continue; }
         const org = String(r.org || '').trim();
         const hit = contacts.find(([k]) => org === k) || contacts.find(([k]) => org.includes(k) || (org && k.includes(org)));
         if (!hit) { problems.push(`第 ${r.row} 行：机构「${org || '空'}」没配联系人（在本节点里加一行 机构=姓名）`); continue; }
@@ -8359,7 +8357,6 @@ const NODE_TYPES = {
       if (!plan.messages.length) return { status: 'done', summary: '没有要发的' };
       const ids = new Map(bujianContacts(cfg.ids));
       const bin = bujianLarkCli(cfg.larkCli);
-      const sent = bujianSent();
       const ok = [];
       const failed = [];
       for (const m of plan.messages) {
@@ -8375,12 +8372,10 @@ const NODE_TYPES = {
         if (/230027/.test(out)) { failed.push(`${m.to}：飞书拒绝以本人身份发（230027，应用权限没开通），把「用谁的身份发」改成机器人，或找管理员开通`); continue; }
         if (r.status === 0 && !/"code"\s*:\s*[1-9]/.test(out)) {
           ok.push(m.to);
-          if (!cfg.dryRun) for (const k of m.keys) sent[k] = nowIso();
         } else {
           failed.push(`${m.to}：${(out || String(r.error || '')).replace(/\s+/g, ' ').slice(0, 160)}`);
         }
       }
-      if (!cfg.dryRun) bujianSaveSent(sent);
       ctx.vars.bujianResult = { ok, failed };
       return {
         status: failed.length ? 'warning' : 'done',

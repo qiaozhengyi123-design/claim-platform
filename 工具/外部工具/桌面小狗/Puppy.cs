@@ -725,10 +725,6 @@ public class Puppy : Window
 		if (this.expanded != value)
 		{
 			this.expanded = value;
-			if (value)
-			{
-				this.PlaySpin();
-			}
 			int revision = ++this.slideRevision;
 			this.edgeTab.Visibility = (value ? Visibility.Collapsed : Visibility.Visible);
 			double x = (value ? 0.0 : ((this.dockEdge == 0) ? (-base.Width) : ((this.dockEdge == 1) ? base.Width : 0.0)));
