@@ -8348,6 +8348,8 @@ const NODE_TYPES = {
     fields: [
       { key: 'ids', label: '姓名 → 飞书 open_id（每行 姓名=ou_xxx；任务单 021 登录后查到填这里）', type: 'textarea', default: '' },
       { key: 'larkCli', label: 'lark-cli 路径（留空自动找）', type: 'text', default: '' },
+      { key: 'copyToSelf', label: '发完抄送本人一条（默认开）', type: 'checkbox', default: true },
+      { key: 'copySelfId', label: '抄送对象 open_id（留空用 ids 里的「乔正一」）', type: 'text', default: '' },
       { key: 'dryRun', label: '只预演不真发（--dry-run）', type: 'checkbox', default: false },
       // 021 实测：用户身份发消息被 230027 拒（应用没开通/没发布），机器人身份能发（发送者显示应用名）
       { key: 'identity', label: '用谁的身份发', type: 'select', options: [{ value: 'bot', label: '机器人（应用名）' }, { value: 'user', label: '我本人（需管理员开通）' }], default: 'bot' },
@@ -8375,6 +8377,15 @@ const NODE_TYPES = {
         if (/230013/.test(out)) { failed.push(`${m.to}：机器人对该用户不可用（230013）——去开放平台把这个应用的「可用范围」加上他/他的部门，再发`); continue; }
         if (r.status === 0 && !/"code"\s*:\s*[1-9]/.test(out)) {
           ok.push(m.to);
+          // 抄送本人：让乔正一也能看到刚发出去的内容
+          const self = cfg.copyToSelf === false ? '' : (cfg.copySelfId || ids.get('乔正一') || '');
+          if (self && self !== id) {
+            const copyArgs = ['api', 'POST', '/open-apis/im/v1/messages', '--as', cfg.identity === 'user' ? 'user' : 'bot',
+              '--params', JSON.stringify({ receive_id_type: 'open_id' }),
+              '--data', JSON.stringify({ receive_id: self, msg_type: 'text', content: JSON.stringify({ text: `📤 已发给${m.to}：\n${m.text}` }) })];
+            if (cfg.dryRun) copyArgs.push('--dry-run');
+            spawnSync(bin, copyArgs, { encoding: 'utf8', timeout: 30000, windowsHide: true });
+          }
         } else {
           failed.push(`${m.to}：${(out || String(r.error || '')).replace(/\s+/g, ' ').slice(0, 160)}`);
         }
