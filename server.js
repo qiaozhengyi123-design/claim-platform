@@ -8351,6 +8351,8 @@ const NODE_TYPES = {
       { key: 'ids', label: '姓名 → 飞书 open_id（每行 姓名=ou_xxx；任务单 021 登录后查到填这里）', type: 'textarea', default: '' },
       { key: 'larkCli', label: 'lark-cli 路径（留空自动找）', type: 'text', default: '' },
       { key: 'dryRun', label: '只预演不真发（--dry-run）', type: 'checkbox', default: false },
+      // 021 实测：用户身份发消息被 230027 拒（应用没开通/没发布），机器人身份能发（发送者显示应用名）
+      { key: 'identity', label: '用谁的身份发', type: 'select', options: [{ value: 'bot', label: '机器人（应用名）' }, { value: 'user', label: '我本人（需管理员开通）' }], default: 'bot' },
     ],
     run(ctx, cfg) {
       const plan = ctx.vars.bujian || { messages: [] };
@@ -8364,12 +8366,13 @@ const NODE_TYPES = {
         const id = ids.get(m.to);
         if (!id) { failed.push(`${m.to}：没配 open_id（在「飞书发送」节点里加一行 ${m.to}=ou_xxx）`); continue; }
         if (!bin) { failed.push(`${m.to}：找不到 lark-cli（先按任务单 021 装好，或在节点里填路径）`); continue; }
-        const args = ['api', 'POST', '/open-apis/im/v1/messages', '--as', 'user',
+        const args = ['api', 'POST', '/open-apis/im/v1/messages', '--as', cfg.identity === 'user' ? 'user' : 'bot',
           '--params', JSON.stringify({ receive_id_type: 'open_id' }),
           '--data', JSON.stringify({ receive_id: id, msg_type: 'text', content: JSON.stringify({ text: m.text }) })];
         if (cfg.dryRun) args.push('--dry-run');
         const r = require('child_process').spawnSync(bin, args, { encoding: 'utf8', timeout: 30000, windowsHide: true });
         const out = String(r.stdout || '') + String(r.stderr || '');
+        if (/230027/.test(out)) { failed.push(`${m.to}：飞书拒绝以本人身份发（230027，应用权限没开通），把「用谁的身份发」改成机器人，或找管理员开通`); continue; }
         if (r.status === 0 && !/"code"\s*:\s*[1-9]/.test(out)) {
           ok.push(m.to);
           if (!cfg.dryRun) for (const k of m.keys) sent[k] = nowIso();
@@ -9174,7 +9177,7 @@ function bujianFlow() {
         { id: 'b1', type: 'start', title: '小狗双击', x: 80, y: 60, config: { note: '桌面小狗送来台账圈选的行' } },
         { id: 'b2', type: 'bujian_build', title: '拼补件通知', x: 400, y: 60, config: { contacts: '', days: 5 } },
         { id: 'b3', type: 'human_confirm', title: '小狗卡片确认', x: 720, y: 60, config: { title: '确认发送补件通知', note: '在小狗旁边的卡片里点「确认发送」', checklist: '收件人对不对\n内容对不对' } },
-        { id: 'b4', type: 'bujian_send', title: '飞书发送', x: 1040, y: 60, config: { ids: '', larkCli: '', dryRun: false } },
+        { id: 'b4', type: 'bujian_send', title: '飞书发送', x: 1040, y: 60, config: { ids: '', larkCli: '', dryRun: false, identity: 'bot' } },
         { id: 'b5', type: 'end', title: '结束', x: 1360, y: 60, config: { note: '补件通知发完' } },
       ],
       edges: [{ from: 'b1', to: 'b2' }, { from: 'b2', to: 'b3' }, { from: 'b3', to: 'b4' }, { from: 'b4', to: 'b5' }],
