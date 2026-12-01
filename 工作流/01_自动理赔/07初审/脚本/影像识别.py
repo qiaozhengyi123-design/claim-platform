@@ -114,6 +114,67 @@ def page_record(index, cat, lines, score):
     return {"序号": index, "类别": cat, "图片": "单据-%02d.jpg" % index, "可信度": round(score, 3), "识别": rec}
 
 
+def qr_decode(data):
+    """发票上的二维码（财政电子票据/医疗电子票据大多印着）：本机 OpenCV 解码，比认字可靠。解不出返回空串。"""
+    try:
+        import cv2
+        import numpy as np
+    except ImportError:
+        return ""
+    try:
+        img = cv2.imdecode(np.frombuffer(data, dtype=np.uint8), cv2.IMREAD_COLOR)
+        if img is None:
+            return ""
+        det = cv2.QRCodeDetector()
+        for scale in (1.0, 0.5, 2.0):   # 二维码太小/太大都试一下
+            im = img if scale == 1.0 else cv2.resize(img, None, fx=scale, fy=scale)
+            text, _, _ = det.detectAndDecode(im)
+            if text:
+                return text.strip()
+    except Exception:
+        return ""
+    return ""
+
+
+def parse_qr(text):
+    """从二维码内容里认出 金额 / 开票日期 / 票据号码。各省格式不一，只认得有把握的；认不出的字段不填。"""
+    out = {}
+    if not text:
+        return out
+    tokens = [t.strip() for t in re.split(r"[,，|;；\s&?=]+", text) if t.strip()]
+    money = [t for t in tokens if re.fullmatch(r"\d{1,7}\.\d{2}", t)]
+    if len(money) == 1:                       # 只有一个两位小数才当金额，多个就不猜
+        out["金额"] = float(money[0])
+    dates = [t for t in tokens if re.fullmatch(r"20\d{6}", t) or re.fullmatch(r"20\d{2}-\d{2}-\d{2}", t)]
+    if dates:
+        d = dates[0].replace("-", "")
+        out["开票日期"] = "%s-%s-%s" % (d[:4], d[4:6], d[6:8])
+    nums = [t for t in tokens if re.fullmatch(r"\d{8,12}", t) and t not in dates]
+    if nums:
+        out["票据号码"] = nums[-1] if len(nums) > 1 else nums[0]
+    return out
+
+
+def apply_qr(rec, qr_text):
+    """二维码结果并进发票识别：OCR 没抠到金额就用二维码的；两边都有且对不上就标出来待核。"""
+    if not qr_text:
+        return rec
+    rec["二维码"] = qr_text[:300]
+    q = parse_qr(qr_text)
+    if "金额" in q:
+        rec["二维码金额"] = q["金额"]
+        if not rec.get("金额合计"):
+            rec["金额合计"] = q["金额"]
+            rec["金额来源"] = "二维码"
+        elif abs(float(rec["金额合计"]) - q["金额"]) > 0.01:
+            rec["金额不一致"] = "认字 %.2f / 二维码 %.2f" % (float(rec["金额合计"]), q["金额"])
+    if q.get("票据号码") and not rec.get("发票号码"):
+        rec["发票号码"] = q["票据号码"]
+    if q.get("开票日期"):
+        rec["开票日期"] = q["开票日期"]
+    return rec
+
+
 def invoices_from(pages):
     rows = []
     for p in pages:
@@ -123,7 +184,8 @@ def invoices_from(pages):
         rows.append({"序号": len(rows) + 1, "发票号码": r.get("发票号码", ""), "收款单位": r.get("医院", ""),
                      "金额合计": r.get("金额合计", 0), "现金支付": r.get("现金支付", 0),
                      "个人账户支付": r.get("个人账户支付", 0), "统筹支付": r.get("统筹支付", 0),
-                     "住院": bool(r.get("住院")), "费用构成": r.get("费用构成", {}), "明细": r.get("明细", []), "来源图片": p["图片"]})
+                     "住院": bool(r.get("住院")), "费用构成": r.get("费用构成", {}), "明细": r.get("明细", []), "来源图片": p["图片"],
+                     "金额来源": r.get("金额来源", "认字"), "二维码金额": r.get("二维码金额"), "金额不一致": r.get("金额不一致", "")})
     return rows
 
 
@@ -141,7 +203,10 @@ def run_docs(engine, bundle, out_dir, host, case_no, extra_pages=()):
             (img_dir / ("单据-%02d.jpg" % index)).write_bytes(data)
             # 017 反馈平均 14 秒/页、慢的 20 秒：病历/报告只要认类型和关键词，缩到 1024；费用类要抠金额，保持 1280
             lines, score = ocr_page(engine, data, MAX_SIDE if "费用" in cat else DOC_SIDE)
-            pages.append(page_record(index, cat, lines, score))
+            rec = page_record(index, cat, lines, score)
+            if rec["识别"].get("类型") == "发票" or "费用" in cat:
+                apply_qr(rec["识别"], qr_decode(data))
+            pages.append(rec)
         except Exception as exc:
             pages.append({"序号": index, "类别": cat, "错误": str(exc)[:200]})
     out = Path(out_dir)
@@ -277,6 +342,12 @@ def selftest():
         ("住院发票带住院标记和统筹", invoices_from([page_record(5, "费用", ["住院收费票据", "现金支付：10.00", "个人账户支付：0", "医保统筹基金支付：90.00"], 0.95)])[0]["统筹支付"] == 90.0),
         ("单据类别挑费用/事故，不挑身份证明", [c for c, _ in doc_image_urls(bundle, "https://h")] == ["事件1-费用类"]),
         ("出生标签认丢也能取日期", parse_id_card(["1990年1月1日"]).get("出生日期") == "1990-01-01"),
+        ("二维码：逗号分隔认出金额日期号码", parse_qr("01,41060122,0012345678,128.50,20261120,abc123") == {"金额": 128.5, "开票日期": "2026-11-20", "票据号码": "0012345678"}),
+        ("二维码：网址参数也能认", parse_qr("https://pjcy.example.cn/check?code=41060122&no=0012345678&money=66.00&date=2026-11-02").get("金额") == 66.0),
+        ("二维码：多个金额不猜", "金额" not in parse_qr("1,10.00,20.00,20261101")),
+        ("二维码补上认字没抠到的金额", apply_qr({"类型": "发票"}, "01,41060122,0012345678,88.00,20261120")["金额来源"] == "二维码"),
+        ("二维码与认字对不上要标出", "金额不一致" in apply_qr({"类型": "发票", "金额合计": 80.0}, "01,41060122,0012345678,88.00,20261120")),
+        ("解不出二维码不报错", qr_decode(b"not an image") == ""),
     ]
     passed = 0
     for name, ok in checks:

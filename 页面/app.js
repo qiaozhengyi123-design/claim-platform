@@ -1255,7 +1255,7 @@
           <span class="wf-dot"></span>
           <span class="wf-row-title">${escapeHtml(it.title)}</span>
           <span class="wf-row-sum">${escapeHtml(it.summary || '')}</span>
-          ${it.level ? `<span class="wf-chip tone-${it.tone}">${escapeHtml(it.level)}</span>` : ''}
+          ${it.level ? `<span class="wf-chip tone-${it.tone}">${escapeHtml(it.level)}</span>` : ''}${it.reviewed ? `<span class="wf-chip ${it.reviewed === 'wrong' ? 'tone-bad' : 'tone-ok'}" title="你已复核">${it.reviewed === 'wrong' ? '你判：不对' : '你判：对'}</span>` : ''}
           <span class="wf-row-time">${escapeHtml(relTime(it.at))}</span>
         </div>`).join('') : `<div class="desk-empty">${icon('clock', 22, 1.5)}<span>${wf.kind === 'autopay' ? '还没付过件（没件的轮次不记）' : '还没有结果'}</span></div>`;
       $$('.wf-row', listBox).forEach((row) => {
@@ -1277,7 +1277,7 @@
       const warn = sec.items.filter((i) => i.tone === 'warn').length;
       return `<section class="dt-sec ${bad ? 'has-bad' : warn ? 'has-warn' : 'all-ok'}">
         <h3>${escapeHtml(sec.name)}<span>${bad ? `${bad} 项有问题` : warn ? `${warn} 项待核` : '全部正常'}</span></h3>
-        ${sec.items.map((i) => `<div class="dt-row tone-${i.tone}"><span class="wf-dot"></span>
+        ${sec.items.map((i) => `<div class="dt-row tone-${i.tone}" data-code="${escapeHtml(i.code || '')}" data-label="${escapeHtml(i.label || '')}" data-status="${escapeHtml(i.status || '')}"><span class="wf-dot"></span>
           <div><strong>${escapeHtml(i.label || '')}</strong>${i.value ? `<p>${escapeHtml(i.value)}</p>` : ''}</div>
           ${i.status ? `<span class="wf-chip tone-${i.tone}">${escapeHtml(i.status)}</span>` : ''}</div>`).join('') || '<p class="dt-none">无</p>'}
       </section>`;
@@ -1290,10 +1290,57 @@
       </section>` : '';
     openModal(`<div class="modal-head"><h2>${escapeHtml(d.title)}</h2><button class="modal-close" data-close>×</button></div>
       <div class="dt">
+        ${d.kind === 'chushen' ? `<div class="rv-bar" id="rvBar">
+          <span>你的复核：</span>
+          <button class="button small ${d.review && d.review.verdict === 'right' ? 'primary' : ''}" data-rv="right">结论对</button>
+          <button class="button small ${d.review && d.review.verdict === 'wrong' ? 'danger-btn' : ''}" data-rv="wrong">结论不对</button>
+          <span class="rv-tip">不对的话，点下面判错的那条规则，写上你的判断</span>
+          <textarea id="rvNote" rows="1" placeholder="补充一句（可不填）">${escapeHtml((d.review && d.review.note) || '')}</textarea>
+        </div>` : ''}
         <div class="dt-top"><span class="wf-chip big">${escapeHtml(d.level || '')}</span>${counts}</div>
         ${d.conclusion ? `<p class="dt-conc">${escapeHtml(d.conclusion)}</p>` : ''}
         ${sections}${images}
       </div>`, 'modal-wide');
+    if (d.kind === 'chushen') bindReview(d, wf);
+  }
+
+  // 复核：整件对/不对 + 点规则标“这条判错了”，存到平台并按天导出给 Claude
+  function bindReview(d, wf) {
+    const box = document.querySelector('.modal .dt');
+    if (!box) return;
+    const wrong = new Map(((d.review && d.review.wrong) || []).map((w) => [w.code || w.label, w]));
+    const paint = () => $$('.dt-row', box).forEach((row) => {
+      const w = wrong.get(row.dataset.code || row.dataset.label);
+      row.classList.toggle('rv-wrong', !!w);
+      let tag = row.querySelector('.rv-mine');
+      if (w && !tag) { tag = document.createElement('p'); tag.className = 'rv-mine'; row.children[1].appendChild(tag); }
+      if (tag) { if (w) tag.textContent = '你的判断：' + (w.mine || '这条判错了'); else tag.remove(); }
+    });
+    paint();
+    const save = async (verdict) => {
+      try {
+        await api('/api/review', { method: 'POST', body: JSON.stringify({ case: d.title, verdict, wrong: [...wrong.values()], note: $('#rvNote').value.trim() }) });
+        $$('[data-rv]', box).forEach((b) => b.classList.remove('primary', 'danger-btn'));
+        const btn = box.querySelector(`[data-rv="${verdict}"]`);
+        if (btn) btn.classList.add(verdict === 'wrong' ? 'danger-btn' : 'primary');
+        toast(verdict === 'wrong' ? '已记下：结论不对' : '已记下：结论对');
+        const row = document.querySelector(`.wf-row[data-key="${CSS.escape(d.title)}"]`);
+        if (row && deskOpen) openDeskResults(deskOpen);
+      } catch (e) { toast(e.message); }
+    };
+    $$('[data-rv]', box).forEach((b) => { b.onclick = () => save(b.dataset.rv); });
+    $$('.dt-row', box).forEach((row) => {
+      row.title = '点一下：标记这条判错了';
+      row.onclick = () => {
+        const key = row.dataset.code || row.dataset.label;
+        if (wrong.has(key)) { wrong.delete(key); paint(); save('wrong'); return; }
+        const mine = prompt(`「${row.dataset.label}」机器判的是「${row.dataset.status}」。你的判断是？`, '');
+        if (mine === null) return;
+        wrong.set(key, { code: row.dataset.code, label: row.dataset.label, machine: row.dataset.status, mine: mine.trim() || '这条判错了' });
+        paint();
+        save('wrong');
+      };
+    });
   }
 
   function showView(name) {

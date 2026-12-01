@@ -9257,6 +9257,20 @@ const autopayState = { running: false, lastAt: null, lastResult: '', lastErrorNo
 function autopayConfig() {
   return { enabled: true, intervalMin: 5, egoCmd: 'ego-browser', space: 'autopay-zlqr', ...readJson(AUTOPAY_CFG_FILE, {}) };
 }
+function autopayHandleResult(entry) {
+  // 计划任务每轮报上来的结果：记日志（没件的不记）、付了发飞书、出错一小时最多提醒一次
+  autopayState.lastAt = entry.at;
+  autopayState.lastResult = entry.result;
+  const paid = entry.paid || [];
+  if (paid.length || !entry.ok) autopayLog(entry);
+  if (paid.length) {
+    const sent = feishuToSelf(`💰 资料确认自动付款：付了 ${paid.length} 件\n${paid.join('\n')}`);
+    if (!sent.ok) autopayLog({ at: nowIso(), trigger: 'notify', ok: false, result: '飞书通知没发出去：' + sent.error, paid: [] });
+  } else if (!entry.ok && Date.now() - autopayState.lastErrorNotifiedAt > 60 * 60000) {
+    autopayState.lastErrorNotifiedAt = Date.now();
+    feishuToSelf(`⚠️ 资料确认自动付款出错（${String(entry.result || '').slice(0, 80)}），工作台里看详情；没付的件下一轮会接着付`);
+  }
+}
 function autopayLog(entry) {
   const list = readJson(AUTOPAY_LOG_FILE, []);
   list.push(entry);
@@ -9310,12 +9324,30 @@ function autopayRunOnce(trigger) {
 }
 function autopayTick() {
   const cfg = autopayConfig();
-  if (!cfg.enabled) return;
+  // 默认由计划任务「理赔-资料确认值守」跑（runner=schtasks），平台不自己 spawn；只有显式配置 runner=platform 才走旧路
+  if (!cfg.enabled || cfg.runner !== 'platform') return;
   const last = Date.parse(autopayState.lastAt || 0) || 0;
   if (Date.now() - last >= cfg.intervalMin * 60000 - 5000) autopayRunOnce('定时');
 }
 
 
+
+/* ---------------------------------------------------------------- 影子期复核（2026-12-01：用户逐件复核机器结论，攒成表给 Claude 改规则） */
+const REVIEW_FILE = path.join(DATA, '复核记录.json');
+const REVIEW_SHARE_DIR = path.join(ROOT, '与Claude', '复核');
+function reviewAll() { const v = readJson(REVIEW_FILE, {}); return v && typeof v === 'object' ? v : {}; }
+function reviewSave(caseNo, rec) {
+  const all = reviewAll();
+  all[caseNo] = { ...rec, case: caseNo, at: nowIso() };
+  writeJson(REVIEW_FILE, all);
+  // 按天导出一份到仓库（DSH 收工时提交），Claude 从这里读
+  try {
+    fs.mkdirSync(REVIEW_SHARE_DIR, { recursive: true });
+    const day = nowIso().slice(0, 10);
+    const today = Object.values(all).filter((r) => String(r.at).slice(0, 10) === day);
+    writeJson(path.join(REVIEW_SHARE_DIR, `复核-${day}.json`), { 日期: day, 件数: today.length, 结论不对: today.filter((r) => r.verdict === 'wrong').length, 记录: today });
+  } catch (e) { /* 导出失败不影响保存 */ }
+}
 /* ---------------------------------------------------------------- 工作台：所有工作流 → 最近结果 → 详情（2026-12-01 改版） */
 const CHUSHEN_BASE = process.env.CHUSHEN_BASE || 'C:\\Users\\qzy\\Desktop\\智能体平台总工作区\\保单层与理赔层信息对比';
 const STATUS_TONE = { 通过: 'ok', 命中: 'bad', 待核: 'warn', 缺项: 'muted' };
@@ -9422,12 +9454,14 @@ function chushenCounts(result) {
 }
 function deskResults(id) {
   if (id === 'chushen') {
+    const reviews = reviewAll();
     return chushenCaseDirs().slice(0, 60).map((d) => {
       const r = readJson(d.file, {});
       const c = chushenCounts(r);
       const tone = c.命中 ? 'bad' : (c.待核 || c.缺项) ? 'warn' : 'ok';
+      const rv = reviews[d.caseNo];
       return { key: d.caseNo, title: d.caseNo, at: new Date(d.mtime).toISOString(), tone, level: r.结论级别 || '',
-        summary: `命中 ${c.命中} · 待核 ${c.待核} · 通过 ${c.通过}`, counts: c };
+        summary: `命中 ${c.命中} · 待核 ${c.待核} · 通过 ${c.通过}`, counts: c, reviewed: rv ? rv.verdict : '' };
     });
   }
   if (id === 'autopay') {
@@ -9467,7 +9501,7 @@ function deskDetail(id, key) {
         return { n: p.序号, type: rec.类型 || (p.错误 ? '识别出错' : '未识别'), clear: rec.清晰 !== false && !p.错误, tone: bad ? 'bad' : 'ok', file: p.图片 || '' };
       });
     } catch (e) { /* 没有逐页识别 */ }
-    return { title: key, level: r.结论级别 || '', conclusion: r.结论 || '', counts: chushenCounts(r), sections, images };
+    return { title: key, kind: 'chushen', level: r.结论级别 || '', conclusion: r.结论 || '', counts: chushenCounts(r), sections, images, review: reviewAll()[key] || null };
   }
   if (id === 'autopay') {
     const e = readJson(AUTOPAY_LOG_FILE, []).find((x) => x.at === key);
@@ -9512,6 +9546,21 @@ function relayPrompt(id, textValue, withHistory, msgView) {
     '\n【这次的消息】\n' + textValue,
   ].join('\n');
 }
+const RELAY_LOG = path.join(DATA, '后台DSH日志.txt');
+function relayLogLine(msg) {
+  try {
+    fs.appendFileSync(RELAY_LOG, `[${nowIso()}] ${msg}\n`, 'utf8');
+    const st = fs.statSync(RELAY_LOG);
+    if (st.size > 2 * 1024 * 1024) fs.writeFileSync(RELAY_LOG, fs.readFileSync(RELAY_LOG, 'utf8').slice(-512 * 1024), 'utf8');
+  } catch (e) { /* 日志写不了不影响 */ }
+}
+function killTree(child) {
+  // DSH 会再起子进程（工具、MCP）；只杀父进程的话，子进程攥着输出管道，平台永远等不到结束
+  try {
+    if (process.platform === 'win32') require('child_process').spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true });
+    else child.kill('SIGKILL');
+  } catch (e) { /* 已结束 */ }
+}
 function relayRunOne(id) {
   return new Promise((resolve) => {
     const msg = readJson(path.join(DSH_INBOX, id + '.json'), {});
@@ -9519,22 +9568,33 @@ function relayRunOne(id) {
     const saved = readJson(RELAY_SESSION_FILE, {});
     const attempt = (sessionId, withHistory, retried) => {
       const settings = readSettings();
-      if (!findDshCommand() || !ensureDshHome()) return done('找不到 DSH 安装或 headless 配置：请在工作电脑上先打开一次 DSH。', true);
+      const dshCmd = findDshCommand();
+      relayLogLine(`${id} 开始：DSH=${dshCmd ? dshCmd.exe : '没找到'} home=${ensureDshHome() ? 'ok' : '没有'} session=${sessionId || '新'} key=${settings.key ? '有' : '空'}`);
+      if (!dshCmd || !ensureDshHome()) return done('找不到 DSH 安装或 headless 配置：请在工作电脑上先打开一次 DSH。', true);
+      if (!settings.key) return done('平台「接口设置」里没填 key，后台 DSH 用不了大模型。', true);
       const child = spawnDshChild(sessionId, settings);
       if (!child) return done('启动 DSH 失败', true);
-      let buffer = ''; let finalText = ''; const texts = []; let stderr = '';
-      const killer = setTimeout(() => { stderr += '\n超过 15 分钟没完成，已停止'; try { child.kill(); } catch (e) { /* 已结束 */ } }, 15 * 60000);
+      relayLogLine(`${id} 已启动 pid=${child.pid}`);
+      let buffer = ''; let finalText = ''; const texts = []; let stderr = ''; let ended = false;
+      const killer = setTimeout(() => { stderr += '\n超过 10 分钟没完成，已停止'; relayLogLine(`${id} 超时，杀进程树`); killTree(child); }, 10 * 60000);
       const handle = (line) => {
         let ev; try { ev = JSON.parse(line); } catch (e) { return; }
         if (ev.type === 'session' && ev.sessionId) writeJson(RELAY_SESSION_FILE, { sessionId: ev.sessionId, updatedAt: nowIso() });
         if (ev.type === 'text' && ev.text) texts.push(ev.text);
         if (ev.type === 'final' && ev.text) finalText = ev.text;
         if (ev.type === 'error' && ev.message) stderr += '\n' + ev.message;
+        if (ev.type && ev.type !== 'text') relayLogLine(`${id} 事件 ${ev.type}${ev.tool ? ' ' + ev.tool : ''}${ev.message ? ' ' + String(ev.message).slice(0, 200) : ''}`);
+        // 拿到最终回复就收工，不等子进程把管道全关掉
+        if (ev.type === 'final' && ev.text) setTimeout(() => { if (!ended) { relayLogLine(`${id} 已拿到回复，结束进程`); killTree(child); finishUp(0); } }, 1500);
       };
       child.stdout.on('data', (c) => { buffer += c.toString(); const lines = buffer.split(/\r?\n/); buffer = lines.pop() || ''; lines.forEach(handle); });
-      child.stderr.on('data', (c) => { stderr = (stderr + c.toString()).slice(-3000); });
-      child.on('error', (e) => { stderr += '\n' + String(e.message || e); });
-      child.on('close', (code) => {
+      child.stderr.on('data', (c) => { const t = c.toString(); stderr = (stderr + t).slice(-3000); relayLogLine(`${id} stderr ${t.trim().slice(0, 300)}`); });
+      child.on('error', (e) => { stderr += '\n' + String(e.message || e); relayLogLine(`${id} 启动出错 ${e.message || e}`); finishUp(-1); });
+      child.on('exit', (code) => { relayLogLine(`${id} 进程退出 code=${code}`); setTimeout(() => finishUp(code), 2000); });   // exit 后最多再等 2 秒读完输出
+      child.on('close', (code) => finishUp(code));
+      const finishUp = (code) => {
+        if (ended) return;
+        ended = true;
         clearTimeout(killer);
         if (buffer.trim()) handle(buffer);
         const answer = cleanModelText(finalText || texts.join(''));
@@ -9542,11 +9602,12 @@ function relayRunOne(id) {
         // 旧会话续不上（被清理/损坏）：换新会话、带上平台对话记录再来一次
         if (sessionId && !retried) { try { fs.rmSync(RELAY_SESSION_FILE, { force: true }); } catch (e) { /* ignore */ } return attempt('', true, true); }
         return done(`DSH 没有回复（退出码 ${code}）：${stderr.trim().slice(0, 300)}`, true);
-      });
+      };
       child.stdin.write(relayPrompt(id, msg.text || '', withHistory, msg.view || '') + '\n');
       child.stdin.end();
     };
     const done = (reply, failed) => {
+      relayLogLine(`${id} 回复${failed ? '（失败）' : ''}：${String(reply).slice(0, 200)}`);
       writeJson(path.join(DSH_INBOX, id + '-回复.json'), { reply: (failed ? '⚠️ ' : '') + reply, at: nowIso(), by: '平台后台 DSH' });
       if (failed) relayState.lastError = reply;
       resolve();
@@ -10468,6 +10529,14 @@ const server = http.createServer(async (req, res) => {
 
     // —— 工作台 ——
     if (pathname === '/api/desk' && req.method === 'GET') return sendJson(res, 200, { ok: true, workflows: deskWorkflows(url.searchParams.get('all') === '1') });
+
+    if (pathname === '/api/review' && req.method === 'POST') {
+      const body = await readBody(req);
+      const caseNo = String(body.case || '').trim();
+      if (!caseNo) return sendJson(res, 400, { ok: false, error: '缺立案号' });
+      reviewSave(caseNo, { verdict: body.verdict === 'wrong' ? 'wrong' : 'right', wrong: Array.isArray(body.wrong) ? body.wrong.slice(0, 50) : [], note: String(body.note || '').slice(0, 2000) });
+      return sendJson(res, 200, { ok: true });
+    }
     if (pathname === '/api/desk/layout' && req.method === 'POST') {
       const body = await readBody(req);
       const layout = deskLayout();
@@ -10495,7 +10564,9 @@ const server = http.createServer(async (req, res) => {
       const d = chushenCaseDirs().find((x) => x.caseNo === caseNo);
       // 只许取案件目录里的图片文件本身（不许带路径）
       if (!d || name !== path.basename(name) || !/\.(jpg|jpeg|png)$/i.test(name)) return sendJson(res, 404, { ok: false });
-      return serveFile(res, path.join(d.dir, name));
+      // 影像识别.py 把逐页图片存在 案件目录\影像\ 下；老结果可能直接在案件目录
+      const inSub = path.join(d.dir, '影像', name);
+      return serveFile(res, fs.existsSync(inSub) ? inSub : path.join(d.dir, name));
     }
 
     // —— 资料确认 · 自动付款 ——
@@ -10511,8 +10582,15 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, { ok: true, enabled: autopayConfig().enabled });
     }
     if (pathname === '/api/autopay/run' && req.method === 'POST') {
-      autopayRunOnce('手动');
-      return sendJson(res, 200, { ok: true, started: !autopayState.running || true });
+      if (autopayConfig().runner === 'platform') { autopayRunOnce('手动'); return sendJson(res, 200, { ok: true }); }
+      // 叫计划任务马上跑一轮（计划任务在系统里跑，不受平台沙箱影响）
+      const r = require('child_process').spawnSync('schtasks', ['/Run', '/TN', '理赔-资料确认值守'], { encoding: 'utf8', windowsHide: true });
+      return r.status === 0 ? sendJson(res, 200, { ok: true }) : sendJson(res, 500, { ok: false, error: '计划任务没注册或叫不起来：' + String(r.stdout || r.stderr || r.error || '').trim().slice(0, 120) });
+    }
+    if (pathname === '/api/autopay/report' && req.method === 'POST') {
+      const body = await readBody(req);
+      autopayHandleResult({ at: String(body.at || nowIso()), trigger: String(body.trigger || '计划任务'), ok: !!body.ok, result: String(body.result || '').slice(0, 300), paid: Array.isArray(body.paid) ? body.paid.map(String) : [] });
+      return sendJson(res, 200, { ok: true });
     }
 
     // —— 补件通知：桌面小狗调用 ——

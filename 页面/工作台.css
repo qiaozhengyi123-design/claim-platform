@@ -823,3 +823,13 @@ button, input, select, textarea { font: inherit; }
 .wf-stats { display: inline-flex; flex-wrap: wrap; gap: 6px; }
 .wf-foot { gap: 8px; }
 .wf-time { white-space: nowrap; }
+
+/* 复核（2026-12-01） */
+.rv-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 10px 12px; margin-bottom: 12px; background: #f5f8ff; border: 1px solid #dbe4ff; border-radius: 10px; }
+.rv-bar > span:first-child { font-weight: 700; color: #344054; }
+.rv-tip { color: #667085; font-size: 12px; }
+.rv-bar textarea { flex: 1 1 100%; border: 1px solid #d0d5dd; border-radius: 8px; padding: 6px 10px; font: inherit; resize: vertical; }
+.button.danger-btn, .button.small.danger-btn { background: #d92d20 !important; border-color: #d92d20 !important; color: #fff !important; }
+.dt-row { cursor: pointer; }
+.dt-row.rv-wrong { outline: 2px dashed #f04438; outline-offset: -2px; }
+.rv-mine { color: #b42318 !important; font-weight: 600; }
