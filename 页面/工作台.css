@@ -810,3 +810,16 @@ button, input, select, textarea { font: inherit; }
 .lib-tip { color: #98a2b3; font-size: 12px; margin: -6px 0 6px; }
 .lib-sub { font-size: 14px; color: #475467; margin: 18px 0 8px; }
 .tag.pin { background: #ecfdf3; color: #067647; margin-left: 6px; }
+
+/* 值守开关 + 彩色计数（2026-12-01） */
+.wf-switch { position: relative; display: inline-flex; align-items: center; width: 58px; height: 28px; border-radius: 999px; background: #d0d5dd; cursor: pointer; transition: background .2s ease; flex-shrink: 0; }
+.wf-switch[aria-checked="true"] { background: #12b76a; }
+.wf-switch-knob { position: absolute; top: 3px; left: 3px; width: 22px; height: 22px; border-radius: 50%; background: #fff; box-shadow: 0 1px 3px rgba(16, 24, 40, .25); transition: left .2s ease; }
+.wf-switch[aria-checked="true"] .wf-switch-knob { left: 33px; }
+.wf-switch-text { position: absolute; font-size: 12px; font-weight: 700; color: #fff; right: 9px; transition: all .2s ease; }
+.wf-switch[aria-checked="true"] .wf-switch-text { right: auto; left: 10px; }
+.wf-switch[aria-checked="false"] .wf-switch-text { color: #475467; }
+.wf-switch:focus-visible { outline: 2px solid #8da2fb; outline-offset: 2px; }
+.wf-stats { display: inline-flex; flex-wrap: wrap; gap: 6px; }
+.wf-foot { gap: 8px; }
+.wf-time { white-space: nowrap; }

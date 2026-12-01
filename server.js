@@ -8304,6 +8304,8 @@ const NODE_TYPES = {
     fields: [
       { key: 'contacts', label: '机构 → 飞书联系人（每行 机构=姓名；机构写一部分也能匹配）', type: 'textarea', default: '' },
       { key: 'days', label: '处理期限：立案日期往后几天', type: 'number', default: 5 },
+      { key: 'ledger', label: '台账文件路径（工作台据此统计还没通知的问题件）', type: 'text', default: '' },
+      { key: 'ledgerDays', label: '统计几天内立案的（1 = 只看今天）', type: 'number', default: 1 },
     ],
     run(ctx, cfg) {
       const rows = Array.isArray(ctx.case.rows) ? ctx.case.rows : [];
@@ -8377,6 +8379,8 @@ const NODE_TYPES = {
         if (/230013/.test(out)) { failed.push(`${m.to}：机器人对该用户不可用（230013）——去开放平台把这个应用的「可用范围」加上他/他的部门，再发`); continue; }
         if (r.status === 0 && !/"code"\s*:\s*[1-9]/.test(out)) {
           ok.push(m.to);
+          // 记下哪些台账行通知过：工作台「补件通知」卡片据此算还剩几件没通知（不拦重复发）
+          if (!cfg.dryRun) { const sentMap = bujianSent(); for (const k of m.keys || []) sentMap[k] = nowIso(); bujianSaveSent(sentMap); }
           // 记下 message_id，方便以后撤回（用户 2026-12-01 要求）
           try {
             const mid = (out.match(/"message_id"\s*:\s*"([^"]+)"/) || [])[1] || '';
@@ -9329,6 +9333,53 @@ function deskWorkflows(all) {
   list.sort((a, b) => rank(a.id) - rank(b.id));
   return all ? list : list.filter((w) => w.pinned);
 }
+
+/* 读台账统计：最近 N 天立案、M 列有备注、还没通知过的行（工作台「补件通知」卡片用） */
+const ledgerCache = { file: '', mtime: 0, rows: null };
+function readLedgerRows(file) {
+  const st = fs.statSync(file);
+  if (ledgerCache.file === file && ledgerCache.mtime === st.mtimeMs && ledgerCache.rows) return ledgerCache.rows;
+  const XLSX = require('xlsx');
+  const wb = XLSX.read(fs.readFileSync(file), { type: 'buffer', cellDates: false, cellText: true });
+  const sheet = wb.Sheets['立案台账'] || wb.Sheets[wb.SheetNames[0]];
+  const range = XLSX.utils.decode_range(sheet['!ref'] || 'A1:A1');
+  const cell = (c, r) => { const v = sheet[c + r]; return v ? String(v.w != null ? v.w : v.v).trim() : ''; };
+  if (!cell('E', 2).includes('被保人') || !cell('M', 2).includes('备注')) throw new Error('台账表头不对（第 2 行 E 应为被保人、M 应为备注）');
+  const rows = [];
+  for (let r = 3; r <= range.e.r + 1; r++) {
+    const remark = cell('M', r);
+    if (!remark) continue;
+    rows.push({ row: r, org: cell('C', r), insured: cell('E', r), date: cell('H', r), agent: cell('L', r), remark: remark.replace(/\r?\n/g, '；') });
+  }
+  Object.assign(ledgerCache, { file, mtime: st.mtimeMs, rows });
+  return rows;
+}
+function bujianLedgerStatus() {
+  const flow = loadFlows().find((f) => f.id === BUJIAN_FLOW_ID);
+  const node = flow && (flow.nodes || []).find((n) => n.type === 'bujian_build');
+  const cfg = (node && node.config) || {};
+  if (!cfg.ledger) return { error: '台账路径没配' };
+  const days = Number(cfg.ledgerDays) > 0 ? Number(cfg.ledgerDays) : 1;   // 用户 2026-12-01：默认只统计当天立案的
+  try {
+    const sent = bujianSent();
+    const today0 = new Date(); today0.setHours(0, 0, 0, 0);
+    const since = today0.getTime() - (days - 1) * 86400000;   // 按自然日算：1 = 今天 0 点以后
+    const recent = readLedgerRows(cfg.ledger).filter((r) => { const d = bujianDate(r.date); return d && d.getTime() >= since; });
+    const pending = recent.filter((r) => !sent[bujianKey(r)]);
+    return { pending: pending.length, total: recent.length, days };
+  } catch (e) {
+    return { error: /EBUSY|EPERM/.test(String(e.code || e.message)) ? '台账被占用，读不了' : '读台账失败：' + String(e.message || e).slice(0, 60) };
+  }
+}
+function chushenStats() {
+  // 初审结果分三类：通过（全绿）/ 待定（有待核、缺项）/ 补件（有命中）
+  const st = { 通过: 0, 待定: 0, 补件: 0 };
+  for (const d of chushenCaseDirs().slice(0, 60)) {
+    const c = chushenCounts(readJson(d.file, {}));
+    if (c.命中) st.补件++; else if (c.待核 || c.缺项) st.待定++; else st.通过++;
+  }
+  return [{ tone: 'ok', label: '通过 ' + st.通过 }, { tone: 'warn', label: '待定 ' + st.待定 }, { tone: 'bad', label: '补件 ' + st.补件 }];
+}
 function deskWorkflowsRaw() {
   const cases = chushenCaseDirs();
   const ap = autopayConfig();
@@ -9336,13 +9387,23 @@ function deskWorkflowsRaw() {
   const runs = [...RUNS.values()];
   const list = [
     { id: 'chushen', kind: 'chushen', name: '自动初审 · 保单层/理赔层对比', desc: '自动初审模块：页面采集 + 影像识别 + 规则判定', icon: 'shield', builtin: true,
-      lastAt: cases[0] ? new Date(cases[0].mtime).toISOString() : null, count: cases.length, badge: cases.length ? `${cases.length} 件` : '还没跑过' },
+      lastAt: cases[0] ? new Date(cases[0].mtime).toISOString() : null, count: cases.length, badge: cases.length ? '' : '等第一件', stats: cases.length ? chushenStats() : null },
     { id: 'autopay', kind: 'autopay', name: '资料确认 · 自动付款', desc: `每 ${ap.intervalMin} 分钟查一次，有件就付`, icon: 'clock', builtin: true,
-      lastAt: autopayState.lastAt || (apLog.length ? apLog[apLog.length - 1].at : null), badge: ap.enabled ? (autopayState.running ? '正在跑' : '自动中') : '已暂停', on: ap.enabled },
+      lastAt: autopayState.lastAt || (apLog.length ? apLog[apLog.length - 1].at : null), badge: ap.enabled ? (autopayState.running ? '正在跑' : '自动中') : '已暂停', on: ap.enabled, toggle: true },
   ];
   for (const f of loadFlows()) {
     const mine = runs.filter((r) => r.flowId === f.id).sort((a, b) => String(b.startedAt).localeCompare(String(a.startedAt)));
-    list.push({ id: f.id, kind: 'flow', name: f.name || '未命名流程', desc: f.desc || '', icon: 'flow', lastAt: mine[0] ? mine[0].startedAt : null, badge: mine.length ? `${mine.length} 次运行` : '还没运行过' });
+    const item = { id: f.id, kind: 'flow', name: f.name || '未命名流程', desc: f.desc || '', icon: 'flow', lastAt: mine[0] ? mine[0].startedAt : null, badge: mine.length ? `${mine.length} 次运行` : '' };
+    if (f.id === BUJIAN_FLOW_ID) {
+      const lg = bujianLedgerStatus();
+      item.badge = '';
+      item.stats = lg.error ? [{ tone: 'muted', label: lg.error }]
+        : [{ tone: lg.pending ? 'bad' : 'ok', label: lg.pending ? `${lg.pending} 件问题件还没通知` : '问题件都通知了' }, { tone: 'muted', label: `${lg.days === 1 ? '今天' : `近 ${lg.days} 天`} ${lg.total} 件有备注` }];
+    } else if (/初审/.test(f.name || '') && cases.length) {
+      item.badge = '';
+      item.stats = chushenStats();
+    }
+    list.push(item);
   }
   return list;
 }

@@ -1137,8 +1137,18 @@
         <span class="wf-icon">${icon(wf.kind === 'chushen' ? 'shield' : wf.kind === 'autopay' ? 'clock' : 'layers', 20)}</span>
         <span class="wf-name">${escapeHtml(wf.name)}</span>
         <span class="wf-desc">${escapeHtml(wf.desc || '')}</span>
-        <span class="wf-foot"><span class="wf-badge ${wf.on === false ? 'off' : ''}">${escapeHtml(wf.badge || '')}</span>${wf.lastAt ? `<span>${escapeHtml(relTime(wf.lastAt))}</span>` : ''}</span>
+        <span class="wf-foot">${deskFoot(wf)}${wf.lastAt ? `<span class="wf-time">${escapeHtml(relTime(wf.lastAt))}</span>` : ''}</span>
       </button>`).join('') || `<div class="desk-empty">${icon('layers', 22, 1.5)}<span>工作台是空的：到「工作流库」里右键一个工作流 →「添加到工作台」</span></div>`;
+    $$('.wf-switch', grid).forEach((sw) => {
+      sw.onclick = async (event) => {
+        event.stopPropagation();
+        const on = sw.getAttribute('aria-checked') !== 'true';
+        sw.setAttribute('aria-checked', String(on));   // 先动起来，再保存
+        sw.querySelector('.wf-switch-text').textContent = on ? '开' : '关';
+        try { await api('/api/autopay', { method: 'POST', body: JSON.stringify({ enabled: on }) }); toast(on ? '值守已打开：每 5 分钟查一次' : '值守已关闭'); }
+        catch (error) { toast(error.message); sw.setAttribute('aria-checked', String(!on)); }
+      };
+    });
     $$('.wf-card', grid).forEach((btn) => {
       const wf = list.find((w) => w.id === btn.dataset.wf);
       btn.onclick = () => openDeskResults(wf);
@@ -1148,7 +1158,7 @@
     if (deskSortable) { deskSortable.destroy(); deskSortable = null; }
     if (window.Sortable && list.length > 1) {
       deskSortable = window.Sortable.create(grid, {
-        animation: 160, draggable: '.wf-card', ghostClass: 'wf-ghost', chosenClass: 'wf-chosen', forceFallback: true, fallbackTolerance: 6,
+        animation: 160, draggable: '.wf-card', filter: '.wf-switch', preventOnFilter: false, ghostClass: 'wf-ghost', chosenClass: 'wf-chosen', forceFallback: true, fallbackTolerance: 6,
         onEnd: async () => {
           const order = $$('.wf-card', grid).map((el) => el.dataset.wf);
           try { await api('/api/desk/layout', { method: 'POST', body: JSON.stringify({ order }) }); } catch (error) { toast(error.message); }
@@ -1159,6 +1169,15 @@
       const again = list.find((w) => w.id === deskOpen.id);
       if (again) openDeskResults(again); else closeDeskResults();
     }
+  }
+
+  // 卡片左下角：值守类是开关；有统计的显示彩色计数；其余显示简短状态（没有就空着）
+  function deskFoot(wf) {
+    if (wf.toggle) {
+      return `<span class="wf-switch" role="switch" tabindex="0" aria-checked="${wf.on ? 'true' : 'false'}" title="值守开关"><span class="wf-switch-text">${wf.on ? '开' : '关'}</span><span class="wf-switch-knob"></span></span>`;
+    }
+    if (wf.stats && wf.stats.length) return `<span class="wf-stats">${wf.stats.map((x) => `<span class="wf-chip tone-${x.tone}">${escapeHtml(x.label)}</span>`).join('')}</span>`;
+    return wf.badge ? `<span class="wf-badge">${escapeHtml(wf.badge)}</span>` : '<span></span>';
   }
 
   // 工作台卡片右键：只放跟这张卡有关的操作
@@ -1206,7 +1225,7 @@
     $('#deskFlows').classList.add('hidden');
     box.classList.remove('hidden');
     const actions = wf.kind === 'autopay'
-      ? `<button class="button" data-act="toggle">${wf.on ? '暂停自动' : '开启自动'}</button><button class="button primary" data-act="run">立即跑一次</button>`
+      ? `<button class="button primary" data-act="run">立即跑一次</button>`
       : wf.kind === 'flow' ? `<button class="button" data-act="edit">打开流程</button>` : '';
     box.innerHTML = `<header class="wf-head" title="再点一下收起，回到工作流列表">
         <span class="wf-back">${icon('arrow-right', 16)}</span>
