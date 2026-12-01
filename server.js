@@ -8367,9 +8367,12 @@ const NODE_TYPES = {
           '--params', JSON.stringify({ receive_id_type: 'open_id' }),
           '--data', JSON.stringify({ receive_id: id, msg_type: 'text', content: JSON.stringify({ text: m.text }) })];
         if (cfg.dryRun) args.push('--dry-run');
-        const r = require('child_process').spawnSync(bin, args, { encoding: 'utf8', timeout: 30000, windowsHide: true });
+        // 只发一次：lark-cli 的 DPoP 报错时消息可能已经发出去了，重试会造成重复发送
+        const { spawnSync } = require('child_process');
+        const r = spawnSync(bin, args, { encoding: 'utf8', timeout: 30000, windowsHide: true });
         const out = String(r.stdout || '') + String(r.stderr || '');
         if (/230027/.test(out)) { failed.push(`${m.to}：飞书拒绝以本人身份发（230027，应用权限没开通），把「用谁的身份发」改成机器人，或找管理员开通`); continue; }
+        if (/230013/.test(out)) { failed.push(`${m.to}：机器人对该用户不可用（230013）——去开放平台把这个应用的「可用范围」加上他/他的部门，再发`); continue; }
         if (r.status === 0 && !/"code"\s*:\s*[1-9]/.test(out)) {
           ok.push(m.to);
         } else {
