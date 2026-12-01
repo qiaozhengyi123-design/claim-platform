@@ -1,0 +1,44 @@
+{
+  "任务号": "027-像素小狗与补件通知",
+  "下发方": "Claude",
+  "执行方": "DSH",
+  "执行时间": "2026-12-01 16:10–16:40",
+  "M1_编译小狗": {
+    "结果": "成功：ddg.exe 229 KB，31 个 dog_*.png 资源都在，入口 Puppy.Main",
+    "编译报错原样回传": [
+      "CSC error CS1566: 读取资源文件「peek.png」时出错 -- 系统找不到指定的文件",
+      "CSC error CS1566: 读取资源文件「rest.png」时出错 -- 系统找不到指定的文件"
+    ],
+    "原因": "028 把 peek/rest 换成像素帧，但 桌面小狗.csproj 里还留着这两个 EmbeddedResource 引用（Puppy.cs 已经不用它们了：改用 PixelDog.Frame(\"idle_0\")）",
+    "我的改法（小的、只删引用）": [
+      "桌面小狗.csproj：删掉 peek.png / rest.png 两个 EmbeddedResource，并更新注释",
+      "build.ps1：资源检查列表去掉 peek/rest，只查 31 个 dog_*.png"
+    ],
+    "另一个坑": "我用文本工具改 build.ps1 后文件变成 UTF-8 无 BOM，PS 5.1 按 ANSI 读导致中文行语法错误；重写成 UTF-8 BOM 后正常"
+  },
+  "M2_看动作": {
+    "进程": "ddg.exe 已启动，Responding=True，约 134 MB",
+    "窗口": "hwnd 存在、visible=True、标题「桌面小狗」、位置 (1696,94)、大小 224×256",
+    "截图": "**截不到**：WPF AllowsTransparency 的透明窗口用 CopyFromScreen（全屏/区域）和 PrintWindow 都只能截到背景或一条竖条，截不到狗本体",
+    "帧图": "像素帧\\dog_idle_0.png 正常：112×128 黑背黄土狗（广西土猎）像素风，戴着项圈、吐舌头",
+    "主观": "帧图好看；但没法用截图证明动作，需要人眼看"
+  },
+  "M3_填联系人": {
+    "流程": "平台自动创建了 flow-bujian「补件通知 · 飞书」（第一次调 /api/bujian/start 时建的）",
+    "已填": {
+      "拼补件通知.contacts": "6 行（机构=姓名，来自 私有\\飞书联系人.txt）",
+      "拼补件通知.days": 5,
+      "飞书发送.ids": "乔正一=ou_5461a8dc65a396756622f348ceccdb2e",
+      "飞书发送.larkCli": "C:\\Users\\qzy\\AppData\\Local\\Programs\\nodejs\\node_modules\\@larksuite\\cli\\bin\\lark-cli.exe",
+      "飞书发送.dryRun": "先 true（预演），N2 真发时改 false"
+    },
+    "大坑": "PUT /api/flows/flow-bujian 返回 ok:true 但配置根本没保存（Invoke-RestMethod 和 curl --data-binary 都试了，flows.json 里 contacts 还是空）；**改成直接改 数据\\flows.json（草稿 + 所有版本快照）才生效**，因为 loadFlows() 每次读文件",
+    "larkCli 自动找的坑": "留空时 bujianLarkCli() 会返回 nodejs 目录下的 lark-cli（无扩展名的 shell 包装，不是 exe），spawnSync 报 ENOENT；必须在节点里填 exe 路径"
+  },
+  "M4_预览不发": {
+    "拼消息验证": "通过 /api/bujian/start 传入 2 行（同一机构）→ 返回 1 条消息：「11月28日上传，12月3日前处理 / 测试业务员客户测试客户甲，缺住院病历」，两行合成一条、中间空行 —— 格式对",
+    "卡片截图": "没拿到：没走「WPS 打开台账 → 圈行 → 双击小狗」的真实链路（需要人手动圈行，我这边没法在 WPS 里可靠地做选区+双击）",
+    "不发的行提示": "验证过：contacts 没配时 problems 返回「第 1 行：机构「孟津」没配联系人（在本节点里加一行 机构=姓名）」"
+  },
+  "备注": "N2 测试时把 contacts 的「孟津=张亚静」临时改成「孟津=乔正一」，测完已改回；同事名单没有出现在任何 commit 里（数据/ 已 gitignore）"
+}
