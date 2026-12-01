@@ -13,9 +13,13 @@ import { writeFile, appendFile, mkdir } from "node:fs/promises";
 
 const LIST_URL = "https://core.minshenglife.com/doradoClaim/weChatClaimsPay/weChatClaimsPayConfirm";
 const OUT_DIR = "C:/Users/qzy/Desktop/智能体平台总工作区/资料确认";
-const MODE = String(process.env.EGO_MODE || "看").trim();
+const MODE_RAW = String(process.env.EGO_MODE || "看").trim();
+// 中文通过 PowerShell 传给子进程会乱码，这里同时支持英文别名：view=看 claim=领 pay=付
+const MODE = ({ view: "看", claim: "领", pay: "付" })[MODE_RAW] || MODE_RAW;
 const MAX = String(process.env.EGO_MAX || "1").trim() === "all" ? 9999 : Math.max(1, parseInt(process.env.EGO_MAX || "1", 10) || 1);
-const PAY_RE = /付款确认|确认付款|支付确认|确认支付/;          // 底部按钮
+const PAY_RE = /付款确认|确认付款|支付确认|确认支付/;          // 付款确认（025 实测：详情页没这个按钮）
+const AGREE_RE = /^原件与微信申请一致$/;                        // 025 实测流程：先点这个
+const OK_RE = /^确定$/;                                          // 再点这个
 const YES_RE = /^(是|确定|确认)$/;                              // 弹窗确认键
 const BAD_RE = /失败|错误|异常|不能|不允许|未通过|超时/;         // 弹窗/提示里出现就停
 const log = (...a) => console.log("[资料确认]", ...a);
@@ -130,7 +134,8 @@ while (done < (MODE === "看" ? 1 : MAX)) {
   await page.waitForTimeout(2500);
   const opened = await page.evaluate(() => window.__opened);
   const listUrl = page.url();
-  if (opened) { step("新窗口地址", opened.slice(0, 200)); await page.goto(new URL(opened, listUrl).href, { timeout: 90000 }).catch(() => {}); await page.waitForTimeout(3000); }
+  const base = "https://core.minshenglife.com";
+  if (opened) { step("新窗口地址", opened.slice(0, 200)); const target = opened.startsWith("http") ? opened : base + opened; await page.goto(target, { timeout: 90000 }).catch(() => {}); await page.waitForTimeout(3000); }
   // 弹出层（el-dialog）或整页：拉到底，列出所有按钮
   const view = await page.evaluate(() => {
     const vis = (e) => !!(e.offsetWidth || e.offsetHeight);
@@ -145,14 +150,24 @@ while (done < (MODE === "看" ? 1 : MAX)) {
   step("打开后 " + caseNo, view);
   if (MODE === "看") break;
 
-  const pay = await clickText(PAY_RE, view.inDialog ? ".el-dialog__wrapper:not([style*='display: none'])" : "");
-  if (!pay) await finish(5, "PAY_BUTTON_NOT_FOUND " + caseNo);
-  await page.waitForTimeout(1200);
+  // 025 实测（用户确认）：详情页没有「付款确认」按钮，实际流程是点「原件与微信申请一致」，再点「确定」
+  const scope = view.inDialog ? ".el-dialog__wrapper:not([style*='display: none'])" : "";
+  const agree = await clickText(AGREE_RE, scope);
+  if (!agree) await finish(5, "AGREE_BUTTON_NOT_FOUND " + caseNo);
+  await page.waitForTimeout(1500);
   const boxText = await page.evaluate(() => { const m = [...document.querySelectorAll(".el-message-box")].find((e) => e.offsetWidth); return m ? m.innerText.replace(/\s+/g, " ") : ""; });
   step("弹窗 " + caseNo, boxText);
-  if (!boxText || BAD_RE.test(boxText)) await finish(6, "CONFIRM_BOX_UNEXPECTED " + caseNo);
-  await clickText(YES_RE, ".el-message-box");
+  if (boxText) {
+    if (BAD_RE.test(boxText)) await finish(6, "CONFIRM_BOX_UNEXPECTED " + caseNo);
+    await clickText(YES_RE, ".el-message-box");
+    await page.waitForTimeout(1500);
+  }
+  const ok = await clickText(OK_RE, scope);
+  if (!ok) await finish(5, "OK_BUTTON_NOT_FOUND " + caseNo);
   await page.waitForTimeout(2500);
+  const boxText2 = await page.evaluate(() => { const m = [...document.querySelectorAll(".el-message-box")].find((e) => e.offsetWidth); return m ? m.innerText.replace(/\s+/g, " ") : ""; });
+  if (boxText2) { step("弹窗2 " + caseNo, boxText2); await clickText(YES_RE, ".el-message-box"); await page.waitForTimeout(2000); }
+  const pay = agree + "+" + ok;
   const toast = await page.evaluate(() => [...document.querySelectorAll(".el-message,.el-notification")].map((e) => e.innerText.replace(/\s+/g, " ")).join(" | "));
   await appendFile(ledger, [new Date().toISOString(), caseNo, pay, boxText, toast].map((x) => '"' + String(x).replace(/"/g, "'") + '"').join(",") + "\n", "utf8");
   step("提示 " + caseNo, toast);
