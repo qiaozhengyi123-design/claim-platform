@@ -457,35 +457,51 @@ await writeFile(DIR + "/Ego-07-真实-" + caseNo + ".json", JSON.stringify(real,
 // 申请责任：与 采集保单资料.py 同一口径——理赔类型勾了「医疗」时，出险原因含「意外」为意外伤害医疗，否则住院医疗
 const kindInfo = await detail.evaluate(() => {
   const t = (e) => ((e && (e.innerText || e.textContent)) || "").replace(/\s+/g, "").trim();
-  const items = [...document.querySelectorAll(".el-form-item")];
-  const byLabel = (name) => items.find((i) => t(i.querySelector(".el-form-item__label")).replace(/[:：*]/g, "") === name);
-  const req = byLabel("理赔类型");
-  const checked = req ? [...req.querySelectorAll("input:checked")].map((e) => t(e.closest("label"))) : [];
-  // 017 反馈：5 件 cause 全空——字段多半不是输入框。依次试：勾选项、下拉已选文字、输入框值、整格文字
-  const causeItem = byLabel("出险原因");
-  const box = causeItem && causeItem.querySelector(".el-form-item__content");
-  const picked = box ? [...box.querySelectorAll("input:checked")].map((e) => t(e.closest("label"))).filter(Boolean) : [];
-  const tags = box ? [...box.querySelectorAll(".el-select__tags-text,.el-tag")].map(t).filter(Boolean) : [];
-  // 019 反馈：读整格文字会把原生下拉框的全部选项读进来（「1--疾病2--意外9--非意外…」），5 件全误判意外。
-  // 原生下拉只取选中那一项；不再用整格文字兜底
-  const sel = box && box.querySelector("select");
-  const selText = sel && sel.selectedIndex >= 0 && sel.options[sel.selectedIndex] ? (sel.options[sel.selectedIndex].text || "") : "";
-  const inp = box && box.querySelector("input:not([type=checkbox]):not([type=radio]),textarea");
-  // 020 反馈：实际是 element-ui 的 el-select，只读输入框里没字。从 Vue 组件实例拿选中项：selectedLabel，没有就拿 value 去选项里对
-  const vm = box && box.querySelector(".el-select") && box.querySelector(".el-select").__vue__;
-  let vueText = "";
-  if (vm) {
-    const vals = [].concat(vm.value == null ? [] : vm.value);
-    const opts = vm.options || vm.cachedOptions || [];
-    vueText = (typeof vm.selectedLabel === "string" && vm.selectedLabel) ||
-      vals.map((v) => { const o = opts.find((x) => x.value === v); return o ? String(o.currentLabel || o.label || "") : ""; }).filter(Boolean).join("、");
+  const vis = (e) => { const r = e.getBoundingClientRect(); return !!(e.offsetWidth || e.offsetHeight || r.width || r.height); };
+  // 025 反馈（用户口述）：出险原因在理赔层、医院名字下面，且要「点一下事件表序号 1 那行、选中事件」才带值。
+  // 先点选事件表第一行，再读出险原因。
+  const tables = [...document.querySelectorAll(".el-table")].filter(vis);
+  const evt = tables.find((tb) => {
+    const heads = [...tb.querySelectorAll(".el-table__header th")].map(t).join(",");
+    return heads.includes("事件号") || heads.includes("事件,") || heads.includes(",事件");
+  });
+  const evtRow = evt && evt.querySelectorAll(".el-table__body tbody tr")[0];
+  if (evtRow) {
+    const td = evtRow.querySelector("td");
+    if (td) td.click();
+    evtRow.click();
   }
-  let cause = picked.join("、") || tags.join("、") || vueText || t({ innerText: selText }) || (inp && inp.value) || "";
-  if ((cause.match(/\d+\s*--/g) || []).length > 1) cause = "";   // 读到的是选项列表不是选中值，宁可当没读到
-  const causeShape = box ? box.innerHTML.replace(/>[^<]*</g, "><").replace(/\s+/g, " ").slice(0, 300) : "";
-  const causeVue = vm ? { value: vm.value, options: (vm.options || []).length } : null;   // 排查用：选中值是代码不是客户信息
-  return { checked, cause, causeShape, causeVue };
-}).catch(() => ({ checked: [], cause: "", causeShape: "", causeVue: null }));
+  return new Promise((resolve) => setTimeout(() => {
+    const items = [...document.querySelectorAll(".el-form-item")];
+    const byLabel = (name) => items.find((i) => t(i.querySelector(".el-form-item__label")).replace(/[:：*]/g, "") === name);
+    const req = byLabel("理赔类型");
+    const checked = req ? [...req.querySelectorAll("input:checked")].map((e) => t(e.closest("label"))) : [];
+    // 017 反馈：5 件 cause 全空——字段多半不是输入框。依次试：勾选项、下拉已选文字、输入框值、整格文字
+    const causeItem = byLabel("出险原因");
+    const box = causeItem && causeItem.querySelector(".el-form-item__content");
+    const picked = box ? [...box.querySelectorAll("input:checked")].map((e) => t(e.closest("label"))).filter(Boolean) : [];
+    const tags = box ? [...box.querySelectorAll(".el-select__tags-text,.el-tag")].map(t).filter(Boolean) : [];
+    // 019 反馈：读整格文字会把原生下拉框的全部选项读进来（「1--疾病2--意外9--非意外…」），5 件全误判意外。
+    // 原生下拉只取选中那一项；不再用整格文字兜底
+    const sel = box && box.querySelector("select");
+    const selText = sel && sel.selectedIndex >= 0 && sel.options[sel.selectedIndex] ? (sel.options[sel.selectedIndex].text || "") : "";
+    const inp = box && box.querySelector("input:not([type=checkbox]):not([type=radio]),textarea");
+    // 020 反馈：实际是 element-ui 的 el-select，只读输入框里没字。从 Vue 组件实例拿选中项：selectedLabel，没有就拿 value 去选项里对
+    const vm = box && box.querySelector(".el-select") && box.querySelector(".el-select").__vue__;
+    let vueText = "";
+    if (vm) {
+      const vals = [].concat(vm.value == null ? [] : vm.value);
+      const opts = vm.options || vm.cachedOptions || [];
+      vueText = (typeof vm.selectedLabel === "string" && vm.selectedLabel) ||
+        vals.map((v) => { const o = opts.find((x) => x.value === v); return o ? String(o.currentLabel || o.label || "") : ""; }).filter(Boolean).join("、");
+    }
+    let cause = picked.join("、") || tags.join("、") || vueText || t({ innerText: selText }) || (inp && inp.value) || "";
+    if ((cause.match(/\d+\s*--/g) || []).length > 1) cause = "";   // 读到的是选项列表不是选中值，宁可当没读到
+    const causeShape = box ? box.innerHTML.replace(/>[^<]*</g, "><").replace(/\s+/g, " ").slice(0, 300) : "";
+    const causeVue = vm ? { value: vm.value, options: (vm.options || []).length } : null;   // 排查用：选中值是代码不是客户信息
+    resolve({ checked, cause, causeShape, causeVue, eventClicked: !!evtRow });
+  }, 1200));
+}).catch(() => ({ checked: [], cause: "", causeShape: "", causeVue: null, eventClicked: false }));
 // 出险原因读不到时不下结论（之前读空就一律判住院医疗，门诊意外案也被要住院病历），交给规则引擎按病历推断
 const causeText = String(kindInfo.cause || "");
 // 「非意外」里也有「意外」两个字，要排除
