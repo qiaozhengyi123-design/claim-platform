@@ -3,7 +3,7 @@
   "下发方": "Claude",
   "执行方": "DSH",
   "执行时间": "2026-12-01 21:46–22:05",
-  "R1_财务摸底": "**没做完**。内网首页有「财务平台」菜单，click 不展开（可能是 hover 型），hover 也没抓到子菜单（ego 空间当时没标签页、浏览器还被关了）。明天继续。",
+  "R1_财务摸底": "**主体完成**：菜单 财务平台 → 收付费管理 → 资金交易清单，URL https://core.minshenglife.com/lyraPay/payManage/transactionList。20 个查询条件（重点：交易结果、交易起期/止期、管理机构）、29 列结果（含「交易结果」「失败原因」）——这就是付款失败/退票的查询入口；按时间/机构的付款汇总没有现成汇总页，要自己按金额算。已写 内网地图\\财务模块.md。查询接口（XHR）没抓到（page.events() 报 not iterable），待补。",
   "R2_机器人收消息": "**完成**。用户 22:07 发「测试 退票」「测试 退票2」，监听抓到事件。命令：lark-cli event consume im.message.receive_v1 --as bot --timeout 240s（stdin 必须保持打开，用 node spawn stdio pipe 起）。事件字段：content=消息文本、sender_id=发送人 open_id、chat_id、message_id、chat_type=p2p、message_type=text。",
   "R3_能不能回复": "**完成**。用 open_id 发：lark-cli api POST /open-apis/im/v1/messages --params receive_id_type=open_id --data {receive_id,msg_type:text,content} --as bot；成功返回 message_id om_x100b7fd9125188a4b4c7e45fcf2e57f，用户飞书应收到「收到（DSH 已收到你的消息：测试 退票2）」。",
   "R4_本地Agent验收": {
