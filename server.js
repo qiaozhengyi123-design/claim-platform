@@ -9447,19 +9447,6 @@ const server = http.createServer(async (req, res) => {
     return sendJson(res, 200, { ok: true, cases: loadCases() });
   }
 
-    const flowPutMatch = pathname.match(/^\/api\/flows\/([^/]+)$/);
-    if (flowPutMatch && req.method === 'PUT') {
-      const id = decodeURIComponent(flowPutMatch[1]);
-      const body = await readBody(req);
-      const flows = loadFlows();
-      const flow = flows.find((f) => f.id === id);
-      if (!flow) return sendJson(res, 404, { ok: false, error: '没有这个流程' });
-      if (body.name !== undefined) flow.name = String(body.name).trim() || flow.name;
-      if (body.desc !== undefined) flow.desc = String(body.desc);
-      saveFlows(flows);
-      return sendJson(res, 200, { ok: true, flow: { id: flow.id, name: flow.name } });
-    }
-
     const flowDelMatch = pathname.match(/^\/api\/flows\/([^/]+)$/);
     if (flowDelMatch && req.method === 'DELETE') {
       const id = decodeURIComponent(flowDelMatch[1]);
@@ -9520,6 +9507,7 @@ const server = http.createServer(async (req, res) => {
           old.versions = [{number:1, flow:snapshotFlow(old)}];
           old.activeVersion = 1;
         }
+        try { require('fs').appendFileSync(require('path').join(__dirname, '数据/_put_debug.log'), JSON.stringify({ at: new Date().toISOString(), isArray: Array.isArray(body.nodes), count: (body.nodes || []).length, types: (body.nodes || []).map((n) => n && n.type), normalized: normalizeFlow(body).nodes.length, bodyKeys: Object.keys(body) }) + '\n'); } catch (e) {}
         const normalized = normalizeFlow(body);
         flows[index] = { ...flows[index], name: text(body.name) || flows[index].name, desc: body.desc == null ? flows[index].desc : text(body.desc), ...normalized, updatedAt: nowIso() };
         saveFlows(flows);
