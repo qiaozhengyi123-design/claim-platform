@@ -9420,6 +9420,20 @@ function chushenStats() {
   }
   return [{ tone: 'ok', label: '通过 ' + st.通过 }, { tone: 'warn', label: '待定 ' + st.待定 }, { tone: 'bad', label: '补件 ' + st.补件 }];
 }
+
+/* 财务查询机器人（2026-12-01）：常驻程序在 工作流\02_财务查询\，平台只管开关、看记录和健康 */
+const FINBOT_CFG = path.join(DATA, '财务机器人.json');
+const FINBOT_LOG = path.join(DATA, '财务机器人记录.json');
+const FINBOT_STATE = path.join(DATA, '财务机器人状态.json');
+function finbotInfo() {
+  const cfg = { enabled: true, ...readJson(FINBOT_CFG, {}) };
+  const st = readJson(FINBOT_STATE, {});
+  const alive = st.ok && Date.now() - Date.parse(st.at || 0) < 120000;
+  const log = readJson(FINBOT_LOG, []);
+  const day = new Date().toISOString().slice(0, 10);
+  const todayN = log.filter((e) => String(e.at || '').slice(0, 10) === day && e.no).length;
+  return { cfg, alive, error: st.error || '', log, todayN };
+}
 function deskWorkflowsRaw() {
   const cases = chushenCaseDirs();
   const ap = autopayConfig();
@@ -9431,6 +9445,10 @@ function deskWorkflowsRaw() {
     { id: 'autopay', kind: 'autopay', name: '资料确认 · 自动付款', desc: `每 ${ap.intervalMin} 分钟查一次，有件就付`, icon: 'clock', builtin: true,
       lastAt: autopayState.lastAt || (apLog.length ? apLog[apLog.length - 1].at : null), badge: ap.enabled ? (autopayState.running ? '正在跑' : '自动中') : '已暂停', on: ap.enabled, toggle: true },
   ];
+  const fb = finbotInfo();
+  list.push({ id: 'finbot', kind: 'finbot', name: '财务查询机器人', desc: '同事私聊机器人发保单号/业务号，自动查资金交易清单，查到什么原样回什么', icon: 'bot', builtin: true,
+    lastAt: fb.log.length ? fb.log[fb.log.length - 1].at : null, on: fb.cfg.enabled !== false, toggle: true,
+    stats: fb.alive ? [{ tone: 'ok', label: '在线' }, { tone: 'muted', label: `今天查了 ${fb.todayN} 次` }] : [{ tone: 'bad', label: '机器人没在跑' + (fb.error ? '：' + fb.error.slice(0, 20) : '') }] });
   for (const f of loadFlows()) {
     const mine = runs.filter((r) => r.flowId === f.id).sort((a, b) => String(b.startedAt).localeCompare(String(a.startedAt)));
     const item = { id: f.id, kind: 'flow', name: f.name || '未命名流程', desc: f.desc || '', icon: 'flow', lastAt: mine[0] ? mine[0].startedAt : null, badge: mine.length ? `${mine.length} 次运行` : '' };
@@ -9463,6 +9481,11 @@ function deskResults(id) {
       return { key: d.caseNo, title: d.caseNo, at: new Date(d.mtime).toISOString(), tone, level: r.结论级别 || '',
         summary: `命中 ${c.命中} · 待核 ${c.待核} · 通过 ${c.通过}`, counts: c, reviewed: rv ? rv.verdict : '' };
     });
+  }
+  if (id === 'finbot') {
+    return readJson(FINBOT_LOG, []).slice(-60).reverse().map((e) => ({
+      key: e.at, title: e.no || '（没认出单号）', at: e.at, tone: e.ok === false ? 'bad' : e.result === '没开通' ? 'warn' : 'ok',
+      summary: `${e.result || ''}${e.from ? ' · ' + e.from + (e.to && e.to !== e.from ? ' 至 ' + e.to : '') : ''}`, level: (e.sender || '').slice(-6) }));
   }
   if (id === 'autopay') {
     return readJson(AUTOPAY_LOG_FILE, []).slice(-60).reverse().map((e) => ({
@@ -9502,6 +9525,14 @@ function deskDetail(id, key) {
       });
     } catch (e) { /* 没有逐页识别 */ }
     return { title: key, kind: 'chushen', level: r.结论级别 || '', conclusion: r.结论 || '', counts: chushenCounts(r), sections, images, review: reviewAll()[key] || null };
+  }
+  if (id === 'finbot') {
+    const e = readJson(FINBOT_LOG, []).find((x) => x.at === key);
+    if (!e) return null;
+    const rows = e.rows || [];
+    return { title: e.no || '查询', level: e.result || '', conclusion: `查询人 ${e.sender || ''}：「${e.text || ''}」`,
+      sections: rows.length ? rows.map((r, i) => ({ name: `第 ${i + 1} 条`, items: (e.headers || []).map((h, j) => ({ label: h, value: r[j] || '（空）', status: '', tone: /失败|退票/.test(r[j] || '') ? 'bad' : 'muted' })) }))
+        : [{ name: '结果', items: [{ label: e.result || '没有记录', value: '', status: '', tone: e.ok === false ? 'bad' : 'muted' }] }], images: [] };
   }
   if (id === 'autopay') {
     const e = readJson(AUTOPAY_LOG_FILE, []).find((x) => x.at === key);
@@ -10586,6 +10617,13 @@ const server = http.createServer(async (req, res) => {
       // 叫计划任务马上跑一轮（计划任务在系统里跑，不受平台沙箱影响）
       const r = require('child_process').spawnSync('schtasks', ['/Run', '/TN', '理赔-资料确认值守'], { encoding: 'utf8', windowsHide: true });
       return r.status === 0 ? sendJson(res, 200, { ok: true }) : sendJson(res, 500, { ok: false, error: '计划任务没注册或叫不起来：' + String(r.stdout || r.stderr || r.error || '').trim().slice(0, 120) });
+    }
+    if (pathname === '/api/finbot' && req.method === 'POST') {
+      const body = await readBody(req);
+      const cfg = readJson(FINBOT_CFG, {});
+      if (body.enabled !== undefined) cfg.enabled = !!body.enabled;
+      writeJson(FINBOT_CFG, cfg);
+      return sendJson(res, 200, { ok: true, enabled: cfg.enabled !== false });
     }
     if (pathname === '/api/autopay/report' && req.method === 'POST') {
       const body = await readBody(req);

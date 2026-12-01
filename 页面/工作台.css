@@ -833,3 +833,6 @@ button, input, select, textarea { font: inherit; }
 .dt-row { cursor: pointer; }
 .dt-row.rv-wrong { outline: 2px dashed #f04438; outline-offset: -2px; }
 .rv-mine { color: #b42318 !important; font-weight: 600; }
+
+.wf-foot-left { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.wf-finbot .wf-icon { background: #f4f3ff; color: #5925dc; }

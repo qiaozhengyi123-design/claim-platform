@@ -274,7 +274,7 @@
       <p class="lib-tip">右键一个工作流：添加到工作台 / 从工作台移出 / 改名 / 删除</p>
       <h2 class="lib-sub">内置模块</h2>
       <div class="flow-picker">${modules.map((m) => `<button class="flow-pick" data-module="${escapeHtml(m.id)}">
-          <span class="flow-pick-icon">${icon(m.kind === 'chushen' ? 'shield' : 'clock', 16)}</span>
+          <span class="flow-pick-icon">${icon(m.kind === 'chushen' ? 'shield' : m.kind === 'finbot' ? 'bot' : 'clock', 16)}</span>
           <span class="flow-pick-main"><strong>${escapeHtml(m.name)}${pin(m.id)}</strong><span>${escapeHtml(m.desc || '')}</span></span>
           <span class="flow-pick-meta">${escapeHtml(m.badge || '')}</span></button>`).join('')}</div>
       <h2 class="lib-sub">搭建的流程</h2>
@@ -1134,7 +1134,7 @@
     }
     const list = data.workflows || [];
     grid.innerHTML = list.map((wf) => `<button class="wf-card wf-${wf.kind}" data-wf="${escapeHtml(wf.id)}">
-        <span class="wf-icon">${icon(wf.kind === 'chushen' ? 'shield' : wf.kind === 'autopay' ? 'clock' : 'layers', 20)}</span>
+        <span class="wf-icon">${icon(wf.kind === 'chushen' ? 'shield' : wf.kind === 'autopay' ? 'clock' : wf.kind === 'finbot' ? 'bot' : 'layers', 20)}</span>
         <span class="wf-name">${escapeHtml(wf.name)}</span>
         <span class="wf-desc">${escapeHtml(wf.desc || '')}</span>
         <span class="wf-foot">${deskFoot(wf)}${wf.lastAt ? `<span class="wf-time">${escapeHtml(relTime(wf.lastAt))}</span>` : ''}</span>
@@ -1145,7 +1145,9 @@
         const on = sw.getAttribute('aria-checked') !== 'true';
         sw.setAttribute('aria-checked', String(on));   // 先动起来，再保存
         sw.querySelector('.wf-switch-text').textContent = on ? '开' : '关';
-        try { await api('/api/autopay', { method: 'POST', body: JSON.stringify({ enabled: on }) }); toast(on ? '值守已打开：每 5 分钟查一次' : '值守已关闭'); }
+        const wfId = sw.closest('.wf-card').dataset.wf;
+        const url = wfId === 'finbot' ? '/api/finbot' : '/api/autopay';
+        try { await api(url, { method: 'POST', body: JSON.stringify({ enabled: on }) }); toast(wfId === 'finbot' ? (on ? '财务查询已打开' : '财务查询已关闭（同事发来会收到“暂时关了”）') : (on ? '值守已打开：每 5 分钟查一次' : '值守已关闭')); }
         catch (error) { toast(error.message); sw.setAttribute('aria-checked', String(!on)); }
       };
     });
@@ -1174,7 +1176,9 @@
   // 卡片左下角：值守类是开关；有统计的显示彩色计数；其余显示简短状态（没有就空着）
   function deskFoot(wf) {
     if (wf.toggle) {
-      return `<span class="wf-switch" role="switch" tabindex="0" aria-checked="${wf.on ? 'true' : 'false'}" title="值守开关"><span class="wf-switch-text">${wf.on ? '开' : '关'}</span><span class="wf-switch-knob"></span></span>`;
+      // 值守类：开关 + 状态小标签（比如财务机器人在不在线）
+      const extra = wf.stats && wf.stats.length ? `<span class="wf-stats">${wf.stats.map((x) => `<span class="wf-chip tone-${x.tone}">${escapeHtml(x.label)}</span>`).join('')}</span>` : '';
+      return `<span class="wf-foot-left"><span class="wf-switch" role="switch" tabindex="0" aria-checked="${wf.on ? 'true' : 'false'}" title="值守开关"><span class="wf-switch-text">${wf.on ? '开' : '关'}</span><span class="wf-switch-knob"></span></span>${extra}</span>`;
     }
     if (wf.stats && wf.stats.length) return `<span class="wf-stats">${wf.stats.map((x) => `<span class="wf-chip tone-${x.tone}">${escapeHtml(x.label)}</span>`).join('')}</span>`;
     return wf.badge ? `<span class="wf-badge">${escapeHtml(wf.badge)}</span>` : '<span></span>';
