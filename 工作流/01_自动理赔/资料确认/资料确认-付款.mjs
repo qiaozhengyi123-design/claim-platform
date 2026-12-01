@@ -87,7 +87,7 @@ const pools = async () => {
   const queue = ts.find((x) => /工作队列|我的|个人/.test(x.title)) || ts[1];
   return { ts, shared, queue };
 };
-const caseOf = (tb, row) => { const i = tb.headers.findIndex((h) => h.includes("立案号")); return i >= 0 ? row[i] : row.join("|").slice(0, 40); };
+const caseOf = (tb, row) => { const joined = row.join(" "); const m = joined.match(/LA\d{10,}/); if (m) return m[0]; const i = tb.headers.findIndex((h) => h.includes("立案号")); return i >= 0 ? row[i] : joined.slice(0, 40); };
 
 // 1. 查询（查询按钮可能有两个，各管一个池，都点）
 await page.evaluate(() => { for (const b of document.querySelectorAll("button,.el-button")) if ((b.innerText || "").trim() === "查询" && b.offsetWidth) b.click(); });
@@ -183,8 +183,7 @@ while (done < (MODE === "看" ? 1 : MAX)) {
     await page.evaluate(() => { for (const b of document.querySelectorAll("button,.el-button")) if ((b.innerText || "").trim() === "查询" && b.offsetWidth) b.click(); });
     await page.waitForTimeout(4000);
   }
-  const after = await pools();
-  if (after.queue && after.queue.rows.some((r) => caseOf(after.queue, r) === caseNo)) await finish(7, "STILL_IN_QUEUE " + caseNo);
+  // 用户口径：付款确认不会失败，点完过一会儿自然从队列消失，不用回查
   done++;
 }
 report.done = done;
