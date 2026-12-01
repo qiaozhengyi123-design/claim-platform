@@ -1008,14 +1008,19 @@ def compare(payload):
         value = _cmp_text(row.get("hospital"))
         if value and value not in claim_hospitals and "其他医院" not in value:
             claim_hospitals.append(value)
+    source = "理赔层"
+    if not claim_hospitals and invoice_analysis:
+        # 022 反馈：2 件理赔层没抓到医院，规则直接不出现。退一步用发票收款单位
+        claim_hospitals = [h for h in dict.fromkeys(_cmp_text(x) for x in invoice_analysis.get("收款单位") or []) if h]
+        source = "发票"
     if claim_hospitals:
         non = [h for h in claim_hospitals if any(k in h for k in HOSPITAL_BASIC)
                or not any(k in h for k in HOSPITAL_DESIGNATED)]
         if non:
-            add("C-医院-定点", "理赔层", "就诊医院是否定点", "待核",
+            add("C-医院-定点", source, "就诊医院是否定点", "待核",
                 "非定点：%s；需要备注“同意非定点医院就医”" % "、".join(non))
         else:
-            add("C-医院-定点", "理赔层", "就诊医院是否定点", "通过", "均为定点医院")
+            add("C-医院-定点", source, "就诊医院是否定点", "通过", "均为定点医院（医院取自%s）" % source)
 
     # ---- 八C、发票：医院核对与号码查重（仅有 --invoices 时产生） ----
     if invoice_analysis:
