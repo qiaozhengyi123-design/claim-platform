@@ -2,21 +2,30 @@
   "任务号": "021-飞书CLI摸底",
   "下发方": "Claude",
   "执行方": "DSH",
-  "执行时间": "2026-12-01（I4 部分）",
-  "I4_小狗源码入库": {
-    "状态": "已完成",
-    "commit": "4375028",
-    "位置": "工具/外部工具/桌面小狗/",
-    "内容": "7 个 .cs + csproj + manifest + build.ps1 + README；排除了 bin/obj/exe/dll/pdb/nlp/png 等编译产物",
-    "安全处理": "FeishuMap 里的 6 组「机构=姓名」同事名单已由 022 移出代码，真名单只落本机（ddg.exe 同目录 + 私有\\飞书联系人.txt），未提交",
-    "附带": "网页自动识别（Chrome 扩展）、自动填表（WinForms）也一并入库到 工具/外部工具/，含 README 索引"
+  "执行时间": "2026-12-01 15:02–15:40",
+  "I1_安装": {
+    "结果": "成功：lark-cli 1.0.100",
+    "坑": "npm 是 .ps1 包装，被 PowerShell 执行策略拦住；改用 npm.cmd 完成安装。postinstall 脚本被 npm allowScripts 拦（有警告），不影响 CLI 运行",
+    "命令": "npm install -g @larksuite/cli"
   },
-  "I1_安装CLI": "未做——需要用户在场（npm 全局安装 + 公司网络可能受限）",
-  "I2_以用户身份登录": "未做——需要用户在浏览器里完成 OAuth 设备码确认，且可能卡在「应用未启用/需管理员审批」",
-  "I3_发测试消息": "未做——依赖 I1/I2",
+  "I2_登录": {
+    "配置应用": "lark-cli config init --new → 扫码创建应用成功，App ID cli_ab84cb823d789d0d，brand feishu",
+    "用户授权": "auth login --domain im --no-wait --json 拿设备码 → 用户扫码确认 → --device-code 收尾成功",
+    "身份": "乔正一（user_open_id ou_5461a8dc65a396756622f348ceccdb2e），token ready，refresh token 已发",
+    "授权范围": "31 个 user scope（im 相关大部分）；缺 im:message:recall、im:chat:create_by_user（用户未勾选，不影响发消息）"
+  },
+  "I3_发消息": {
+    "dry-run": "OK：identity=user，收件人 receive_id 与本人 open_id 一致",
+    "用户身份真发": "**被拒**：code 230027，message「access denied for this operation; possible causes: missing scope, missing user authorization, or restricted by tenant policy」",
+    "机器人身份真发": "**成功**：message_id om_x100b7fd3cbf89098c479294426d4242，15:33 送达与用户的 P2P 聊天（chat_id oc_3e1071b7a2ca4c31543e337fe904e984），发送者显示「乔正一的飞书 CLI」",
+    "验证": "im +chat-messages-list --chat-id … 能查到这条消息（total=1）"
+  },
+  "I4_源码入库": "已完成（4375028）：工具/外部工具/桌面小狗/，同事名单已移出代码、只落本机",
   "结论": [
-    "这一单的源码入库部分（I4）已完成并推送",
-    "I1–I3 是飞书官方 CLI 的落地，需要用户在场配合登录，未开始",
-    "要推进的话，用户说一声，我从 npm 安装开始试"
-  ]
+    "CLI 装好、应用建好、用户身份也登录了",
+    "**以用户本人身份发消息被 230027 拒**——多半是这个自建应用还没发布/没开通「以用户身份发消息」权限，或租户策略限制",
+    "**机器人身份能发**，消息实际已到用户飞书",
+    "要达成本单「以用户本人身份发」的目标，需要管理员在开放平台给应用开通 im:message 的以用户身份发送权限并发布应用；否则只能用机器人身份发"
+  ],
+  "待用户确认": "问一下用户飞书里是否收到那条测试消息（发送者「乔正一的飞书 CLI」）"
 }
