@@ -1208,15 +1208,21 @@ def compare(payload):
     elif image_has("费用") and not docs["页数"]:
         put("C-材料-清单", "费用清单", "通过", "已见费用类影像（未逐页确认）")
     else:
-        # 用户 2026-12-01：没清单时把发票上的费用构成带出来，至少看得出钱花在哪类上（清单仍算缺）
+        # 用户 2026-12-01：必须要清单（补件）。例外：每张发票备注都写明了具体项目（如狂犬疫苗）可以不要；
+        # 只写医药费/检查费这类大类不行。缺清单时把发票费用构成带出来供参考
+        invs = (payload.get("发票证据") or {}).get("发票") or []
         parts = {}
-        for inv in (payload.get("发票证据") or {}).get("发票") or []:
+        for inv in invs:
             for name, amount in (inv.get("费用构成") or {}).items():
                 parts[name] = round(parts.get(name, 0) + float(amount or 0), 2)
-        note = ("；发票费用构成：" + "、".join("%s %.2f" % kv for kv in sorted(parts.items(), key=lambda kv: -kv[1]))) if parts else ""
-        put("C-材料-清单", "费用清单", "命中", "缺：费用清单（门诊发票也要配门诊清单）" + note)
-        if parts:
-            rules[-1]["费用构成"] = parts
+        if invs and all(inv.get("明细") for inv in invs):
+            named = sorted({k for inv in invs for k in inv["明细"]})
+            put("C-材料-清单", "费用清单", "通过", "没清单，但发票已写明具体项目（%s），不用清单" % "、".join(named))
+        else:
+            note = ("；发票费用构成：" + "、".join("%s %.2f" % kv for kv in sorted(parts.items(), key=lambda kv: -kv[1]))) if parts else ""
+            put("C-材料-清单", "费用清单", "命中", "缺：费用清单，需补件（发票只写大类看不出具体项目）" + note)
+            if parts:
+                rules[-1]["费用构成"] = parts
 
     # 3. 病历
     inpatient_full = seen("入院记录", "病案首页", "住院病历")
