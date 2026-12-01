@@ -9206,7 +9206,8 @@ function bujianFlow() {
     flows.push(flow);
     saveFlows(flows);
   }
-  return publishedFlow(flow) || flow;
+  // 用户要求：平台里改完名字小狗立刻生效，所以直接用草稿，不取发布版本
+  return flow;
 }
 
 /* ---------------------------------------------------------------- AI 生成流程 */
