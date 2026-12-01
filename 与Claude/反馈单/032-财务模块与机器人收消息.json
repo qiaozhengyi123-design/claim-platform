@@ -4,8 +4,8 @@
   "执行方": "DSH",
   "执行时间": "2026-12-01 21:46–22:05",
   "R1_财务摸底": "**没做完**。内网首页有「财务平台」菜单，click 不展开（可能是 hover 型），hover 也没抓到子菜单（ego 空间当时没标签页、浏览器还被关了）。明天继续。",
-  "R2_机器人收消息": "**没做**（要用户发飞书，今晚没等到）。dry-run 已经确认 im.message.receive_v1 是 ready 状态（credentials/console_event_published/scopes_granted 全 ok），只差真收一条。",
-  "R3_能不能回复": "依赖 R2，未做",
+  "R2_机器人收消息": "**完成**。用户 22:07 发「测试 退票」「测试 退票2」，监听抓到事件。命令：lark-cli event consume im.message.receive_v1 --as bot --timeout 240s（stdin 必须保持打开，用 node spawn stdio pipe 起）。事件字段：content=消息文本、sender_id=发送人 open_id、chat_id、message_id、chat_type=p2p、message_type=text。",
+  "R3_能不能回复": "**完成**。用 open_id 发：lark-cli api POST /open-apis/im/v1/messages --params receive_id_type=open_id --data {receive_id,msg_type:text,content} --as bot；成功返回 message_id om_x100b7fd9125188a4b4c7e45fcf2e57f，用户飞书应收到「收到（DSH 已收到你的消息：测试 退票2）」。",
   "R4_本地Agent验收": {
     "重启与巡检": "已完成：平台重启、主 DSH 巡检已去掉「平台消息」检查（改由平台叫后台 DSH）",
     "待用户": "还没让用户在「本地 Agent」发两句有前后关系的话"
