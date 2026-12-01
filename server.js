@@ -8377,6 +8377,16 @@ const NODE_TYPES = {
         if (/230013/.test(out)) { failed.push(`${m.to}：机器人对该用户不可用（230013）——去开放平台把这个应用的「可用范围」加上他/他的部门，再发`); continue; }
         if (r.status === 0 && !/"code"\s*:\s*[1-9]/.test(out)) {
           ok.push(m.to);
+          // 记下 message_id，方便以后撤回（用户 2026-12-01 要求）
+          try {
+            const mid = (out.match(/"message_id"\s*:\s*"([^"]+)"/) || [])[1] || '';
+            if (mid) {
+              const logFile = path.join(DATA, '补件通知-发送记录.json');
+              const rec = readJson(logFile, []);
+              rec.push({ at: nowIso(), to: m.to, message_id: mid, text: m.text });
+              writeJson(logFile, rec.slice(-500));
+            }
+          } catch (e) { /* 记录失败不影响发送 */ }
           // 抄送本人：让乔正一也能看到刚发出去的内容
           const self = cfg.copyToSelf === false ? '' : (cfg.copySelfId || ids.get('乔正一') || '');
           if (self && self !== id) {
