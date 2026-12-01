@@ -1,4 +1,4 @@
-﻿<?xml version="1.0" encoding="utf-8"?>
+<?xml version="1.0" encoding="utf-8"?>
 <Project ToolsVersion="4.0" DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
   <PropertyGroup>
     <Configuration Condition=" '$(Configuration)' == '' ">Release</Configuration>
@@ -46,11 +46,8 @@
     <Compile Include="RowResult.cs" />
     <Compile Include="Properties\AssemblyInfo.cs" />
   </ItemGroup>
-  <!-- LogicalName 必须保留：ddg.exe 里两张图的名字就是 peek.png / rest.png，Puppy.Load 按这个全名取资源。 -->
+  <!-- 像素小狗的帧图：像素帧\dog_*.png，LogicalName 去掉目录前缀，Puppy/PixelDog 按 dog_xxx.png 取资源。 -->
   <ItemGroup>
-    <EmbeddedResource Include="peek.png">
-      <LogicalName>peek.png</LogicalName>
-    </EmbeddedResource>
     <EmbeddedResource Include="像素帧\dog_idle_0.png">
       <LogicalName>dog_idle_0.png</LogicalName>
     </EmbeddedResource>
@@ -140,9 +137,6 @@
     </EmbeddedResource>
     <EmbeddedResource Include="像素帧\dog_jump_11.png">
       <LogicalName>dog_jump_11.png</LogicalName>
-    </EmbeddedResource>
-    <EmbeddedResource Include="rest.png">
-      <LogicalName>rest.png</LogicalName>
     </EmbeddedResource>
   </ItemGroup>
   <ItemGroup>
