@@ -44,6 +44,6 @@ $asm = [System.Reflection.Assembly]::Load([System.IO.File]::ReadAllBytes($target
 $resources = $asm.GetManifestResourceNames() -join ', '
 "资源：$resources"
 "入口：$($asm.EntryPoint.DeclaringType.FullName).$($asm.EntryPoint.Name)"
-if ($resources -ne 'peek.png, rest.png' -and $resources -ne 'rest.png, peek.png') {
-	throw "资源名不对（应为 peek.png / rest.png）：$resources"
+foreach ($need in @('peek.png', 'rest.png', 'dog_idle_0.png', 'dog_idle_1.png', 'dog_idle_2.png', 'dog_idle_3.png', 'dog_spin_0.png', 'dog_spin_1.png', 'dog_spin_2.png', 'dog_spin_3.png', 'dog_spin_4.png', 'dog_spin_5.png', 'dog_spin_6.png', 'dog_spin_7.png', 'dog_spin_8.png', 'dog_spin_9.png', 'dog_settle_0.png', 'dog_settle_1.png', 'dog_settle_2.png', 'dog_settle_3.png', 'dog_jump_0.png', 'dog_jump_1.png', 'dog_jump_2.png', 'dog_jump_3.png', 'dog_jump_4.png', 'dog_jump_5.png', 'dog_jump_6.png', 'dog_jump_7.png', 'dog_jump_8.png', 'dog_jump_9.png', 'dog_jump_10.png', 'dog_jump_11.png')) {
+	if (($asm.GetManifestResourceNames()) -notcontains $need) { throw "缺资源 $need（现有：$resources）" }
 }

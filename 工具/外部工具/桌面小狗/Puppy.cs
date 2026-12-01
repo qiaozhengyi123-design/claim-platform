@@ -100,11 +100,11 @@ public class Puppy : Window
 		base.ShowActivated = false;
 		base.Focusable = false;
 		// 2026-12-01 起换成像素小狗（PixelDog.cs）；peek 层留着但一直透明
-		this.restBitmap = PixelDog.Frame("sit_a", Puppy.DogScale);
+		this.restBitmap = PixelDog.Frame("idle_0");
 		this.peekBitmap = this.restBitmap;
-		this.restPixels = PixelDog.Pixels("sit_a", Puppy.DogScale);
+		this.restPixels = PixelDog.Pixels("idle_0");
 		this.peekPixels = new byte[this.restPixels.Length];
-		base.Width = (double)this.restBitmap.PixelWidth;
+		base.Width = (double)(this.restBitmap.PixelWidth * Puppy.DogScale);
 		base.Height = base.Width * (double)this.restBitmap.PixelHeight / (double)this.restBitmap.PixelWidth;
 		base.Left = SystemParameters.WorkArea.Right - base.Width - 36.0;
 		base.Top = SystemParameters.WorkArea.Bottom - base.Height - 30.0;
@@ -557,7 +557,7 @@ public class Puppy : Window
 	}
 
 	// ---------------- 像素小狗动作 ----------------
-	private const int DogScale = 8;
+	private const int DogScale = 2;   // 112×128 像素帧放大 2 倍
 
 	private readonly DispatcherTimer animTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(110.0) };
 	private readonly TranslateTransform hop = new TranslateTransform();
@@ -572,10 +572,10 @@ public class Puppy : Window
 
 	private void ShowFrame(string name, double dx, double dy)
 	{
-		BitmapSource bmp = PixelDog.Frame(name, Puppy.DogScale);
+		BitmapSource bmp = PixelDog.Frame(name);
 		this.resting.Source = bmp;
 		this.restBitmap = bmp;
-		this.restPixels = PixelDog.Pixels(name, Puppy.DogScale);
+		this.restPixels = PixelDog.Pixels(name);
 		this.hop.X = dx;
 		this.hop.Y = dy;
 	}
@@ -607,29 +607,31 @@ public class Puppy : Window
 		if (!this.animIdleAfter)
 		{
 			this.animTimer.Stop();
-			this.ShowFrame("sit_a", 0.0, 0.0);
+			this.ShowFrame("idle_0", 0.0, 0.0);
 			return;
 		}
-		// 坐着时慢慢摇尾巴：大部分时间 sit_a，偶尔甩一下
+		// 待着时慢慢摇尾巴：每 3 拍换一帧 idle_0 → 1 → 0 → 3
 		this.idleTick++;
-		int phase = this.idleTick % 14;
-		this.ShowFrame(phase == 10 || phase == 12 ? "sit_b" : "sit_a", 0.0, 0.0);
+		string[] wag = new string[] { "idle_0", "idle_1", "idle_0", "idle_3" };
+		this.ShowFrame(wag[(this.idleTick / 3) % 4], 0.0, 0.0);
 	}
 
-	/// <summary>鼠标放上去：转一圈，然后坐下。</summary>
+	/// <summary>鼠标放上去：转一圈（压扁翻面），然后往下一沉坐定，开始摇尾巴。</summary>
 	private void PlaySpin()
 	{
-		string[] f = new string[] { "side_r", "front", "side_l", "back", "side_r", "front", "sit_a", "sit_b", "sit_a" };
+		string[] f = new string[] { "spin_0", "spin_1", "spin_2", "spin_3", "spin_4", "spin_5", "spin_6", "spin_7", "spin_8", "spin_9", "settle_0", "settle_1", "settle_2", "settle_3" };
 		this.Play(f, null, null, true);
 	}
 
-	/// <summary>双击：前脚离地蹦跶、扭屁股、摇尾巴，跳完坐回去。</summary>
+	/// <summary>双击：前脚离地蹦跶、扭屁股、狂摇尾巴（位移、旋转都已画进帧里）。</summary>
 	private void PlayJump()
 	{
-		string[] f = new string[] { "hind_a", "hind_b", "hind_a", "hind_b", "hind_a", "hind_b", "hind_a", "hind_b", "hind_a", "hind_b", "hind_a", "hind_b", "front", "sit_a" };
-		double[] dx = new double[] { -4, 4, -4, 4, -4, 4, -4, 4, -4, 4, -4, 4, 0, 0 };
-		double[] dy = new double[] { -10, -18, -10, 0, -10, -18, -10, 0, -10, -18, -10, 0, 0, 0 };
-		this.Play(f, dx, dy, true);
+		string[] f = new string[12];
+		for (int i = 0; i < 12; i++)
+		{
+			f[i] = "jump_" + i;
+		}
+		this.Play(f, null, null, true);
 	}
 
 	/// <summary>双击触发：读圈选的行 → 平台跑「补件通知」流程 → 卡片里预览，确认才发。</summary>
@@ -707,7 +709,7 @@ public class Puppy : Window
 	private void ResetPose()
 	{
 		this.animTimer.Stop();
-		this.ShowFrame("sit_a", 0.0, 0.0);
+		this.ShowFrame("idle_0", 0.0, 0.0);
 		this.animationRevision++;
 		this.raised = false;
 		this.resting.BeginAnimation(UIElement.OpacityProperty, null);

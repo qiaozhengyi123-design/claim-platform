@@ -51,6 +51,96 @@
     <EmbeddedResource Include="peek.png">
       <LogicalName>peek.png</LogicalName>
     </EmbeddedResource>
+    <EmbeddedResource Include="像素帧\dog_idle_0.png">
+      <LogicalName>dog_idle_0.png</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="像素帧\dog_idle_1.png">
+      <LogicalName>dog_idle_1.png</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="像素帧\dog_idle_2.png">
+      <LogicalName>dog_idle_2.png</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="像素帧\dog_idle_3.png">
+      <LogicalName>dog_idle_3.png</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="像素帧\dog_spin_0.png">
+      <LogicalName>dog_spin_0.png</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="像素帧\dog_spin_1.png">
+      <LogicalName>dog_spin_1.png</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="像素帧\dog_spin_2.png">
+      <LogicalName>dog_spin_2.png</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="像素帧\dog_spin_3.png">
+      <LogicalName>dog_spin_3.png</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="像素帧\dog_spin_4.png">
+      <LogicalName>dog_spin_4.png</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="像素帧\dog_spin_5.png">
+      <LogicalName>dog_spin_5.png</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="像素帧\dog_spin_6.png">
+      <LogicalName>dog_spin_6.png</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="像素帧\dog_spin_7.png">
+      <LogicalName>dog_spin_7.png</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="像素帧\dog_spin_8.png">
+      <LogicalName>dog_spin_8.png</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="像素帧\dog_spin_9.png">
+      <LogicalName>dog_spin_9.png</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="像素帧\dog_settle_0.png">
+      <LogicalName>dog_settle_0.png</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="像素帧\dog_settle_1.png">
+      <LogicalName>dog_settle_1.png</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="像素帧\dog_settle_2.png">
+      <LogicalName>dog_settle_2.png</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="像素帧\dog_settle_3.png">
+      <LogicalName>dog_settle_3.png</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="像素帧\dog_jump_0.png">
+      <LogicalName>dog_jump_0.png</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="像素帧\dog_jump_1.png">
+      <LogicalName>dog_jump_1.png</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="像素帧\dog_jump_2.png">
+      <LogicalName>dog_jump_2.png</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="像素帧\dog_jump_3.png">
+      <LogicalName>dog_jump_3.png</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="像素帧\dog_jump_4.png">
+      <LogicalName>dog_jump_4.png</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="像素帧\dog_jump_5.png">
+      <LogicalName>dog_jump_5.png</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="像素帧\dog_jump_6.png">
+      <LogicalName>dog_jump_6.png</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="像素帧\dog_jump_7.png">
+      <LogicalName>dog_jump_7.png</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="像素帧\dog_jump_8.png">
+      <LogicalName>dog_jump_8.png</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="像素帧\dog_jump_9.png">
+      <LogicalName>dog_jump_9.png</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="像素帧\dog_jump_10.png">
+      <LogicalName>dog_jump_10.png</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="像素帧\dog_jump_11.png">
+      <LogicalName>dog_jump_11.png</LogicalName>
+    </EmbeddedResource>
     <EmbeddedResource Include="rest.png">
       <LogicalName>rest.png</LogicalName>
     </EmbeddedResource>
