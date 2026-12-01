@@ -802,3 +802,11 @@ button, input, select, textarea { font: inherit; }
 .relay-wait { align-self: flex-start; color: #98a2b3; font-size: 12px; padding-left: 4px; }
 .relay-form { display: flex; gap: 10px; align-items: flex-end; position: sticky; bottom: 0; background: inherit; padding: 10px 0; }
 .relay-form textarea { flex: 1; resize: vertical; border: 1px solid #d0d5dd; border-radius: 10px; padding: 10px 12px; font: inherit; }
+
+/* 工作台拖动 + 工作流库分组（2026-12-01） */
+.wf-card { touch-action: none; }
+.wf-ghost { opacity: .35; border: 2px dashed #8da2fb !important; box-shadow: none !important; }
+.wf-chosen { box-shadow: 0 12px 30px rgba(16, 24, 40, .16) !important; transform: scale(1.02); }
+.lib-tip { color: #98a2b3; font-size: 12px; margin: -6px 0 6px; }
+.lib-sub { font-size: 14px; color: #475467; margin: 18px 0 8px; }
+.tag.pin { background: #ecfdf3; color: #067647; margin-left: 6px; }

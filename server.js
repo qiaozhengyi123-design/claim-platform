@@ -9319,15 +9319,25 @@ function chushenCaseDirs() {
     return { caseNo: d.name.slice(3), dir, file, mtime };
   }).filter(Boolean).sort((a, b) => b.mtime - a.mtime);
 }
-function deskWorkflows() {
+// 工作台布局：顺序、移出、改名（只是工作台上的入口；流程本身在工作流库里）
+const DESK_FILE = path.join(DATA, '工作台.json');
+function deskLayout() { const v = readJson(DESK_FILE, {}); return { order: v.order || [], hidden: v.hidden || [], names: v.names || {} }; }
+function deskWorkflows(all) {
+  const layout = deskLayout();
+  const list = deskWorkflowsRaw().map((w) => ({ ...w, name: (w.kind !== 'flow' && layout.names[w.id]) || w.name, pinned: !layout.hidden.includes(w.id) }));
+  const rank = (id) => { const i = layout.order.indexOf(id); return i < 0 ? 9999 : i; };
+  list.sort((a, b) => rank(a.id) - rank(b.id));
+  return all ? list : list.filter((w) => w.pinned);
+}
+function deskWorkflowsRaw() {
   const cases = chushenCaseDirs();
   const ap = autopayConfig();
   const apLog = readJson(AUTOPAY_LOG_FILE, []);
   const runs = [...RUNS.values()];
   const list = [
-    { id: 'chushen', kind: 'chushen', name: '07 初审 · 保单层/理赔层对比', desc: '页面采集 + 影像识别 + 规则判定', icon: 'shield',
+    { id: 'chushen', kind: 'chushen', name: '自动初审 · 保单层/理赔层对比', desc: '自动初审模块：页面采集 + 影像识别 + 规则判定', icon: 'shield', builtin: true,
       lastAt: cases[0] ? new Date(cases[0].mtime).toISOString() : null, count: cases.length, badge: cases.length ? `${cases.length} 件` : '还没跑过' },
-    { id: 'autopay', kind: 'autopay', name: '资料确认 · 自动付款', desc: `每 ${ap.intervalMin} 分钟查一次，有件就付`, icon: 'clock',
+    { id: 'autopay', kind: 'autopay', name: '资料确认 · 自动付款', desc: `每 ${ap.intervalMin} 分钟查一次，有件就付`, icon: 'clock', builtin: true,
       lastAt: autopayState.lastAt || (apLog.length ? apLog[apLog.length - 1].at : null), badge: ap.enabled ? (autopayState.running ? '正在跑' : '自动中') : '已暂停', on: ap.enabled },
   ];
   for (const f of loadFlows()) {
@@ -10294,7 +10304,23 @@ const server = http.createServer(async (req, res) => {
     }
 
     // —— 工作台 ——
-    if (pathname === '/api/desk' && req.method === 'GET') return sendJson(res, 200, { ok: true, workflows: deskWorkflows() });
+    if (pathname === '/api/desk' && req.method === 'GET') return sendJson(res, 200, { ok: true, workflows: deskWorkflows(url.searchParams.get('all') === '1') });
+    if (pathname === '/api/desk/layout' && req.method === 'POST') {
+      const body = await readBody(req);
+      const layout = deskLayout();
+      if (Array.isArray(body.order)) layout.order = body.order.map(String);
+      if (body.hide) { layout.hidden = [...new Set([...layout.hidden, String(body.hide)])]; }
+      if (body.show) {
+        layout.hidden = layout.hidden.filter((x) => x !== String(body.show));
+        layout.order = layout.order.filter((x) => x !== String(body.show)).concat(String(body.show));   // 加回来放最后
+      }
+      if (body.rename && body.rename.id) {
+        const nm = String(body.rename.name || '').trim();
+        if (nm) layout.names[String(body.rename.id)] = nm.slice(0, 40); else delete layout.names[String(body.rename.id)];
+      }
+      writeJson(DESK_FILE, layout);
+      return sendJson(res, 200, { ok: true });
+    }
     if (pathname === '/api/desk/results' && req.method === 'GET') return sendJson(res, 200, { ok: true, items: deskResults(String(url.searchParams.get('id') || '')) });
     if (pathname === '/api/desk/detail' && req.method === 'GET') {
       const detail = deskDetail(String(url.searchParams.get('id') || ''), String(url.searchParams.get('key') || ''));

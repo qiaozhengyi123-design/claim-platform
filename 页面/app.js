@@ -260,35 +260,56 @@
     location.hash = '#/flows';
   }
 
-  function renderFlowLibrary(box) {
+  async function renderFlowLibrary(box) {
     const flows = state.flows || [];
-    box.innerHTML = `<header class="page-heading"><h1>工作流库</h1><div class="directory-actions"><button class="button small" id="flowPickCases">案例库</button>
+    let desk = [];
+    try { desk = (await api('/api/desk?all=1')).workflows || []; } catch (e) { desk = []; }
+    const pinned = (id) => { const w = desk.find((x) => x.id === id); return w ? w.pinned : true; };
+    const modules = desk.filter((w) => w.kind !== 'flow');
+    const pin = (id) => pinned(id) ? '<span class="tag pin">在工作台</span>' : '';
+    box.innerHTML = `<header class="page-heading"><h1>工作流库</h1><div class="directory-actions">
         <button class="button small" id="flowPickTemplates">从模板开始</button>
-        <button class="button small" id="flowPickAi">AI 帮我搭</button>
         <button class="button primary small" id="flowPickNew">＋ 新建流程</button>
-</div></header>
+      </div></header>
+      <p class="lib-tip">右键一个工作流：添加到工作台 / 从工作台移出 / 改名 / 删除</p>
+      <h2 class="lib-sub">内置模块</h2>
+      <div class="flow-picker">${modules.map((m) => `<button class="flow-pick" data-module="${escapeHtml(m.id)}">
+          <span class="flow-pick-icon">${icon(m.kind === 'chushen' ? 'shield' : 'clock', 16)}</span>
+          <span class="flow-pick-main"><strong>${escapeHtml(m.name)}${pin(m.id)}</strong><span>${escapeHtml(m.desc || '')}</span></span>
+          <span class="flow-pick-meta">${escapeHtml(m.badge || '')}</span></button>`).join('')}</div>
+      <h2 class="lib-sub">搭建的流程</h2>
       <div class="flow-picker">
         ${flows.length ? flows.map((flow) => `<button class="flow-pick" data-open-flow="${escapeHtml(flow.id)}">
           <span class="flow-pick-icon">${icon('layers', 16)}</span>
-          <span class="flow-pick-main"><strong>${escapeHtml(flow.name)}${flow.tag ? `<span class="tag">${escapeHtml(flow.tag)}</span>` : ''}</strong>${flow.desc ? `<span>${escapeHtml(flow.desc)}</span>` : ''}</span>
+          <span class="flow-pick-main"><strong>${escapeHtml(flow.name)}${flow.tag ? `<span class="tag">${escapeHtml(flow.tag)}</span>` : ''}${pin(flow.id)}</strong>${flow.desc ? `<span>${escapeHtml(flow.desc)}</span>` : ''}</span>
           <span class="flow-pick-meta">${flow.nodes.length} 节点</span>
         </button>`).join('') : '<div class="recent-empty">还没有流程，新建一条开始。</div>'}
       </div>
 `;
+    const deskToggle = (wf) => ({ label: wf.pinned ? '从工作台移出' : '添加到工作台', onClick: () => setDeskPinned(wf, !wf.pinned) });
+    $$('[data-module]', box).forEach((btn) => {
+      const wf = modules.find((m) => m.id === btn.dataset.module);
+      btn.onclick = () => { location.hash = '#/'; setTimeout(() => openDeskResults(wf), 300); };
+      btn.addEventListener('contextmenu', (event) => showContextMenu(event, wf.name, [
+        deskToggle(wf),
+        { label: '改名', onClick: () => renameDeskItem(wf) },
+      ]));
+    });
     $$('[data-open-flow]', box).forEach(btn => {
       btn.onclick = () => openFlow(btn.dataset.openFlow);
       btn.addEventListener('contextmenu', (event) => {
         const flow = (state.flows || []).find((f) => f.id === btn.dataset.openFlow);
         if (!flow) return;
+        const wf = desk.find((x) => x.id === flow.id) || { id: flow.id, name: flow.name, kind: 'flow', pinned: true };
         showContextMenu(event, flow.name, [
+          { label: '编辑', onClick: () => openFlow(flow.id) },
+          deskToggle(wf),
           { label: '改名', onClick: () => renameFlow(flow.id, flow.name) },
-          { label: '删除', danger: true, onClick: () => removeFlow(flow.id, flow.name) },
+          { label: '删除流程', danger: true, onClick: () => removeFlow(flow.id, flow.name) },
         ]);
       });
     });
-    $('#flowPickCases').onclick = openCases;
     $('#flowPickTemplates').onclick = openTemplates;
-    $('#flowPickAi').onclick = openAi;
     $('#flowPickNew').onclick = openNewFlow;
   }
 
@@ -1022,22 +1043,18 @@
     if (builder) {
       actions.innerHTML = `
         <button class="button small" id="templateBtn">模板</button>
-        <button class="button small" id="aiBtn">${icon('sparkles', 14)} AI 帮我搭</button>
         <button class="button small" id="saveBtn">${icon('save', 14)} 保存</button>
         <button class="button small" id="versionsBtn">版本</button>
         <button class="button primary small" id="runBtn">▶ 试跑</button>`;
       $('#versionsBtn').addEventListener('click', openVersions);
       $('#templateBtn').addEventListener('click', openTemplates);
-      $('#aiBtn').addEventListener('click', openAi);
       $('#saveBtn').addEventListener('click', saveFlow);
       $('#runBtn').addEventListener('click', () => openRunPicker());
       return;
     }
     if (state.view === 'agent') {
 
-      actions.innerHTML = `<button class="button secondary" id="agentMemoryBtn">记忆</button>${settingsButton()}`;
-      $('#agentMemoryBtn').addEventListener('click', openAgentMemory);
-      $('#settingsBtn').addEventListener('click', openSettings);
+      actions.innerHTML = '';
       return;
     }
     if (['desk','flows','tools'].includes(state.view)) {
@@ -1098,8 +1115,9 @@
   let deskOpen = null;
   let deskTimer = null;
 
+  let deskSortable = null;
   async function renderDesk() {
-    $('#deskCreate').classList.remove('hidden');
+    $('#deskCreate').classList.add('hidden');   // 新建流程统一在工作流库里做，工作台只放入口
     const grid = $('#deskFlows');
     let data;
     try { data = await api('/api/desk'); } catch (error) {
@@ -1112,14 +1130,58 @@
         <span class="wf-name">${escapeHtml(wf.name)}</span>
         <span class="wf-desc">${escapeHtml(wf.desc || '')}</span>
         <span class="wf-foot"><span class="wf-badge ${wf.on === false ? 'off' : ''}">${escapeHtml(wf.badge || '')}</span>${wf.lastAt ? `<span>${escapeHtml(relTime(wf.lastAt))}</span>` : ''}</span>
-      </button>`).join('') || '<div class="desk-empty">还没有工作流</div>';
+      </button>`).join('') || `<div class="desk-empty">${icon('layers', 22, 1.5)}<span>工作台是空的：到「工作流库」里右键一个工作流 →「添加到工作台」</span></div>`;
     $$('.wf-card', grid).forEach((btn) => {
-      btn.onclick = () => openDeskResults(list.find((w) => w.id === btn.dataset.wf));
+      const wf = list.find((w) => w.id === btn.dataset.wf);
+      btn.onclick = () => openDeskResults(wf);
+      btn.addEventListener('contextmenu', (event) => showContextMenu(event, wf.name, deskMenuItems(wf)));
     });
+    // 拖动排序（SortableJS，网格自动对齐）；松手即保存顺序
+    if (deskSortable) { deskSortable.destroy(); deskSortable = null; }
+    if (window.Sortable && list.length > 1) {
+      deskSortable = window.Sortable.create(grid, {
+        animation: 160, draggable: '.wf-card', ghostClass: 'wf-ghost', chosenClass: 'wf-chosen', forceFallback: true, fallbackTolerance: 6,
+        onEnd: async () => {
+          const order = $$('.wf-card', grid).map((el) => el.dataset.wf);
+          try { await api('/api/desk/layout', { method: 'POST', body: JSON.stringify({ order }) }); } catch (error) { toast(error.message); }
+        },
+      });
+    }
     if (deskOpen) {
       const again = list.find((w) => w.id === deskOpen.id);
       if (again) openDeskResults(again); else closeDeskResults();
     }
+  }
+
+  // 工作台卡片右键：只放跟这张卡有关的操作
+  function deskMenuItems(wf) {
+    const items = [{ label: '查看结果', onClick: () => openDeskResults(wf) }];
+    if (wf.kind === 'autopay') {
+      items.push({ label: '立即跑一次', onClick: async () => { try { await api('/api/autopay/run', { method: 'POST', body: '{}' }); toast('已开始跑一轮'); } catch (e) { toast(e.message); } } });
+      items.push({ label: wf.on ? '暂停自动' : '开启自动', onClick: async () => { try { await api('/api/autopay', { method: 'POST', body: JSON.stringify({ enabled: !wf.on }) }); renderDesk(); } catch (e) { toast(e.message); } } });
+    }
+    if (wf.kind === 'flow') items.push({ label: '编辑流程', onClick: () => openFlow(wf.id) });
+    items.push({ label: '改名', onClick: () => renameDeskItem(wf) });
+    items.push({ label: '从工作台移出', danger: true, onClick: () => setDeskPinned(wf, false) });
+    return items;
+  }
+  async function renameDeskItem(wf) {
+    const name = prompt('新的名字：', wf.name);
+    if (!name || !name.trim() || name.trim() === wf.name) return;
+    try {
+      if (wf.kind === 'flow') await api('/api/flows/' + encodeURIComponent(wf.id), { method: 'PUT', body: JSON.stringify({ name: name.trim() }) });
+      else await api('/api/desk/layout', { method: 'POST', body: JSON.stringify({ rename: { id: wf.id, name: name.trim() } }) });
+      await reloadBootstrap();
+      if (state.view === 'flows') renderFlowLibrary($('#directoryPage')); else renderDesk();
+      toast('已改名');
+    } catch (e) { toast(e.message); }
+  }
+  async function setDeskPinned(wf, pinned) {
+    try {
+      await api('/api/desk/layout', { method: 'POST', body: JSON.stringify(pinned ? { show: wf.id } : { hide: wf.id }) });
+      toast(pinned ? `「${wf.name}」已添加到工作台` : `「${wf.name}」已从工作台移出（工作流库里还在，右键可加回）`);
+      if (state.view === 'flows') renderFlowLibrary($('#directoryPage')); else { if (deskOpen && deskOpen.id === wf.id) closeDeskResults(); renderDesk(); }
+    } catch (e) { toast(e.message); }
   }
 
   function closeDeskResults() {
