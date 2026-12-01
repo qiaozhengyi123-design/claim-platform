@@ -24,6 +24,9 @@ TYPE_RULES = [
     ("银行卡", lambda s: any(k in s for k in ("银联", "UnionPay", "借记卡", "储蓄卡"))),
     ("医保结算单", lambda s: "结算" in s and any(k in s for k in ("个人支付", "个人现金", "报销合计", "先行自付"))),
     ("发票", lambda s: any(k in s for k in ("票据代码", "收费票据", "电子票据", "医疗收费", "发票"))),
+    # 020 反馈：长期/临时医嘱单（带住院号、床号，要排在住院病历前面）
+    # 出院记录里也有「出院医嘱」，所以只认「长期医嘱/临时医嘱」字样，且不是出院记录
+    ("医嘱单", lambda s: ("长期医嘱" in s or "临时医嘱" in s) and "出院记录" not in s and "出院小结" not in s),
     # 费用清单经常没有标题，靠表头组合认
     ("费用清单", lambda s: any(k in s for k in ("费用清单", "费用明细", "明细清单", "收费明细"))
                          or ("项目名称" in s and "单价" in s and "数量" in s)),
@@ -31,7 +34,8 @@ TYPE_RULES = [
     ("出院小结", lambda s: "出院记录" in s or "出院小结" in s),
     ("入院记录", lambda s: "入院记录" in s),
     ("门诊病历", lambda s: any(k in s for k in ("门诊病历", "门急诊病历", "门(急)诊病历", "就诊记录"))),
-    ("检查报告", lambda s: any(k in s for k in ("报告单", "检查报告", "检验报告", "影像诊断"))),
+    ("检查报告", lambda s: any(k in s for k in ("报告单", "检查报告", "检验报告", "影像诊断", "图文报告",
+                                                        "成像", "检查所见", "超声所见", "影像所见", "检查结论"))),
     ("住院病历", lambda s: "住院号" in s and any(k in s for k in ("床号", "病区", "记录", "医师"))),
     ("事故证明", lambda s: any(k in s for k in ("事故证明", "事故认定", "事故经过", "受伤经过"))),
 ]
@@ -80,7 +84,18 @@ def classify(text):
     for name, test in TYPE_RULES:
         if test(s):
             return name
+    if _looks_like_list(text or ""):   # 用原文：去掉空格后相邻金额会粘在一起
+        return "费用清单"   # 020 反馈：清单续页没表头，只剩一行行药名+规格+金额
     return "未识别"
+
+
+_UNITS = ("mg", "ml", "g*", "片", "粒", "支", "盒", "瓶", "袋", "次", "项", "组")
+
+
+def _looks_like_list(s):
+    money = len(re.findall(r"\d+\.\d{2}(?!\d)", s))
+    units = sum(s.lower().count(u) for u in _UNITS)
+    return money >= 8 and units >= 4
 
 
 def invoice_fields(text):
@@ -137,6 +152,13 @@ def selftest():
         ("户口本", classify("常住人口登记卡 户主或与户主关系 子") == "户口本"),
         ("申请/声明/受益人签字页合一类", classify("受益人（签字）： 日期： 年 月 日") == "申请声明类" and classify("个人税收居民身份声明文件") == "申请声明类"),
         ("住院病程记录", classify("住院号 ZY01 医师 签名 病程记录") == "住院病历"),
+        ("长期医嘱单", classify("长期医嘱单 住院号 ZY01 床号 3 开始时间 停止时间") == "医嘱单"),
+        ("出院医嘱不算医嘱单", classify("出院记录 住院号 出院医嘱 长期医嘱 继续口服") == "出院小结"),
+        ("三维成像图文报告", classify("三维彩色成像图文报告 超声所见 胎儿") == "检查报告"),
+        ("无表头清单续页", classify("头孢呋辛钠 1.5g*1支 2 12.50 25.00 氯化钠 100ml 1瓶 3.20 3.20 "
+                                    "布洛芬片 0.2g*20片 1盒 8.60 8.60 换药 1次 15.00 15.00 "
+                                    "输液器 1支 2.00 2.00 注射费 1次 4.00 4.00") == "费用清单"),
+        ("普通文字不算清单", classify("患者自诉 3 天前不慎摔倒 左腕疼痛 查体 压痛 12.50") != "费用清单"),
         ("空白页", classify("  ") == "空白页"),
         ("页码", page_marker("第 2 页 / 共 3 页") == "第2页/共3页" and page_marker("没有页码") == ""),
         ("情况说明不当事故证明", classify("调查报告 立案号：LA1，出险人：甲，申请人：乙。特此说明！") == "情况说明"),

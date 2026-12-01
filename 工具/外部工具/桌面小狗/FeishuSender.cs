@@ -136,7 +136,7 @@ public static class FeishuSender
 			ClickAt(hwnd, 0.50, 0.175);
 
 			// 飞书搜索框会记住上次搜的内容，先全选删掉，否则新名字会接在后面
-			// （出现过「戚争艳车四通车四通」这种，搜出来就不对了）
+			// （出现过「张三李四李四」这种，搜出来就不对了）
 			PressCtrl(hwnd, VkA, ScA);
 			Thread.Sleep(60);
 			Tap(hwnd, VkDelete, ScDelete);

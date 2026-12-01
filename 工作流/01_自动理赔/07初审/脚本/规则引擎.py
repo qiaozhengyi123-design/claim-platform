@@ -490,6 +490,9 @@ def analyze_invoices(records):
 RECORD_TYPES = ("诊断证明", "门诊病历", "出院小结", "入院记录", "病案首页", "住院病历")
 INPATIENT_TYPES = ("出院小结", "入院记录", "病案首页", "住院病历")
 NO_PAGE_CHECK = ("其他", "未识别", "空白页", "申请声明类")   # 这些类别混了多种单据，不查缺页
+# 定点医院关键字：与网页插件默认值一致（插件设置页改过的话两边要同步）
+HOSPITAL_DESIGNATED = ("人民", "附属", "附院", "妇幼", "中医", "正骨", "989", "九八九", "150", "中心")
+HOSPITAL_BASIC = ("卫生所", "卫生室", "卫生院", "卫生服务中心", "服务站", "诊所", "门诊部", "疾控")
 
 
 def analyze_docs(pages):
@@ -997,6 +1000,22 @@ def compare(payload):
             "不一致字段": mismatched,
             "缺失字段": missing,
         })
+
+    # ---- 八B2、定点医院：口径照搬用户网页插件（工具/外部工具/网页自动识别，默认关键字 1.7.12）----
+    # 基层机构优先判非定点（社区卫生服务中心带“中心”也算非定点），再看定点关键字，都不中算非定点
+    claim_hospitals = []
+    for row in event_rows:
+        value = _cmp_text(row.get("hospital"))
+        if value and value not in claim_hospitals and "其他医院" not in value:
+            claim_hospitals.append(value)
+    if claim_hospitals:
+        non = [h for h in claim_hospitals if any(k in h for k in HOSPITAL_BASIC)
+               or not any(k in h for k in HOSPITAL_DESIGNATED)]
+        if non:
+            add("C-医院-定点", "理赔层", "就诊医院是否定点", "待核",
+                "非定点：%s；需要备注“同意非定点医院就医”" % "、".join(non))
+        else:
+            add("C-医院-定点", "理赔层", "就诊医院是否定点", "通过", "均为定点医院")
 
     # ---- 八C、发票：医院核对与号码查重（仅有 --invoices 时产生） ----
     if invoice_analysis:

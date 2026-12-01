@@ -5,7 +5,7 @@ using System.Text;
 
 /// <summary>
 /// C 列「机构」→ 飞书里的人。
-/// 内置 6 组默认值；exe 同目录放了「飞书联系人.txt」时以文件为准，一行一个 `机构=姓名`。
+/// 名单不进公开仓库：放 exe 同目录的「飞书联系人.txt」（UTF-8，一行一个 `机构=姓名`）。没有这个文件就一个都不发。
 /// </summary>
 internal static class FeishuMap
 {
@@ -52,12 +52,6 @@ internal static class FeishuMap
 		}
 
 		Dictionary<string, string> loaded = new Dictionary<string, string>(StringComparer.Ordinal);
-		loaded["孟津"] = "张亚静";
-		loaded["嵩县"] = "温炆龙";
-		loaded["伊川"] = "张艳艳";
-		loaded["宜阳"] = "季冰辉";
-		loaded["本部"] = "车四通";
-		loaded["偃师"] = "戚争艳";
 
 		try
 		{

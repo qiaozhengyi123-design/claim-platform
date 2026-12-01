@@ -471,11 +471,21 @@ const kindInfo = await detail.evaluate(() => {
   const sel = box && box.querySelector("select");
   const selText = sel && sel.selectedIndex >= 0 && sel.options[sel.selectedIndex] ? (sel.options[sel.selectedIndex].text || "") : "";
   const inp = box && box.querySelector("input:not([type=checkbox]):not([type=radio]),textarea");
-  let cause = picked.join("、") || tags.join("、") || t({ innerText: selText }) || (inp && inp.value) || "";
+  // 020 反馈：实际是 element-ui 的 el-select，只读输入框里没字。从 Vue 组件实例拿选中项：selectedLabel，没有就拿 value 去选项里对
+  const vm = box && box.querySelector(".el-select") && box.querySelector(".el-select").__vue__;
+  let vueText = "";
+  if (vm) {
+    const vals = [].concat(vm.value == null ? [] : vm.value);
+    const opts = vm.options || vm.cachedOptions || [];
+    vueText = (typeof vm.selectedLabel === "string" && vm.selectedLabel) ||
+      vals.map((v) => { const o = opts.find((x) => x.value === v); return o ? String(o.currentLabel || o.label || "") : ""; }).filter(Boolean).join("、");
+  }
+  let cause = picked.join("、") || tags.join("、") || vueText || t({ innerText: selText }) || (inp && inp.value) || "";
   if ((cause.match(/\d+\s*--/g) || []).length > 1) cause = "";   // 读到的是选项列表不是选中值，宁可当没读到
   const causeShape = box ? box.innerHTML.replace(/>[^<]*</g, "><").replace(/\s+/g, " ").slice(0, 300) : "";
-  return { checked, cause, causeShape };
-}).catch(() => ({ checked: [], cause: "", causeShape: "" }));
+  const causeVue = vm ? { value: vm.value, options: (vm.options || []).length } : null;   // 排查用：选中值是代码不是客户信息
+  return { checked, cause, causeShape, causeVue };
+}).catch(() => ({ checked: [], cause: "", causeShape: "", causeVue: null }));
 // 出险原因读不到时不下结论（之前读空就一律判住院医疗，门诊意外案也被要住院病历），交给规则引擎按病历推断
 const causeText = String(kindInfo.cause || "");
 // 「非意外」里也有「意外」两个字，要排除
@@ -495,6 +505,7 @@ const extra = {
   claim_checked: kindInfo.checked,
   accident_cause: kindInfo.cause,
   accident_cause_shape: kindInfo.causeShape,   // 只有标签结构、不含文字，供排查字段长什么样
+  accident_cause_vue: kindInfo.causeVue,
 };
 if (!medicalKind) extra.missing.push("申请责任（理赔类型/出险原因）未取到");
 if (!addressFull) extra.missing.push("地址全链路未取到");

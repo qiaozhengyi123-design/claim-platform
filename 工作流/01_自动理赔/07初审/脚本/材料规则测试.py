@@ -55,6 +55,9 @@ r = run(FEE + [{"类型": "户口本"}, {"类型": "户口本", "孙辈": True},
 checks.append(("孙辈附了情况说明→通过", st(r, "C-材料-关系") == "通过"))
 r = run(FEE + [{"类型": "户口本"}], kind="住院医疗", age=6, id_type="户口本")
 checks.append(("户口本只有 1 页→待核（要首页+被保人页）", st(r, "C-材料-关系") == "待核"))
+checks.append(("县人民医院→定点", st(run(FEE, kind="住院医疗", events=[{"hospital": "某县人民医院"}]), "C-医院-定点") == "通过"))
+checks.append(("社区卫生服务中心带“中心”仍算非定点", st(run(FEE, kind="住院医疗", events=[{"hospital": "某街道社区卫生服务中心"}]), "C-医院-定点") == "待核"))
+checks.append(("没中关键字的私立医院→非定点", st(run(FEE, kind="住院医疗", events=[{"hospital": "某某骨科医院"}]), "C-医院-定点") == "待核"))
 r = run(FEE + [{"类型": "入院记录"}], self_pay=6000)
 checks.append(("申请责任没取到：住了院且无受伤经过→按住院医疗查", "住院医疗" in r["C-材料-发票"].get("医疗类型", "")))
 
