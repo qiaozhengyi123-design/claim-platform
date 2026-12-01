@@ -1208,7 +1208,15 @@ def compare(payload):
     elif image_has("费用") and not docs["页数"]:
         put("C-材料-清单", "费用清单", "通过", "已见费用类影像（未逐页确认）")
     else:
-        put("C-材料-清单", "费用清单", "命中", "缺：费用清单（门诊发票也要配门诊清单）")
+        # 用户 2026-12-01：没清单时把发票上的费用构成带出来，至少看得出钱花在哪类上（清单仍算缺）
+        parts = {}
+        for inv in (payload.get("发票证据") or {}).get("发票") or []:
+            for name, amount in (inv.get("费用构成") or {}).items():
+                parts[name] = round(parts.get(name, 0) + float(amount or 0), 2)
+        note = ("；发票费用构成：" + "、".join("%s %.2f" % kv for kv in sorted(parts.items(), key=lambda kv: -kv[1]))) if parts else ""
+        put("C-材料-清单", "费用清单", "命中", "缺：费用清单（门诊发票也要配门诊清单）" + note)
+        if parts:
+            rules[-1]["费用构成"] = parts
 
     # 3. 病历
     inpatient_full = seen("入院记录", "病案首页", "住院病历")

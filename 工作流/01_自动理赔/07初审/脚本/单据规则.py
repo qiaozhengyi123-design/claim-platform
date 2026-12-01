@@ -98,6 +98,29 @@ def _looks_like_list(s):
     return money >= 8 and units >= 4
 
 
+# 医疗收费票据上的费用大类（用户 2026-12-01：没清单的案子，至少从发票看钱花在哪类上）
+FEE_ITEMS = ("西药费", "中成药费", "中药饮片", "中草药费", "检查费", "化验费", "治疗费", "手术费", "床位费",
+             "护理费", "诊察费", "一般诊疗费", "挂号费", "卫生材料费", "材料费", "放射费", "输血费", "输氧费", "麻醉费",
+             "其他费", "其他门急诊收费", "其他住院费用")
+
+
+def fee_items(text):
+    """发票费用构成：{大类: 金额}。大类后面可能隔一个数量列，取紧跟的第一个两位小数。"""
+    out = {}
+    raw = text or ""
+    for name in sorted(FEE_ITEMS, key=len, reverse=True):   # 先长后短，「卫生材料费」不被「材料费」抢走
+        for m in re.finditer(re.escape(name), raw):
+            if any(m.start() >= a and m.end() <= b for a, b in out.get("_spans", [])):
+                continue
+            n = re.match(r"[^\d\n]{0,4}\s*(?:\d{1,3}\s+)?(\d[\d,]*\.\d{2})(?!\d)", raw[m.end():])
+            if n:
+                out.setdefault(name, round(float(n.group(1).replace(",", "")), 2))
+                out.setdefault("_spans", []).append((m.start(), m.end()))
+                break
+    out.pop("_spans", None)
+    return out
+
+
 def invoice_fields(text):
     """发票上抠：号码（查重用）、合计、医院、各支付项。抠不到的不写。"""
     s = _flat(text)
@@ -110,6 +133,9 @@ def invoice_fields(text):
         out["金额合计"] = float(m.group(1).replace(",", ""))
     if hospital(s):
         out["医院"] = hospital(s)
+    items = fee_items(text)
+    if items:
+        out["费用构成"] = items
     return out
 
 
@@ -152,6 +178,8 @@ def selftest():
         ("户口本", classify("常住人口登记卡 户主或与户主关系 子") == "户口本"),
         ("申请/声明/受益人签字页合一类", classify("受益人（签字）： 日期： 年 月 日") == "申请声明类" and classify("个人税收居民身份声明文件") == "申请声明类"),
         ("住院病程记录", classify("住院号 ZY01 医师 签名 病程记录") == "住院病历"),
+        ("发票费用构成", fee_items("项目名称 数量 金额\n西药费 1 125.30\n卫生材料费 36.00\n检查费\n300.00\n治疗费 2 88.50")
+                         == {"西药费": 125.3, "卫生材料费": 36.0, "检查费": 300.0, "治疗费": 88.5}),
         ("长期医嘱单", classify("长期医嘱单 住院号 ZY01 床号 3 开始时间 停止时间") == "医嘱单"),
         ("出院医嘱不算医嘱单", classify("出院记录 住院号 出院医嘱 长期医嘱 继续口服") == "出院小结"),
         ("三维成像图文报告", classify("三维彩色成像图文报告 超声所见 胎儿") == "检查报告"),
