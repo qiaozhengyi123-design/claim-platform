@@ -26,6 +26,7 @@
     <Reference Include="PresentationFramework" />
     <Reference Include="System" />
     <Reference Include="System.Core" />
+    <Reference Include="System.Runtime.Serialization" />
     <Reference Include="System.Drawing" />
     <Reference Include="System.Windows.Forms" />
     <Reference Include="System.Xaml" />
@@ -37,6 +38,10 @@
     <Compile Include="FeishuSender.cs" />
     <Compile Include="Integrity.cs" />
     <Compile Include="Puppy.cs" />
+    <Compile Include="PixelDog.cs" />
+    <Compile Include="SelectionReader.cs" />
+    <Compile Include="PlatformClient.cs" />
+    <Compile Include="ConfirmCard.cs" />
     <Compile Include="RowReader.cs" />
     <Compile Include="RowResult.cs" />
     <Compile Include="Properties\AssemblyInfo.cs" />

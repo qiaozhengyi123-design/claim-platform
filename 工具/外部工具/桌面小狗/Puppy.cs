@@ -99,11 +99,12 @@ public class Puppy : Window
 		base.ShowInTaskbar = false;
 		base.ShowActivated = false;
 		base.Focusable = false;
-		this.restBitmap = Puppy.Load("rest.png");
-		this.peekBitmap = Puppy.Load("peek.png");
-		this.restPixels = Puppy.Pixels(this.restBitmap);
-		this.peekPixels = Puppy.Pixels(this.peekBitmap);
-		base.Width = 200.0;
+		// 2026-12-01 起换成像素小狗（PixelDog.cs）；peek 层留着但一直透明
+		this.restBitmap = PixelDog.Frame("sit_a", Puppy.DogScale);
+		this.peekBitmap = this.restBitmap;
+		this.restPixels = PixelDog.Pixels("sit_a", Puppy.DogScale);
+		this.peekPixels = new byte[this.restPixels.Length];
+		base.Width = (double)this.restBitmap.PixelWidth;
 		base.Height = base.Width * (double)this.restBitmap.PixelHeight / (double)this.restBitmap.PixelWidth;
 		base.Left = SystemParameters.WorkArea.Right - base.Width - 36.0;
 		base.Top = SystemParameters.WorkArea.Bottom - base.Height - 30.0;
@@ -114,6 +115,12 @@ public class Puppy : Window
 		this.resting.Source = this.restBitmap;
 		this.peeking.Source = this.peekBitmap;
 		this.peeking.Opacity = 0.0;
+		RenderOptions.SetBitmapScalingMode(this.resting, BitmapScalingMode.NearestNeighbor);
+		this.resting.RenderTransform = this.hop;
+		this.animTimer.Tick += delegate(object param0, EventArgs param1)
+		{
+			this.StepAnim();
+		};
 		this.scene.Children.Add(this.resting);
 		this.scene.Children.Add(this.peeking);
 		DockPanel dockPanel = new DockPanel();
@@ -145,7 +152,8 @@ public class Puppy : Window
 		{
 			if (e.ClickCount == 2)
 			{
-				this.CopyCurrentRow();
+				this.PlayJump();
+				this.TriggerNotify();
 				e.Handled = true;
 			}
 			else
@@ -364,7 +372,7 @@ public class Puppy : Window
 	private void ApplyHover(global::System.Windows.Point point, DateTime now)
 	{
 		bool flag = (this.expanded ? new Rect(0.0, 0.0, base.Width, base.Height).Contains(point) : this.TabBounds().Contains(point));
-		if (flag)
+		if (flag || (this.card != null && this.card.IsVisible))
 		{
 			this.lastInside = now;
 			this.SetExpanded(true);
@@ -548,9 +556,158 @@ public class Puppy : Window
 		thread.Start();
 	}
 
+	// ---------------- 像素小狗动作 ----------------
+	private const int DogScale = 8;
+
+	private readonly DispatcherTimer animTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(110.0) };
+	private readonly TranslateTransform hop = new TranslateTransform();
+	private string[] animFrames;
+	private double[] animDx;
+	private double[] animDy;
+	private int animIndex;
+	private bool animIdleAfter;
+	private int idleTick;
+	private ConfirmCard card;
+	private bool notifying;
+
+	private void ShowFrame(string name, double dx, double dy)
+	{
+		BitmapSource bmp = PixelDog.Frame(name, Puppy.DogScale);
+		this.resting.Source = bmp;
+		this.restBitmap = bmp;
+		this.restPixels = PixelDog.Pixels(name, Puppy.DogScale);
+		this.hop.X = dx;
+		this.hop.Y = dy;
+	}
+
+	private void Play(string[] frames, double[] dx, double[] dy, bool idleAfter)
+	{
+		this.animFrames = frames;
+		this.animDx = dx;
+		this.animDy = dy;
+		this.animIndex = 0;
+		this.animIdleAfter = idleAfter;
+		this.StepAnim();
+		this.animTimer.Start();
+	}
+
+	private void StepAnim()
+	{
+		if (this.animFrames == null)
+		{
+			this.animTimer.Stop();
+			return;
+		}
+		if (this.animIndex < this.animFrames.Length)
+		{
+			int i = this.animIndex++;
+			this.ShowFrame(this.animFrames[i], this.animDx == null ? 0.0 : this.animDx[i], this.animDy == null ? 0.0 : this.animDy[i]);
+			return;
+		}
+		if (!this.animIdleAfter)
+		{
+			this.animTimer.Stop();
+			this.ShowFrame("sit_a", 0.0, 0.0);
+			return;
+		}
+		// 坐着时慢慢摇尾巴：大部分时间 sit_a，偶尔甩一下
+		this.idleTick++;
+		int phase = this.idleTick % 14;
+		this.ShowFrame(phase == 10 || phase == 12 ? "sit_b" : "sit_a", 0.0, 0.0);
+	}
+
+	/// <summary>鼠标放上去：转一圈，然后坐下。</summary>
+	private void PlaySpin()
+	{
+		string[] f = new string[] { "side_r", "front", "side_l", "back", "side_r", "front", "sit_a", "sit_b", "sit_a" };
+		this.Play(f, null, null, true);
+	}
+
+	/// <summary>双击：前脚离地蹦跶、扭屁股、摇尾巴，跳完坐回去。</summary>
+	private void PlayJump()
+	{
+		string[] f = new string[] { "hind_a", "hind_b", "hind_a", "hind_b", "hind_a", "hind_b", "hind_a", "hind_b", "hind_a", "hind_b", "hind_a", "hind_b", "front", "sit_a" };
+		double[] dx = new double[] { -4, 4, -4, 4, -4, 4, -4, 4, -4, 4, -4, 4, 0, 0 };
+		double[] dy = new double[] { -10, -18, -10, 0, -10, -18, -10, 0, -10, -18, -10, 0, 0, 0 };
+		this.Play(f, dx, dy, true);
+	}
+
+	/// <summary>双击触发：读圈选的行 → 平台跑「补件通知」流程 → 卡片里预览，确认才发。</summary>
+	private void TriggerNotify()
+	{
+		if (this.notifying)
+		{
+			return;
+		}
+		this.notifying = true;
+		IntPtr target = RowReader.GetForegroundWindow();
+		if (this.card == null || !this.card.IsLoaded)
+		{
+			this.card = new ConfirmCard();
+			this.card.Closed += delegate(object param0, EventArgs param1)
+			{
+				this.card = null;
+			};
+		}
+		this.card.ShowBusy("正在读台账里圈选的行…");
+		this.card.Left = Math.Max(0.0, base.Left - this.card.Width - 8.0);
+		this.card.Top = Math.Max(0.0, base.Top + base.Height - this.card.Height);
+		this.card.Show();
+		ConfirmCard current = this.card;
+		Thread thread = new Thread(new ThreadStart(delegate
+		{
+			PlatformClient.StartResponse result = null;
+			string error = null;
+			try
+			{
+				System.Collections.Generic.List<LedgerRow> rows = SelectionReader.Read(target);
+				if (rows.Count == 0)
+				{
+					error = "圈选的行里 M 列备注都是空的，没有要发的。";
+				}
+				else
+				{
+					result = PlatformClient.Start(rows);
+					if (!result.Ok)
+					{
+						error = result.Error ?? "平台没返回原因";
+					}
+				}
+			}
+			catch (Exception ex)
+			{
+				error = ex.Message;
+			}
+			if (!this.Dispatcher.HasShutdownStarted)
+			{
+				this.Dispatcher.BeginInvoke(new Action(delegate
+				{
+					this.notifying = false;
+					if (!current.IsLoaded)
+					{
+						return;
+					}
+					if (error != null)
+					{
+						current.ShowError(error);
+					}
+					else
+					{
+						current.ShowPreview(result);
+					}
+				}), new object[0]);
+			}
+		}));
+		thread.IsBackground = true;
+		thread.SetApartmentState(ApartmentState.STA);
+		thread.Start();
+	}
+
 	// Token: 0x06000015 RID: 21 RVA: 0x0000343C File Offset: 0x0000163C
 	private void ResetPose()
 	{
+		this.animTimer.Stop();
+		this.ShowFrame("sit_a", 0.0, 0.0);
 		this.animationRevision++;
 		this.raised = false;
 		this.resting.BeginAnimation(UIElement.OpacityProperty, null);
@@ -566,6 +723,10 @@ public class Puppy : Window
 		if (this.expanded != value)
 		{
 			this.expanded = value;
+			if (value)
+			{
+				this.PlaySpin();
+			}
 			int revision = ++this.slideRevision;
 			this.edgeTab.Visibility = (value ? Visibility.Collapsed : Visibility.Visible);
 			double x = (value ? 0.0 : ((this.dockEdge == 0) ? (-base.Width) : ((this.dockEdge == 1) ? base.Width : 0.0)));
@@ -1015,7 +1176,7 @@ public class Puppy : Window
 	private readonly Border edgeTab = new Border
 	{
 		// 收起时留在屏幕边上的小条：橙色底 + 小狗头像，一眼能认出是它
-		Background = new SolidColorBrush(global::System.Windows.Media.Color.FromRgb(245, 140, 30)),
+		Background = new SolidColorBrush(global::System.Windows.Media.Color.FromRgb(233, 169, 63)),
 		BorderBrush = new SolidColorBrush(global::System.Windows.Media.Color.FromRgb(byte.MaxValue, byte.MaxValue, byte.MaxValue)),
 		BorderThickness = new Thickness(1.5),
 		CornerRadius = new CornerRadius(6.0),

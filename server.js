@@ -8294,6 +8294,100 @@ const NODE_TYPES = {
     },
   },
 
+  // —— 补件通知（2026-12-01 用户口径）：桌面小狗双击把台账圈选的行送进来，按机构分人拼消息，人工确认后用飞书 CLI 以本人身份发 ——
+  bujian_build: {
+    name: '补件通知 · 拼消息',
+    group: '落地',
+    icon: 'send',
+    color: '#b26a00',
+    desc: '把台账圈选、M 列有备注的行按 C 列机构分给对应的人，拼成补件通知；发过的行不重复发。',
+    fields: [
+      { key: 'contacts', label: '机构 → 飞书联系人（每行 机构=姓名；机构写一部分也能匹配）', type: 'textarea', default: '' },
+      { key: 'days', label: '处理期限：立案日期往后几天', type: 'number', default: 5 },
+    ],
+    run(ctx, cfg) {
+      const rows = Array.isArray(ctx.case.rows) ? ctx.case.rows : [];
+      const contacts = bujianContacts(cfg.contacts);
+      const days = Number(cfg.days) > 0 ? Number(cfg.days) : 5;
+      const sent = bujianSent();
+      const groups = new Map();
+      const problems = [];
+      for (const r of rows) {
+        const remark = String(r.remark || '').trim();
+        if (!remark) continue;
+        const key = bujianKey(r);
+        if (sent[key]) { problems.push(`第 ${r.row} 行 ${r.insured || ''}：${sent[key].slice(0, 10)} 已发过`); continue; }
+        const org = String(r.org || '').trim();
+        const hit = contacts.find(([k]) => org === k) || contacts.find(([k]) => org.includes(k) || (org && k.includes(org)));
+        if (!hit) { problems.push(`第 ${r.row} 行：机构「${org || '空'}」没配联系人（在本节点里加一行 机构=姓名）`); continue; }
+        const d = bujianDate(r.date);
+        if (!d) { problems.push(`第 ${r.row} 行：H 列立案日期「${r.date || '空'}」认不出来`); continue; }
+        const due = new Date(d.getTime() + days * 86400000);
+        const md = (x) => `${x.getMonth() + 1}月${x.getDate()}日`;
+        const text = `${md(d)}上传，${md(due)}前处理\n${r.agent || ''}客户${r.insured || ''}，${remark}`;
+        if (!groups.has(hit[1])) groups.set(hit[1], { to: hit[1], parts: [], keys: [] });
+        groups.get(hit[1]).parts.push(text);
+        groups.get(hit[1]).keys.push(key);
+      }
+      // 同一个人的几条合成一条消息，中间空一行
+      const messages = [...groups.values()].map((g) => ({ to: g.to, text: g.parts.join('\n\n'), keys: g.keys }));
+      ctx.vars.bujian = { messages, problems };
+      return {
+        status: messages.length ? 'done' : 'warning',
+        summary: messages.length ? `要发给 ${messages.length} 个人，共 ${messages.reduce((n, m) => n + m.keys.length, 0)} 条` : '没有要发的',
+        fields: messages.map((m) => ({ label: '发给 ' + m.to, value: m.text })).concat(problems.length ? [{ label: '不发的行', value: problems.join('\n') }] : []),
+        issues: [],
+      };
+    },
+  },
+
+  bujian_send: {
+    name: '补件通知 · 飞书发送',
+    group: '落地',
+    icon: 'send',
+    color: '#1f9c76',
+    desc: '用飞书官方命令行（lark-cli）以你本人身份发出补件通知；发成功的行记进「补件通知-已发.json」。',
+    fields: [
+      { key: 'ids', label: '姓名 → 飞书 open_id（每行 姓名=ou_xxx；任务单 021 登录后查到填这里）', type: 'textarea', default: '' },
+      { key: 'larkCli', label: 'lark-cli 路径（留空自动找）', type: 'text', default: '' },
+      { key: 'dryRun', label: '只预演不真发（--dry-run）', type: 'checkbox', default: false },
+    ],
+    run(ctx, cfg) {
+      const plan = ctx.vars.bujian || { messages: [] };
+      if (!plan.messages.length) return { status: 'done', summary: '没有要发的' };
+      const ids = new Map(bujianContacts(cfg.ids));
+      const bin = bujianLarkCli(cfg.larkCli);
+      const sent = bujianSent();
+      const ok = [];
+      const failed = [];
+      for (const m of plan.messages) {
+        const id = ids.get(m.to);
+        if (!id) { failed.push(`${m.to}：没配 open_id（在「飞书发送」节点里加一行 ${m.to}=ou_xxx）`); continue; }
+        if (!bin) { failed.push(`${m.to}：找不到 lark-cli（先按任务单 021 装好，或在节点里填路径）`); continue; }
+        const args = ['api', 'POST', '/open-apis/im/v1/messages', '--as', 'user',
+          '--params', JSON.stringify({ receive_id_type: 'open_id' }),
+          '--data', JSON.stringify({ receive_id: id, msg_type: 'text', content: JSON.stringify({ text: m.text }) })];
+        if (cfg.dryRun) args.push('--dry-run');
+        const r = require('child_process').spawnSync(bin, args, { encoding: 'utf8', timeout: 30000, windowsHide: true });
+        const out = String(r.stdout || '') + String(r.stderr || '');
+        if (r.status === 0 && !/"code"\s*:\s*[1-9]/.test(out)) {
+          ok.push(m.to);
+          if (!cfg.dryRun) for (const k of m.keys) sent[k] = nowIso();
+        } else {
+          failed.push(`${m.to}：${(out || String(r.error || '')).replace(/\s+/g, ' ').slice(0, 160)}`);
+        }
+      }
+      if (!cfg.dryRun) bujianSaveSent(sent);
+      ctx.vars.bujianResult = { ok, failed };
+      return {
+        status: failed.length ? 'warning' : 'done',
+        summary: (cfg.dryRun ? '预演：' : '') + `发成功 ${ok.length} 人` + (failed.length ? `，失败 ${failed.length} 人` : ''),
+        fields: [{ label: '成功', value: ok.join('、') || '无' }].concat(failed.length ? [{ label: '失败', value: failed.join('\n') }] : []),
+        issues: failed,
+      };
+    },
+  },
+
   end: {
     name: '结束',
     group: '流程',
@@ -9018,6 +9112,79 @@ function capabilities() {
     try { exists = fs.existsSync(item.file); } catch (error) { exists = false; }
     return { ...item, exists };
   });
+}
+
+
+/* ---------------------------------------------------------------- 补件通知 */
+const BUJIAN_FLOW_ID = 'flow-bujian';
+const BUJIAN_SENT_FILE = path.join(DATA, '补件通知-已发.json');
+function bujianContacts(textValue) {
+  return String(textValue || '').split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !l.startsWith('#'))
+    .map((l) => { const i = l.indexOf('='); return i > 0 ? [l.slice(0, i).trim(), l.slice(i + 1).trim()] : null; })
+    .filter((x) => x && x[0] && x[1]);
+}
+function bujianKey(r) {
+  // 同一行同一条备注只发一次；备注改了算新的一条
+  return [r.row, String(r.insured || '').trim(), String(r.date || '').trim(), String(r.remark || '').trim()].join('|');
+}
+function bujianSent() { const v = readJson(BUJIAN_SENT_FILE, {}); return v && typeof v === 'object' ? v : {}; }
+function bujianSaveSent(v) { writeJson(BUJIAN_SENT_FILE, v); }
+function bujianDate(value) {
+  const t = String(value || '').trim();
+  let m = t.match(/(\d{4})\s*[-/.年]\s*(\d{1,2})\s*[-/.月]\s*(\d{1,2})/);
+  if (m) return new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  m = t.match(/^(\d{1,2})\s*[-/.月]\s*(\d{1,2})日?$/);   // 只有月日：按今年
+  if (m) return new Date(new Date().getFullYear(), Number(m[1]) - 1, Number(m[2]));
+  if (/^\d{5}$/.test(t)) return new Date(Date.UTC(1899, 11, 30) + Number(t) * 86400000);   // 表格日期序号
+  return null;
+}
+function bujianLarkCli(configured) {
+  const { spawnSync } = require('child_process');
+  if (configured && fs.existsSync(configured)) return configured;
+  // npm 装的是 lark-cli.cmd 外壳；直接调 .cmd 要经过 cmd.exe，消息里的换行会被截断，所以找它背后的 exe
+  const where = spawnSync(process.platform === 'win32' ? 'where' : 'which', ['lark-cli'], { encoding: 'utf8' });
+  const hits = String(where.stdout || '').split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
+  for (const h of hits) {
+    if (!/\.(cmd|ps1)$/i.test(h)) return h;
+    const base = path.join(path.dirname(h), 'node_modules', '@larksuite', 'cli');
+    const stack = [base];
+    for (let depth = 0; stack.length && depth < 400; depth++) {
+      const dir = stack.shift();
+      let list = [];
+      try { list = fs.readdirSync(dir, { withFileTypes: true }); } catch (e) { continue; }
+      for (const d of list) {
+        const full = path.join(dir, d.name);
+        if (d.isDirectory() && d.name !== 'node_modules') stack.push(full);
+        else if (/^lark-cli(\.exe)?$/i.test(d.name)) return full;
+      }
+    }
+  }
+  return '';
+}
+function bujianFlow() {
+  const flows = loadFlows();
+  let flow = flows.find((f) => f.id === BUJIAN_FLOW_ID);
+  if (!flow) {
+    flow = {
+      id: BUJIAN_FLOW_ID,
+      name: '补件通知 · 飞书',
+      desc: '桌面小狗双击触发：台账里圈选的行，M 列有备注的按机构发给对应的人；先在小狗卡片里确认再发。',
+      tag: '通知',
+      nodes: [
+        { id: 'b1', type: 'start', title: '小狗双击', x: 80, y: 60, config: { note: '桌面小狗送来台账圈选的行' } },
+        { id: 'b2', type: 'bujian_build', title: '拼补件通知', x: 400, y: 60, config: { contacts: '', days: 5 } },
+        { id: 'b3', type: 'human_confirm', title: '小狗卡片确认', x: 720, y: 60, config: { title: '确认发送补件通知', note: '在小狗旁边的卡片里点「确认发送」', checklist: '收件人对不对\n内容对不对' } },
+        { id: 'b4', type: 'bujian_send', title: '飞书发送', x: 1040, y: 60, config: { ids: '', larkCli: '', dryRun: false } },
+        { id: 'b5', type: 'end', title: '结束', x: 1360, y: 60, config: { note: '补件通知发完' } },
+      ],
+      edges: [{ from: 'b1', to: 'b2' }, { from: 'b2', to: 'b3' }, { from: 'b3', to: 'b4' }, { from: 'b4', to: 'b5' }],
+      createdAt: nowIso(),
+      updatedAt: nowIso(),
+    };
+    flows.push(flow);
+    saveFlows(flows);
+  }
+  return publishedFlow(flow) || flow;
 }
 
 /* ---------------------------------------------------------------- AI 生成流程 */
@@ -9892,6 +10059,31 @@ const server = http.createServer(async (req, res) => {
         }
       }
       return sendJson(res, 404, { ok: false, error: '没有这个案例' });
+    }
+
+    // —— 补件通知：桌面小狗调用 ——
+    if (pathname === '/api/bujian/start' && req.method === 'POST') {
+      const body = await readBody(req);
+      const rows = Array.isArray(body.rows) ? body.rows : [];
+      if (!rows.length) return sendJson(res, 400, { ok: false, error: '没收到台账行' });
+      const run = await startRun({ flow: bujianFlow(), caseData: { caseNo: '补件通知', rows } });
+      const live = RUNS.get(run.id);
+      const plan = (live && live.context.vars.bujian) || { messages: [], problems: [] };
+      if (run.status !== 'paused' && plan.messages.length) return sendJson(res, 500, { ok: false, error: '流程没停在确认步骤（流程被改过？）：' + run.status });
+      return sendJson(res, 200, { ok: true, runId: run.id, messages: plan.messages.map((m) => ({ to: m.to, text: m.text })), problems: plan.problems });
+    }
+    if (pathname === '/api/bujian/confirm' && req.method === 'POST') {
+      const body = await readBody(req);
+      const run = RUNS.get(String(body.runId || ''));
+      if (!run) return sendJson(res, 404, { ok: false, error: '这次预览已经过期（平台重启过），请重新双击小狗' });
+      if (run.status !== 'paused') return sendJson(res, 400, { ok: false, error: '这次已经发过或取消了' });
+      const waiting = run.steps.find((s) => s.nodeId === run.pausedStep);
+      if (waiting) { waiting.status = 'done'; waiting.summary = '小狗卡片已确认'; }
+      run.pausedStep = null;
+      run.status = 'running';
+      await advance(run, readSettings());
+      const result = run.context.vars.bujianResult || { ok: [], failed: [] };
+      return sendJson(res, 200, { ok: true, summary: `发成功 ${result.ok.length} 人` + (result.failed.length ? `，失败 ${result.failed.length} 人` : ''), failed: result.failed });
     }
 
     if (pathname === '/api/runs' && req.method === 'POST') {
