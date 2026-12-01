@@ -22,6 +22,8 @@ const AGREE_RE = /^原件与微信申请一致$/;                        // 025 
 const OK_RE = /^确定$/;                                          // 再点这个
 const YES_RE = /^(是|确定|确认)$/;                              // 弹窗确认键
 const BAD_RE = /失败|错误|异常|不能|不允许|未通过|超时/;         // 弹窗/提示里出现就停
+// 025 实测：提交成功后系统会报「跳转页数为空，影像页跳转失败」，件其实已经离开队列——这是无害提示，不算失败
+const WARN_RE = /影像页跳转失败|跳转页数为空/;
 const log = (...a) => console.log("[资料确认]", ...a);
 await mkdir(OUT_DIR, { recursive: true });
 const report = { mode: MODE, max: MAX, at: new Date().toISOString(), steps: [] };
@@ -171,13 +173,16 @@ while (done < (MODE === "看" ? 1 : MAX)) {
   const toast = await page.evaluate(() => [...document.querySelectorAll(".el-message,.el-notification")].map((e) => e.innerText.replace(/\s+/g, " ")).join(" | "));
   await appendFile(ledger, [new Date().toISOString(), caseNo, pay, boxText, toast].map((x) => '"' + String(x).replace(/"/g, "'") + '"').join(",") + "\n", "utf8");
   step("提示 " + caseNo, toast);
-  if (BAD_RE.test(toast)) await finish(6, "PAY_FAILED " + caseNo);
+  // 025 实测：提交成功后也会报「影像页跳转失败」，真正判据是「件有没有离开工作队列」，这里只警告不中断
+  if (BAD_RE.test(toast) && !WARN_RE.test(toast)) await finish(6, "PAY_FAILED " + caseNo);
 
-  // 回列表，确认这件已经不在工作队列里
-  if (opened) { await page.goto(listUrl, { timeout: 90000 }).catch(() => {}); await page.waitForTimeout(2500); }
+  // 回列表，确认这件已经不在工作队列里（025 实测：列表要稍等，缓存会短暂显示旧数据，点两次查询）
+  if (opened) { await page.goto(listUrl, { timeout: 90000 }).catch(() => {}); await page.waitForTimeout(4000); }
   else await clickText(/^(关闭|返回|取消)$/, ".el-dialog__wrapper:not([style*='display: none'])");
-  await page.evaluate(() => { for (const b of document.querySelectorAll("button,.el-button")) if ((b.innerText || "").trim() === "查询" && b.offsetWidth) b.click(); });
-  await page.waitForTimeout(3000);
+  for (let i = 0; i < 2; i++) {
+    await page.evaluate(() => { for (const b of document.querySelectorAll("button,.el-button")) if ((b.innerText || "").trim() === "查询" && b.offsetWidth) b.click(); });
+    await page.waitForTimeout(4000);
+  }
   const after = await pools();
   if (after.queue && after.queue.rows.some((r) => caseOf(after.queue, r) === caseNo)) await finish(7, "STILL_IN_QUEUE " + caseNo);
   done++;
