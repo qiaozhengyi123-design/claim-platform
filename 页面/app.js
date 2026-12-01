@@ -379,21 +379,29 @@
   }
   /* 本地 Agent（2026-12-01 改）：不在平台里另起 AI，而是把话写成消息投进 DSH 的收件箱，DSH 巡检时接活、回复写回来 */
   let relayTimer = null;
+  let lastViewLabel = '';
+  const VIEW_LABEL = { desk: '工作台', flows: '工作流库', tools: '工具与能力', builder: '流程编辑器', agent: '本地 Agent' };
+  window.addEventListener('hashchange', (event) => {
+    // 记下离开前的页面，用户说「这个按钮」时 DSH 知道指哪
+    const from = String(event.oldURL || '').split('#')[1] || '/';
+    const key = from.startsWith('/flows') ? 'flows' : from.startsWith('/tools') ? 'tools' : from.startsWith('/flow/') ? 'builder' : from.startsWith('/agent') ? 'agent' : 'desk';
+    if (key !== 'agent') lastViewLabel = (VIEW_LABEL[key] || key) + (from.startsWith('/flow/') ? '（' + decodeURIComponent(from.slice(6)) + '）' : '');
+  });
   function renderAgent() {
     const box = $('#dshRelay');
     if (!box.dataset.ready) {
       box.dataset.ready = '1';
-      box.innerHTML = `<p class="relay-tip">在这里说要改哪个模块、哪个工作流，消息会转给 DSH。DSH 每轮巡检（约 5 分钟）接活，改完把回复写回这里。</p>
+      box.innerHTML = `<p class="relay-tip">在这里说要改哪个模块、哪个工作流，消息会转给 DSH。发出去平台马上叫起后台 DSH 处理，它记得这里聊过的所有内容，改完回复显示在这里。</p>
         <div class="relay-list" id="relayList"></div>
         <form class="relay-form" id="relayForm">
-          <textarea id="relayText" rows="3" placeholder="例如：补件通知的消息末尾加一句“请尽快处理”；初审详情里把影像放到最上面…"></textarea>
+          <textarea id="relayText" rows="3" placeholder="随手说平台哪里要改：例如工作台卡片字太小；初审详情里把影像放到最上面；补件通知末尾加一句“请尽快处理”…"></textarea>
           <button class="button primary" type="submit">发给 DSH ${icon('send', 15)}</button>
         </form>`;
       $('#relayForm').onsubmit = async (event) => {
         event.preventDefault();
         const text = $('#relayText').value.trim();
         if (!text) return;
-        try { await api('/api/dsh/inbox', { method: 'POST', body: JSON.stringify({ text }) }); $('#relayText').value = ''; toast('已转给 DSH'); loadRelay(); }
+        try { await api('/api/dsh/inbox', { method: 'POST', body: JSON.stringify({ text, view: lastViewLabel }) }); $('#relayText').value = ''; toast('已转给 DSH'); loadRelay(); }
         catch (error) { toast(error.message); }
       };
     }
@@ -409,7 +417,7 @@
     list.innerHTML = items.length ? items.map((m) => `<article class="relay-item">
         <div class="relay-me"><span>${escapeHtml(relTime(m.at))}</span><p>${escapeHtml(m.text)}</p></div>
         ${m.reply ? `<div class="relay-dsh"><span>DSH · ${escapeHtml(relTime(m.replyAt))}</span><p>${escapeHtml(m.reply)}</p></div>`
-          : `<div class="relay-wait">${m.taken ? 'DSH 正在处理…' : '等 DSH 下一轮巡检接活…'}</div>`}
+          : `<div class="relay-wait">${m.taken ? 'DSH 正在处理…' : 'DSH 马上接活…'}</div>`}
       </article>`).join('') : '<div class="desk-empty">还没发过消息</div>';
   }
   async function loadAgentHistory() {

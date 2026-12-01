@@ -9414,6 +9414,99 @@ function deskDetail(id, key) {
 }
 
 
+
+/* ---------------------------------------------------------------- 本地 Agent 后台 DSH（2026-12-01：有新消息立刻处理，不等巡检；固定会话 + 最近对话做记忆） */
+const RELAY_SESSION_FILE = path.join(DATA, '本地Agent会话.json');
+const relayState = { busy: false, current: '', lastError: '' };
+function relayPending() {
+  let files = [];
+  try { files = fs.readdirSync(DSH_INBOX).filter((f) => /^P\d+\.json$/.test(f)).sort(); } catch (e) { return []; }
+  return files.map((f) => f.replace(/\.json$/, '')).filter((id) => !fs.existsSync(path.join(DSH_INBOX, id + '-回复.json')) && !fs.existsSync(path.join(DSH_INBOX, id + '-接单.json')));
+}
+function relayHistory(beforeId, limit = 20) {
+  // 备份记忆：平台上之前的对话（会话丢了也能接上）
+  return dshInboxList().filter((m) => m.id < beforeId && m.reply).slice(0, limit).reverse()
+    .map((m) => `用户：${m.text}\nDSH：${m.reply}`).join('\n\n');
+}
+function relayPrompt(id, textValue, withHistory, msgView) {
+  const history = withHistory ? relayHistory(id) : '';
+  return [
+    '你是在「理赔作业台」平台后台运行的 DSH，用户在平台「本地 Agent」页给你发了一条消息。这个入口专门用来随手小修平台的问题、加小需求。',
+    '平台代码地图：页面结构 页面/index.html；页面逻辑 页面/app.js；样式 页面/主题.css、页面/工作台.css；后台接口与流程节点 server.js；运行数据 数据\\（flows.json 工作流、工作台.json 卡片顺序/名字、settings.json 接口设置）。',
+    '改完要在回复里说清怎么生效：只动了 页面\\ 下的文件 → 「刷新页面就行」；动了 server.js → 「要重启平台」。不要自己重启平台（会把正在干活的你也关掉）。',
+    '活太大（要新做一整块功能、动付款逻辑）就先在回复里说明打算怎么改、问用户要不要做。',
+    '规则：按仓库 AGENTS.md 办事；用户要改模块、工作流、页面就直接改仓库代码（先 git pull --rebase，改完自测、commit、push）；',
+    '付款、给同事发消息这类撤不回的事先问用户，不要直接做；不要自己写 与Claude\\平台消息 里的回复文件，平台会把你最后一段话当回复显示。',
+    '最后用中文大白话回复，开头先说结论，三句以内。',
+    history ? '\n【之前在平台上的对话（记忆）】\n' + history : '',
+    msgView ? '\n【用户发消息时正在看的页面】' + msgView : '',
+    '\n【这次的消息】\n' + textValue,
+  ].join('\n');
+}
+function relayRunOne(id) {
+  return new Promise((resolve) => {
+    const msg = readJson(path.join(DSH_INBOX, id + '.json'), {});
+    writeJson(path.join(DSH_INBOX, id + '-接单.json'), { at: nowIso(), by: '平台后台 DSH' });
+    const saved = readJson(RELAY_SESSION_FILE, {});
+    const attempt = (sessionId, withHistory, retried) => {
+      const settings = readSettings();
+      if (!findDshCommand() || !ensureDshHome()) return done('找不到 DSH 安装或 headless 配置：请在工作电脑上先打开一次 DSH。', true);
+      const child = spawnDshChild(sessionId, settings);
+      if (!child) return done('启动 DSH 失败', true);
+      let buffer = ''; let finalText = ''; const texts = []; let stderr = '';
+      const killer = setTimeout(() => { stderr += '\n超过 15 分钟没完成，已停止'; try { child.kill(); } catch (e) { /* 已结束 */ } }, 15 * 60000);
+      const handle = (line) => {
+        let ev; try { ev = JSON.parse(line); } catch (e) { return; }
+        if (ev.type === 'session' && ev.sessionId) writeJson(RELAY_SESSION_FILE, { sessionId: ev.sessionId, updatedAt: nowIso() });
+        if (ev.type === 'text' && ev.text) texts.push(ev.text);
+        if (ev.type === 'final' && ev.text) finalText = ev.text;
+        if (ev.type === 'error' && ev.message) stderr += '\n' + ev.message;
+      };
+      child.stdout.on('data', (c) => { buffer += c.toString(); const lines = buffer.split(/\r?\n/); buffer = lines.pop() || ''; lines.forEach(handle); });
+      child.stderr.on('data', (c) => { stderr = (stderr + c.toString()).slice(-3000); });
+      child.on('error', (e) => { stderr += '\n' + String(e.message || e); });
+      child.on('close', (code) => {
+        clearTimeout(killer);
+        if (buffer.trim()) handle(buffer);
+        const answer = cleanModelText(finalText || texts.join(''));
+        if (answer) return done(answer, false);
+        // 旧会话续不上（被清理/损坏）：换新会话、带上平台对话记录再来一次
+        if (sessionId && !retried) { try { fs.rmSync(RELAY_SESSION_FILE, { force: true }); } catch (e) { /* ignore */ } return attempt('', true, true); }
+        return done(`DSH 没有回复（退出码 ${code}）：${stderr.trim().slice(0, 300)}`, true);
+      });
+      child.stdin.write(relayPrompt(id, msg.text || '', withHistory, msg.view || '') + '\n');
+      child.stdin.end();
+    };
+    const done = (reply, failed) => {
+      writeJson(path.join(DSH_INBOX, id + '-回复.json'), { reply: (failed ? '⚠️ ' : '') + reply, at: nowIso(), by: '平台后台 DSH' });
+      if (failed) relayState.lastError = reply;
+      resolve();
+    };
+    // 有固定会话就续上（DSH 自己记得全部聊天）；同时也带上最近对话，双保险
+    attempt(saved.sessionId || '', true, false);
+  });
+}
+async function relayDrain() {
+  if (relayState.busy) return;
+  relayState.busy = true;
+  try {
+    let next;
+    while ((next = relayPending()[0])) {   // 一次只处理一条，免得两个 DSH 同时改同一处
+      relayState.current = next;
+      await relayRunOne(next);
+    }
+  } finally {
+    relayState.busy = false;
+    relayState.current = '';
+  }
+}
+function relayWatch() {
+  try { fs.mkdirSync(DSH_INBOX, { recursive: true }); } catch (e) { /* ignore */ }
+  try { fs.watch(DSH_INBOX, () => setTimeout(relayDrain, 500)); } catch (e) { /* 不支持就靠下面的兜底 */ }
+  setInterval(relayDrain, 60000);   // 兜底：万一漏了文件事件，每分钟扫一次（只看文件，不调大模型）
+  setTimeout(relayDrain, 5000);
+}
+
 /* ---------------------------------------------------------------- 本地 Agent → DSH 收件箱（2026-12-01：平台不另起 AI，只把话转给 DSH） */
 // 约定：平台写 与Claude/平台消息/<id>.json；DSH 巡检看到没有 <id>-回复.json 的就接活，开工先写 <id>-接单.json（可选），做完写 <id>-回复.json {reply}
 const DSH_INBOX = path.join(ROOT, '与Claude', '平台消息');
@@ -10298,8 +10391,9 @@ const server = http.createServer(async (req, res) => {
       if (!textValue) return sendJson(res, 400, { ok: false, error: '内容是空的' });
       fs.mkdirSync(DSH_INBOX, { recursive: true });
       const id = 'P' + Date.now();
-      writeJson(path.join(DSH_INBOX, id + '.json'), { id, at: nowIso(), from: '用户（平台本地 Agent 页）', text: textValue.slice(0, 4000),
-        要求: '按 AGENTS.md「平台消息」一节处理：改仓库里的模块/工作流，做完写 ' + id + '-回复.json（reply 写大白话结论）' });
+      writeJson(path.join(DSH_INBOX, id + '.json'), { id, at: nowIso(), from: '用户（平台本地 Agent 页）', text: textValue.slice(0, 4000), view: String(body.view || '').slice(0, 80),
+        要求: '平台后台 DSH 会立刻处理这条消息' });
+      setTimeout(relayDrain, 300);
       return sendJson(res, 200, { ok: true, id });
     }
 
@@ -10496,6 +10590,8 @@ server.listen(PORT, '127.0.0.1', () => {
   scheduleClaimsPlan();
   // 资料确认自动付款：开机 30 秒后先跑一轮，之后每分钟看一次是否到 5 分钟
   setTimeout(() => { try { autopayTick(); } catch (error) { /* ignore */ } }, 30000);
+  // 本地 Agent：消息文件夹一有新文件就叫起后台 DSH
+  try { relayWatch(); } catch (error) { /* ignore */ }
   setInterval(() => { try { autopayTick(); } catch (error) { /* ignore */ } }, 60000);
 });
 process.on('exit', () => { try { stopDshWarm(); } catch (error) { /* ignore */ } });
