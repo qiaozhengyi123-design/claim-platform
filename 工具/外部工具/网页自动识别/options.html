@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <title>定点医院关键字设置</title>
+  <link rel="stylesheet" href="options.css">
+</head>
+<body>
+  <main>
+    <header>
+      <h1>定点医院关键字设置</h1>
+      <p class="hint">在“治疗医院 / 医院名称”里出现任意一个<b>定点关键字</b>，就判定为定点、不填备注。基层关键字优先：命中即按非定点并填备注。一行一个词，保存后已打开的理赔页面会自动生效，不用刷新。</p>
+    </header>
+
+    <div class="grid">
+      <section>
+        <h2>定点关键字</h2>
+        <textarea id="designated" spellcheck="false" placeholder="人民&#10;附属&#10;中心"></textarea>
+        <p class="note">例如：人民、附属、附院、妇幼、中医、正骨、989、九八九、150、中心</p>
+      </section>
+      <section>
+        <h2>基层/非定点关键字（优先）</h2>
+        <textarea id="nonDesignated" spellcheck="false" placeholder="卫生所&#10;卫生院&#10;社区卫生服务中心"></textarea>
+        <p class="note">例如：卫生所、卫生室、卫生院、卫生服务中心、服务站、诊所、门诊部</p>
+      </section>
+    </div>
+
+    <div class="actions">
+      <button id="save" class="primary">保存</button>
+      <button id="reset">恢复默认</button>
+      <span id="status" role="status"></span>
+    </div>
+
+    <p class="hint small">判定顺序：出险地点兜底（直接非定点）→ 基层关键字 → 定点关键字 → 都没有则非定点。两组关键字不能同时为空。</p>
+  </main>
+
+  <script src="hospital-keywords.js"></script>
+  <script src="options.js"></script>
+</body>
+</html>

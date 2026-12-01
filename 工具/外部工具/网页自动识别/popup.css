@@ -1,0 +1,76 @@
+body {
+  margin: 0;
+  width: 420px;
+  font-family: "Microsoft YaHei UI", "Microsoft YaHei", Arial, sans-serif;
+  color: #1f2933;
+  background: #f7f9fb;
+}
+
+main {
+  padding: 12px;
+}
+
+header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+h1 {
+  margin: 0;
+  font-size: 16px;
+}
+
+button {
+  border: 1px solid #b8c6d1;
+  background: #ffffff;
+  color: #1f2933;
+  border-radius: 4px;
+  padding: 6px 10px;
+  cursor: pointer;
+}
+
+button:hover {
+  background: #eef6ff;
+  border-color: #79aee8;
+}
+
+#status {
+  margin: 10px 0;
+  color: #52616f;
+  font-size: 12px;
+}
+
+.field {
+  display: grid;
+  grid-template-columns: 76px 1fr auto;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 0;
+  border-bottom: 1px solid #e3e8ee;
+}
+
+.label {
+  font-weight: 600;
+}
+
+.value {
+  min-height: 20px;
+  padding: 5px 7px;
+  background: #ffffff;
+  border: 1px solid #d7dee6;
+  border-radius: 4px;
+  overflow-wrap: anywhere;
+}
+
+.empty {
+  color: #9aa6b2;
+}
+
+footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 12px;
+}

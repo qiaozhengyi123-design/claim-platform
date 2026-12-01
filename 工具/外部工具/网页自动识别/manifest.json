@@ -1,0 +1,37 @@
+{
+  "manifest_version": 3,
+  "name": "理赔页面字段采集助手",
+  "version": "1.7.14",
+  "description": "自动点开出险信息；医院名称按“治疗医院 > 医院名称 > 出险地点”顺序采集，医院名称只取自己那一格的值并去掉结尾句号；定点判定关键字可在扩展设置页自行增删（默认人民/附属/附院/妇幼/中医/中心/正骨/989/150），基层机构（含疾控中心）优先按非定点；其余自动填“同意非定点医院就医”；调试报告自动脱敏。",
+  "permissions": [
+    "activeTab",
+    "scripting",
+    "clipboardWrite",
+    "storage"
+  ],
+  "action": {
+    "default_title": "采集理赔字段",
+    "default_popup": "popup.html"
+  },
+  "options_ui": {
+    "page": "options.html",
+    "open_in_tab": true
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "http://core.minshenglife.com/doradoClaim/*",
+        "https://core.minshenglife.com/doradoClaim/*"
+      ],
+      "js": [
+        "hospital-keywords.js",
+        "content.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ],
+  "host_permissions": [
+    "http://core.minshenglife.com/doradoClaim/*",
+    "https://core.minshenglife.com/doradoClaim/*"
+  ]
+}
