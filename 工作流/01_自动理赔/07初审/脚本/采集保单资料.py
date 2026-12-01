@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 import json
 import os
+import re
 import time
 from datetime import date as calendar_date
 from pathlib import Path
@@ -489,7 +490,9 @@ def requested(ctx):
     if "疾病" in checked or "重大疾病" in checked:
         result.append("重大疾病")
     if "医疗" in checked:
-        result.append("意外伤害医疗" if "意外" in ctx["cause"] else "住院医疗")
+        cause = str(ctx.get("cause") or "")
+        accident = bool(re.search(r"(^|[^非])意外", cause))   # 「9--非意外-自杀/自伤」不算意外
+        result.append("意外伤害医疗" if accident else "住院医疗")
     return result
 
 def match_riders(rows, insured, needs, date):

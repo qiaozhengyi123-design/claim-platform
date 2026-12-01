@@ -466,15 +466,22 @@ const kindInfo = await detail.evaluate(() => {
   const box = causeItem && causeItem.querySelector(".el-form-item__content");
   const picked = box ? [...box.querySelectorAll("input:checked")].map((e) => t(e.closest("label"))).filter(Boolean) : [];
   const tags = box ? [...box.querySelectorAll(".el-select__tags-text,.el-tag")].map(t).filter(Boolean) : [];
+  // 019 反馈：读整格文字会把原生下拉框的全部选项读进来（「1--疾病2--意外9--非意外…」），5 件全误判意外。
+  // 原生下拉只取选中那一项；不再用整格文字兜底
+  const sel = box && box.querySelector("select");
+  const selText = sel && sel.selectedIndex >= 0 && sel.options[sel.selectedIndex] ? (sel.options[sel.selectedIndex].text || "") : "";
   const inp = box && box.querySelector("input:not([type=checkbox]):not([type=radio]),textarea");
-  const cause = picked.join("、") || tags.join("、") || (inp && inp.value) || t(box);
+  let cause = picked.join("、") || tags.join("、") || t({ innerText: selText }) || (inp && inp.value) || "";
+  if ((cause.match(/\d+\s*--/g) || []).length > 1) cause = "";   // 读到的是选项列表不是选中值，宁可当没读到
   const causeShape = box ? box.innerHTML.replace(/>[^<]*</g, "><").replace(/\s+/g, " ").slice(0, 300) : "";
   return { checked, cause, causeShape };
 }).catch(() => ({ checked: [], cause: "", causeShape: "" }));
 // 出险原因读不到时不下结论（之前读空就一律判住院医疗，门诊意外案也被要住院病历），交给规则引擎按病历推断
 const causeText = String(kindInfo.cause || "");
+// 「非意外」里也有「意外」两个字，要排除
+const isAccident = /(^|[^非])意外/.test(causeText);
 const medicalKind = !kindInfo.checked.some((x) => x.includes("医疗")) || !causeText ? ""
-  : (causeText.includes("意外") ? "意外伤害医疗" : "住院医疗");
+  : (isAccident ? "意外伤害医疗" : "住院医疗");
 
 const extra = {
   tool: "EgoLite native browser CLI", capturedAt: new Date().toISOString(), source: "读取当前案件（详情页客户信息区）",
