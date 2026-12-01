@@ -9278,7 +9278,7 @@ function autopayRunOnce(trigger) {
     delete cleanEnv.DSH_PROFILE;
     delete cleanEnv.DSH_PROFILE_DIR;
     delete cleanEnv.DSH_WEB_URL;
-    const child = require('child_process').spawn(cfg.egoCmd, ['nodejs', '-e', `"${code}"`], { shell: true, windowsHide: true, env: cleanEnv });
+    const child = require('child_process').spawn(cfg.egoCmd, ['nodejs', '-e', code], { windowsHide: true, env: cleanEnv });
     let out = '';
     child.stdout.on('data', (d) => { out += d; });
     child.stderr.on('data', (d) => { out += d; });
