@@ -143,7 +143,7 @@ function Do-ImageAI([string]$no) {
         $r.note += (($x -split "`n") | Where-Object { $_ -match '^(DOC_OK|OCR_OK|NO_)' } | ForEach-Object { $_.Trim() })
         # 云端：只有加 -Cloud 才跑（先脱敏再发平台接口设置里的图片模型），结果覆盖本地的单据识别
         if ($Cloud) {
-            $y = & $OcrPy $CloudScript --input $bundle --out $dir --settings (Join-Path $Root '数据\settings.json') 2>&1 | Out-String
+            $y = & $OcrPy $CloudScript --input $bundle --out $dir --settings (Join-Path $Root '工作区\理赔助手\自动理赔平台\数据\settings.json') 2>&1 | Out-String
             $r.note += ('云识别：' + (($y.Trim() -split "`n") | Select-Object -Last 1))
         }
     } else { $r.note += '未找到 OCR 环境，跳过影像识别' }
