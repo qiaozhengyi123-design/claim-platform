@@ -9109,14 +9109,27 @@ function ensureSkillExecutor() {
 setTimeout(() => { try { ensureSkillExecutor(); } catch (e) { /* ignore */ } }, 2000);
 
 function capabilities() {
+  // 2026-12-01 清理：只留现在流程里真在用的；旧的总助手、影像整理等已不在主线上，去掉
+  const S = path.join(ROOT, '工作流', '01_自动理赔', '07初审', '脚本');
+  const where = (cmd) => {
+    try {
+      const r = require('child_process').spawnSync(process.platform === 'win32' ? 'where' : 'which', [cmd], { encoding: 'utf8', windowsHide: true });
+      return String(r.stdout || '').split(/\r?\n/).map((x) => x.trim()).filter(Boolean)[0] || '';
+    } catch (e) { return ''; }
+  };
+  let lark = '';
+  try { lark = feishuSelfConfig().bin; } catch (e) { lark = ''; }
   const items = [
-    { name: '网页读取 / 案件采集', detail: '总助手 + 网页办事员', file: path.join(ROOT, '..', '总助手', '总助手.exe') },
-    { name: '保单与客户资料采集', detail: '采集保单资料.py', file: path.join(ROOT, '..', '总助手', '规则', '采集保单资料.py') },
-    { name: '职业代码规则库', detail: '职业代码表.json（2,087 条）', file: path.join(ROOT, '..', '总助手', '规则', '职业代码表.json') },
-    { name: '本地文字识别', detail: 'RapidOCR', file: 'C:\\Users\\qzy\\Tools\\rapidocr' },
-    { name: '影像整理', detail: '影像整理.exe', file: path.join(ROOT, '..', '..', '影像整理', '影像整理.exe') },
-    { name: '台账自动填写', detail: '自动填表 18版', file: path.join(ROOT, '..', '..', '自动填表', '18版', 'CaseClipboardAssistant.exe') },
-    { name: '飞书通知 / 桌面助手', detail: 'ddg.exe', file: path.join(ROOT, '..', '..', '小狗桌面图片', 'build', 'ddg.exe') },
+    { name: '浏览器自动化（ego-browser）', detail: '控制本机浏览器读内网页面、点按钮：初审采集、资料确认付款都靠它', file: where('ego-browser') },
+    { name: '本地文字识别（RapidOCR）', detail: '影像逐页认字，图片不出本机', file: 'C:\\Users\\qzy\\Tools\\rapidocr\\Scripts\\python.exe' },
+    { name: '初审规则引擎', detail: '保单层、理赔层、材料、影像规则判定（规则引擎.py）', file: path.join(S, '规则引擎.py') },
+    { name: '影像识别与单据分类', detail: '认出每页是发票、病历还是身份证，抠发票金额（影像识别.py / 单据规则.py）', file: path.join(S, '影像识别.py') },
+    { name: '职业代码规则库', detail: '职业代码表.json，判断职业类别', file: path.join(ROOT, '工作流', '01_自动理赔', '07初审', '规则', '职业代码表.json') },
+    { name: '情况说明生成器', detail: '孙辈等关系证明的情况说明，直接出 JPG（签名样板在私有文件夹）', file: path.join(S, '情况说明生成.py') },
+    { name: '资料确认付款脚本', detail: '工作台「资料确认 · 自动付款」每 5 分钟调用它', file: AUTOPAY_SCRIPT },
+    { name: '飞书命令行（lark-cli）', detail: '机器人发补件通知、付款通知', file: lark },
+    { name: '桌面小狗', detail: '台账里圈行后双击，发补件通知', file: path.join(ROOT, '工具', 'build', 'ddg.exe') },
+    { name: '台账自动填写', detail: '自动填表 18 版', file: path.join(ROOT, '..', '..', '自动填表', '18版', 'CaseClipboardAssistant.exe') },
   ];
   // 追加「技能清单.json」里登记的能力（我们自己做好的技能，供工作流调用）
   try {
@@ -9208,6 +9221,201 @@ function bujianFlow() {
   }
   // 用户要求：平台里改完名字小狗立刻生效，所以直接用草稿，不取发布版本
   return flow;
+}
+
+
+/* ---------------------------------------------------------------- 飞书发给本人（自动付款等通知用） */
+// 收件人和 lark-cli 配置都复用「补件通知 · 飞书」流程里「飞书发送」节点，用户只在一个地方维护
+function feishuSelfConfig() {
+  const flow = loadFlows().find((f) => f.id === BUJIAN_FLOW_ID);
+  const node = flow && (flow.nodes || []).find((n) => n.type === 'bujian_send');
+  const cfg = (node && node.config) || {};
+  const ids = new Map(bujianContacts(cfg.ids));
+  return { bin: bujianLarkCli(cfg.larkCli), self: cfg.copySelfId || ids.get('乔正一') || '', identity: cfg.identity === 'user' ? 'user' : 'bot' };
+}
+function feishuToSelf(text) {
+  const { bin, self, identity } = feishuSelfConfig();
+  if (!bin || !self) return { ok: false, error: !bin ? '找不到 lark-cli' : '「飞书发送」节点里没配本人 open_id' };
+  const args = ['api', 'POST', '/open-apis/im/v1/messages', '--as', identity,
+    '--params', JSON.stringify({ receive_id_type: 'open_id' }),
+    '--data', JSON.stringify({ receive_id: self, msg_type: 'text', content: JSON.stringify({ text }) })];
+  const r = require('child_process').spawnSync(bin, args, { encoding: 'utf8', timeout: 30000, windowsHide: true });
+  const out = String(r.stdout || '') + String(r.stderr || '');
+  return r.status === 0 && !/"code"\s*:\s*[1-9]/.test(out) ? { ok: true } : { ok: false, error: out.replace(/\s+/g, ' ').slice(0, 200) };
+}
+
+/* ---------------------------------------------------------------- 资料确认 · 自动付款（2026-12-01 用户要求：全天每 5 分钟查一次，有件就付，付了飞书告诉我） */
+const AUTOPAY_CFG_FILE = path.join(DATA, '自动付款.json');
+const AUTOPAY_LOG_FILE = path.join(DATA, '自动付款记录.json');
+const AUTOPAY_SCRIPT = path.join(ROOT, '工作流', '01_自动理赔', '资料确认', '资料确认-付款.mjs');
+const AUTOPAY_REPORT = 'C:/Users/qzy/Desktop/智能体平台总工作区/资料确认/资料确认-最近一次.json';
+const autopayState = { running: false, lastAt: null, lastResult: '', lastErrorNotifiedAt: 0 };
+function autopayConfig() {
+  return { enabled: true, intervalMin: 5, egoCmd: 'ego-browser', space: 'autopay-zlqr', ...readJson(AUTOPAY_CFG_FILE, {}) };
+}
+function autopayLog(entry) {
+  const list = readJson(AUTOPAY_LOG_FILE, []);
+  list.push(entry);
+  writeJson(AUTOPAY_LOG_FILE, list.slice(-300));
+}
+function autopayRunOnce(trigger) {
+  if (autopayState.running) return Promise.resolve({ skipped: '上一轮还没跑完' });
+  const cfg = autopayConfig();
+  autopayState.running = true;
+  const started = nowIso();
+  const fileUrl = 'file:///' + AUTOPAY_SCRIPT.replace(/\\/g, '/');
+  const code = `globalThis.EGO_ARGS={mode:'pay',max:'all',space:'${cfg.space}'};await import('${fileUrl}')`;
+  return new Promise((resolve) => {
+    const child = require('child_process').spawn(cfg.egoCmd, ['nodejs', '-e', `"${code}"`], { shell: true, windowsHide: true });
+    let out = '';
+    child.stdout.on('data', (d) => { out += d; });
+    child.stderr.on('data', (d) => { out += d; });
+    const killer = setTimeout(() => { try { child.kill(); } catch (e) { /* 已结束 */ } }, 15 * 60000);
+    child.on('close', (exitCode) => {
+      clearTimeout(killer);
+      autopayState.running = false;
+      const lines = out.trim().split(/\r?\n/).filter(Boolean);
+      const tag = lines.length ? lines[lines.length - 1].trim() : '无输出';
+      let paid = [];
+      try { const rep = JSON.parse(fs.readFileSync(AUTOPAY_REPORT, 'utf8')); if (Date.parse(rep.at) >= Date.parse(started) - 5000) paid = rep.paid || []; } catch (e) { /* 没报告就当没付 */ }
+      const ok = exitCode === 0;
+      const entry = { at: started, trigger, ok, result: tag.slice(0, 200), paid };
+      autopayState.lastAt = started;
+      autopayState.lastResult = tag;
+      // 没件就不记（每 5 分钟一条会把记录刷满），只记付了的和出错的
+      if (paid.length || !ok) autopayLog(entry);
+      if (paid.length) {
+        const sent = feishuToSelf(`💰 资料确认自动付款：付了 ${paid.length} 件\n${paid.join('\n')}`);
+        if (!sent.ok) autopayLog({ at: nowIso(), trigger: 'notify', ok: false, result: '飞书通知没发出去：' + sent.error, paid: [] });
+      } else if (!ok && Date.now() - autopayState.lastErrorNotifiedAt > 60 * 60000) {
+        // 出错一小时最多提醒一次，别刷屏
+        autopayState.lastErrorNotifiedAt = Date.now();
+        feishuToSelf(`⚠️ 资料确认自动付款出错（${tag.slice(0, 80)}），平台工作台里看详情；没付的件下一轮会接着付`);
+      }
+      resolve(entry);
+    });
+  });
+}
+function autopayTick() {
+  const cfg = autopayConfig();
+  if (!cfg.enabled) return;
+  const last = Date.parse(autopayState.lastAt || 0) || 0;
+  if (Date.now() - last >= cfg.intervalMin * 60000 - 5000) autopayRunOnce('定时');
+}
+
+
+/* ---------------------------------------------------------------- 工作台：所有工作流 → 最近结果 → 详情（2026-12-01 改版） */
+const CHUSHEN_BASE = process.env.CHUSHEN_BASE || 'C:\\Users\\qzy\\Desktop\\智能体平台总工作区\\保单层与理赔层信息对比';
+const STATUS_TONE = { 通过: 'ok', 命中: 'bad', 待核: 'warn', 缺项: 'muted' };
+function chushenCaseDirs() {
+  const root = path.join(CHUSHEN_BASE, '原始');
+  let list = [];
+  try { list = fs.readdirSync(root, { withFileTypes: true }).filter((d) => d.isDirectory() && d.name.startsWith('案件-')); } catch (e) { return []; }
+  return list.map((d) => {
+    const dir = path.join(root, d.name);
+    const file = path.join(dir, '对比结果.json');
+    let mtime = 0;
+    try { mtime = fs.statSync(file).mtimeMs; } catch (e) { return null; }
+    return { caseNo: d.name.slice(3), dir, file, mtime };
+  }).filter(Boolean).sort((a, b) => b.mtime - a.mtime);
+}
+function deskWorkflows() {
+  const cases = chushenCaseDirs();
+  const ap = autopayConfig();
+  const apLog = readJson(AUTOPAY_LOG_FILE, []);
+  const runs = [...RUNS.values()];
+  const list = [
+    { id: 'chushen', kind: 'chushen', name: '07 初审 · 保单层/理赔层对比', desc: '页面采集 + 影像识别 + 规则判定', icon: 'shield',
+      lastAt: cases[0] ? new Date(cases[0].mtime).toISOString() : null, count: cases.length, badge: cases.length ? `${cases.length} 件` : '还没跑过' },
+    { id: 'autopay', kind: 'autopay', name: '资料确认 · 自动付款', desc: `每 ${ap.intervalMin} 分钟查一次，有件就付`, icon: 'clock',
+      lastAt: autopayState.lastAt || (apLog.length ? apLog[apLog.length - 1].at : null), badge: ap.enabled ? (autopayState.running ? '正在跑' : '自动中') : '已暂停', on: ap.enabled },
+  ];
+  for (const f of loadFlows()) {
+    const mine = runs.filter((r) => r.flowId === f.id).sort((a, b) => String(b.startedAt).localeCompare(String(a.startedAt)));
+    list.push({ id: f.id, kind: 'flow', name: f.name || '未命名流程', desc: f.desc || '', icon: 'flow', lastAt: mine[0] ? mine[0].startedAt : null, badge: mine.length ? `${mine.length} 次运行` : '还没运行过' });
+  }
+  return list;
+}
+function chushenCounts(result) {
+  const c = { 通过: 0, 命中: 0, 待核: 0, 缺项: 0 };
+  for (const r of result.规则 || []) if (c[r.状态] !== undefined) c[r.状态]++;
+  return c;
+}
+function deskResults(id) {
+  if (id === 'chushen') {
+    return chushenCaseDirs().slice(0, 60).map((d) => {
+      const r = readJson(d.file, {});
+      const c = chushenCounts(r);
+      const tone = c.命中 ? 'bad' : (c.待核 || c.缺项) ? 'warn' : 'ok';
+      return { key: d.caseNo, title: d.caseNo, at: new Date(d.mtime).toISOString(), tone, level: r.结论级别 || '',
+        summary: `命中 ${c.命中} · 待核 ${c.待核} · 通过 ${c.通过}`, counts: c };
+    });
+  }
+  if (id === 'autopay') {
+    return readJson(AUTOPAY_LOG_FILE, []).slice(-60).reverse().map((e) => ({
+      key: e.at, title: e.paid && e.paid.length ? `付了 ${e.paid.length} 件` : (e.ok ? '没有件' : '出错'), at: e.at,
+      tone: e.ok ? 'ok' : 'bad', summary: (e.paid || []).join('、') || e.result, level: e.trigger || '' }));
+  }
+  return [...RUNS.values()].filter((r) => r.flowId === id).sort((a, b) => String(b.startedAt).localeCompare(String(a.startedAt))).slice(0, 60).map((r) => {
+    const tone = { done: 'ok', paused: 'warn', running: 'warn', error: 'bad', blocked: 'bad' }[r.status] || 'muted';
+    const label = { done: '完成', paused: '待确认', running: '运行中', error: '出错', blocked: '已暂停' }[r.status] || r.status;
+    const last = (r.steps || []).filter((s) => s.summary).slice(-1)[0];
+    return { key: r.id, title: (r.case && r.case.caseNo) || label, at: r.startedAt, tone, level: label, summary: last ? last.summary : '' };
+  });
+}
+function deskDetail(id, key) {
+  if (id === 'chushen') {
+    const d = chushenCaseDirs().find((x) => x.caseNo === key);
+    if (!d) return null;
+    const r = readJson(d.file, {});
+    const order = ['保单层', '理赔层', '保单层/理赔层', '材料', '案件'];
+    const names = { 保单层: '保单层', 理赔层: '理赔层', '保单层/理赔层': '保单层 × 理赔层', 材料: '材料与单据', 案件: '页面读取情况' };
+    const groups = {};
+    for (const rule of r.规则 || []) {
+      let layer = rule.层级 || '其他';
+      if (/^C-(影像|单据)/.test(rule.编号 || '')) layer = '影像';
+      (groups[layer] = groups[layer] || []).push({ label: rule.规则, value: rule.说明, status: rule.状态, tone: STATUS_TONE[rule.状态] || 'muted', code: rule.编号 });
+    }
+    const rank = { bad: 0, warn: 1, muted: 2, ok: 3 };
+    const sections = Object.keys(groups).sort((a, b) => (order.indexOf(a) + 99) % 99 - (order.indexOf(b) + 99) % 99)
+      .map((k) => ({ name: names[k] || k, items: groups[k].sort((a, b) => rank[a.tone] - rank[b.tone]) }));
+    let images = [];
+    try {
+      const doc = readJson(path.join(d.dir, `单据识别-${key}.json`), null);
+      images = ((doc && doc.逐页) || []).map((p) => {
+        const rec = p.识别 || {};
+        const bad = p.错误 || !rec.类型 || rec.类型 === '未识别' || rec.清晰 === false;
+        return { n: p.序号, type: rec.类型 || (p.错误 ? '识别出错' : '未识别'), clear: rec.清晰 !== false && !p.错误, tone: bad ? 'bad' : 'ok', file: p.图片 || '' };
+      });
+    } catch (e) { /* 没有逐页识别 */ }
+    return { title: key, level: r.结论级别 || '', conclusion: r.结论 || '', counts: chushenCounts(r), sections, images };
+  }
+  if (id === 'autopay') {
+    const e = readJson(AUTOPAY_LOG_FILE, []).find((x) => x.at === key);
+    if (!e) return null;
+    return { title: e.paid && e.paid.length ? `付了 ${e.paid.length} 件` : '这一轮', level: e.ok ? '正常' : '出错', conclusion: e.result,
+      sections: [{ name: '付款的件', items: (e.paid || []).map((c) => ({ label: c, value: '已点「原件与微信申请一致」并确认', status: '通过', tone: 'ok' })) }], images: [] };
+  }
+  const run = RUNS.get(key);
+  if (!run) return null;
+  return { title: (run.case && run.case.caseNo) || run.flowName || '运行', level: run.status, conclusion: '',
+    sections: (run.steps || []).map((s) => ({ name: s.title || s.nodeId, items: [{ label: s.summary || s.status, value: '', status: s.status, tone: { done: 'ok', warning: 'warn', error: 'bad', waiting: 'warn' }[s.status] || 'muted' }]
+      .concat((s.fields || []).map((f) => ({ label: f.label, value: String(f.value == null ? '' : f.value), status: '', tone: 'muted' }))) })), images: [] };
+}
+
+
+/* ---------------------------------------------------------------- 本地 Agent → DSH 收件箱（2026-12-01：平台不另起 AI，只把话转给 DSH） */
+// 约定：平台写 与Claude/平台消息/<id>.json；DSH 巡检看到没有 <id>-回复.json 的就接活，开工先写 <id>-接单.json（可选），做完写 <id>-回复.json {reply}
+const DSH_INBOX = path.join(ROOT, '与Claude', '平台消息');
+function dshInboxList() {
+  let files = [];
+  try { files = fs.readdirSync(DSH_INBOX).filter((f) => /^P\d+\.json$/.test(f)); } catch (e) { return []; }
+  return files.sort().reverse().slice(0, 40).map((f) => {
+    const id = f.replace(/\.json$/, '');
+    const msg = readJson(path.join(DSH_INBOX, f), {});
+    const reply = readJson(path.join(DSH_INBOX, id + '-回复.json'), null);
+    return { id, at: msg.at, text: msg.text, taken: fs.existsSync(path.join(DSH_INBOX, id + '-接单.json')), reply: reply && (reply.reply || reply.回复 || ''), replyAt: reply && (reply.at || reply.时间) };
+  });
 }
 
 /* ---------------------------------------------------------------- AI 生成流程 */
@@ -10072,6 +10280,52 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 404, { ok: false, error: '没有这个案例' });
     }
 
+    // —— 本地 Agent → DSH 收件箱 ——
+    if (pathname === '/api/dsh/inbox' && req.method === 'GET') return sendJson(res, 200, { ok: true, items: dshInboxList() });
+    if (pathname === '/api/dsh/inbox' && req.method === 'POST') {
+      const body = await readBody(req);
+      const textValue = String(body.text || '').trim();
+      if (!textValue) return sendJson(res, 400, { ok: false, error: '内容是空的' });
+      fs.mkdirSync(DSH_INBOX, { recursive: true });
+      const id = 'P' + Date.now();
+      writeJson(path.join(DSH_INBOX, id + '.json'), { id, at: nowIso(), from: '用户（平台本地 Agent 页）', text: textValue.slice(0, 4000),
+        要求: '按 AGENTS.md「平台消息」一节处理：改仓库里的模块/工作流，做完写 ' + id + '-回复.json（reply 写大白话结论）' });
+      return sendJson(res, 200, { ok: true, id });
+    }
+
+    // —— 工作台 ——
+    if (pathname === '/api/desk' && req.method === 'GET') return sendJson(res, 200, { ok: true, workflows: deskWorkflows() });
+    if (pathname === '/api/desk/results' && req.method === 'GET') return sendJson(res, 200, { ok: true, items: deskResults(String(url.searchParams.get('id') || '')) });
+    if (pathname === '/api/desk/detail' && req.method === 'GET') {
+      const detail = deskDetail(String(url.searchParams.get('id') || ''), String(url.searchParams.get('key') || ''));
+      return detail ? sendJson(res, 200, { ok: true, detail }) : sendJson(res, 404, { ok: false, error: '找不到这条结果' });
+    }
+    if (pathname === '/api/desk/image' && req.method === 'GET') {
+      const caseNo = String(url.searchParams.get('case') || '');
+      const name = String(url.searchParams.get('file') || '');
+      const d = chushenCaseDirs().find((x) => x.caseNo === caseNo);
+      // 只许取案件目录里的图片文件本身（不许带路径）
+      if (!d || name !== path.basename(name) || !/\.(jpg|jpeg|png)$/i.test(name)) return sendJson(res, 404, { ok: false });
+      return serveFile(res, path.join(d.dir, name));
+    }
+
+    // —— 资料确认 · 自动付款 ——
+    if (pathname === '/api/autopay' && req.method === 'GET') {
+      const cfg = autopayConfig();
+      return sendJson(res, 200, { ok: true, enabled: cfg.enabled, intervalMin: cfg.intervalMin, running: autopayState.running, lastAt: autopayState.lastAt, lastResult: autopayState.lastResult, records: readJson(AUTOPAY_LOG_FILE, []).slice(-50).reverse() });
+    }
+    if (pathname === '/api/autopay' && req.method === 'POST') {
+      const body = await readBody(req);
+      const cfg = { ...readJson(AUTOPAY_CFG_FILE, {}) };
+      if (body.enabled !== undefined) cfg.enabled = !!body.enabled;
+      writeJson(AUTOPAY_CFG_FILE, cfg);
+      return sendJson(res, 200, { ok: true, enabled: autopayConfig().enabled });
+    }
+    if (pathname === '/api/autopay/run' && req.method === 'POST') {
+      autopayRunOnce('手动');
+      return sendJson(res, 200, { ok: true, started: !autopayState.running || true });
+    }
+
     // —— 补件通知：桌面小狗调用 ——
     if (pathname === '/api/bujian/start' && req.method === 'POST') {
       const body = await readBody(req);
@@ -10214,5 +10468,8 @@ server.listen(PORT, '127.0.0.1', () => {
   loadAgentTasks();
   if (readBrainConfig().mode === 'dsh') setTimeout(() => { try { startDshWarmWorker(); } catch (error) { /* ignore */ } }, 500);
   scheduleClaimsPlan();
+  // 资料确认自动付款：开机 30 秒后先跑一轮，之后每分钟看一次是否到 5 分钟
+  setTimeout(() => { try { autopayTick(); } catch (error) { /* ignore */ } }, 30000);
+  setInterval(() => { try { autopayTick(); } catch (error) { /* ignore */ } }, 60000);
 });
 process.on('exit', () => { try { stopDshWarm(); } catch (error) { /* ignore */ } });

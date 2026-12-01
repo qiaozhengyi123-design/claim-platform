@@ -13,10 +13,13 @@ import { writeFile, appendFile, mkdir } from "node:fs/promises";
 
 const LIST_URL = "https://core.minshenglife.com/doradoClaim/weChatClaimsPay/weChatClaimsPayConfirm";
 const OUT_DIR = "C:/Users/qzy/Desktop/智能体平台总工作区/资料确认";
-const MODE_RAW = String(process.env.EGO_MODE || "看").trim();
+// 参数两种传法：环境变量（一键 ps1）或 -e 里先设 globalThis.EGO_ARGS（平台定时器；ego 的 nodejs 不一定继承环境变量）
+const ARGS = globalThis.EGO_ARGS || {};
+const MODE_RAW = String(ARGS.mode || process.env.EGO_MODE || "看").trim();
 // 中文通过 PowerShell 传给子进程会乱码，这里同时支持英文别名：view=看 claim=领 pay=付
 const MODE = ({ view: "看", claim: "领", pay: "付" })[MODE_RAW] || MODE_RAW;
-const MAX = String(process.env.EGO_MAX || "1").trim() === "all" ? 9999 : Math.max(1, parseInt(process.env.EGO_MAX || "1", 10) || 1);
+const MAX_RAW = String(ARGS.max || process.env.EGO_MAX || "1").trim();
+const MAX = MAX_RAW === "all" ? 9999 : Math.max(1, parseInt(MAX_RAW, 10) || 1);
 const PAY_RE = /付款确认|确认付款|支付确认|确认支付/;          // 付款确认（025 实测：详情页没这个按钮）
 const AGREE_RE = /^原件与微信申请一致$/;                        // 025 实测流程：先点这个
 const OK_RE = /^确定$/;                                          // 再点这个
@@ -36,8 +39,10 @@ const finish = async (code, tag) => {
 };
 
 // ---- 找一个 agent 空间（绝不碰空间 0：那是用户自己的浏览器） ----
+// 平台定时自动付款时传 EGO_SPACE=资料确认-自动：只用这个专用空间，不去抢初审等别的流程正在用的空间
+const OWN_SPACE = String(ARGS.space || process.env.EGO_SPACE || "").trim();
 let task = null, page = null;
-for (const s of await listTaskSpaces()) {
+for (const s of OWN_SPACE ? [] : await listTaskSpaces()) {
   if (s.id === 0 || s.ownership !== "agent") continue;
   try {
     const tx = await taskSpace(s.id);
@@ -49,13 +54,26 @@ for (const s of await listTaskSpaces()) {
   } catch { /* 下一个 */ }
 }
 if (!page) {
-  task = await taskSpace("资料确认-自动");
+  task = await taskSpace(OWN_SPACE || "资料确认-自动");
   const tabs = await task.tabs();
   page = tabs.length ? (tabs[0].label ? task.page(tabs[0].label) : await task.adopt(tabs[0].page)) : await task.newPage();
 }
 if (!String(page.url()).includes("weChatClaimsPay")) { await page.goto(LIST_URL, { timeout: 90000 }).catch(() => {}); }
 await page.waitForTimeout(2500);
-if (await page.evaluate(() => document.querySelectorAll("input[type=password]").length)) await finish(3, "NEED_LOGIN");
+// 掉登录：账号密码浏览器一般已预填，先点一次「登录」再回列表页；还在登录页才报 NEED_LOGIN
+const onLogin = () => page.evaluate(() => document.querySelectorAll("input[type=password]").length > 0);
+if (await onLogin()) {
+  const clicked = await page.evaluate(() => {
+    const b = [...document.querySelectorAll("button,.el-button")].find((x) => x.offsetWidth && (x.innerText || "").replace(/\s+/g, "") === "登录");
+    if (b) b.click();
+    return !!b;
+  });
+  step("自动登录", clicked ? "点了登录" : "没找到登录按钮");
+  await page.waitForTimeout(6000);
+  await page.goto(LIST_URL, { timeout: 90000 }).catch(() => {});
+  await page.waitForTimeout(2500);
+  if (await onLogin()) await finish(3, "NEED_LOGIN");
+}
 
 // ---- 页面小工具（都在页面里跑） ----
 const TABLES = () => {
@@ -185,6 +203,7 @@ while (done < (MODE === "看" ? 1 : MAX)) {
   }
   // 用户口径：付款确认不会失败，点完过一会儿自然从队列消失，不用回查
   done++;
+  (report.paid = report.paid || []).push(caseNo);
 }
 report.done = done;
 await finish(0, MODE === "看" ? "LOOK_DONE" : "PAY_DONE=" + done);

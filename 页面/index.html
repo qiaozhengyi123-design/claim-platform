@@ -37,23 +37,8 @@
             <h1>工作台</h1>
             <button class="button primary" id="deskCreate"><span aria-hidden="true">＋</span> 新建流程</button>
           </header>
-          <div id="deskFlows"></div>
-          <div class="desk-panels">
-            <section class="desk-panel">
-              <header class="panel-heading"><h2>最近试跑</h2></header>
-              <div id="deskRuns"></div>
-            </section>
-            <form id="deskForm" class="desk-panel">
-              <header class="panel-heading">
-                <h2><label for="deskGoal">Agent 任务</label></h2>
-                <button type="button" id="deskHistory" class="text-action">历史任务</button>
-              </header>
-              <textarea id="deskGoal" rows="3" placeholder="描述要交给 Agent 的任务…" aria-label="任务目标"></textarea>
-              <div class="desk-form-foot">
-                <button class="button" type="submit">在 Agent 中继续 <span aria-hidden="true">→</span></button>
-              </div>
-            </form>
-          </div>
+          <div id="deskFlows" class="wf-grid"></div>
+          <section id="deskResults" class="wf-results hidden" aria-live="polite"></section>
         </section>
         <section id="directoryPage" class="desk-body hidden"></section>
       </div>
@@ -102,10 +87,11 @@
     </main>
 
     <main id="agentView" class="view agent-view hidden">
-      <div class="agent-page">
+      <div class="agent-page relay-mode">
         <header class="agent-head">
           <h1>本地 Agent</h1>
         </header>
+        <section id="dshRelay" class="relay"></section>
 
         <section class="agent-compose">
           <label class="agent-compose-label" for="agentGoal">任务目标</label>

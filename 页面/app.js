@@ -356,11 +356,40 @@
       toast('清会话失败：' + error.message);
     }
   }
+  /* 本地 Agent（2026-12-01 改）：不在平台里另起 AI，而是把话写成消息投进 DSH 的收件箱，DSH 巡检时接活、回复写回来 */
+  let relayTimer = null;
   function renderAgent() {
-    loadAgentProduct();
-    renderAgentCurrent();
-    loadAgentHistory();
-    if (state.agentTask && ['queued', 'running'].includes(state.agentTask.status)) pollAgent(state.agentTask.id);
+    const box = $('#dshRelay');
+    if (!box.dataset.ready) {
+      box.dataset.ready = '1';
+      box.innerHTML = `<p class="relay-tip">在这里说要改哪个模块、哪个工作流，消息会转给 DSH。DSH 每轮巡检（约 5 分钟）接活，改完把回复写回这里。</p>
+        <div class="relay-list" id="relayList"></div>
+        <form class="relay-form" id="relayForm">
+          <textarea id="relayText" rows="3" placeholder="例如：补件通知的消息末尾加一句“请尽快处理”；初审详情里把影像放到最上面…"></textarea>
+          <button class="button primary" type="submit">发给 DSH ${icon('send', 15)}</button>
+        </form>`;
+      $('#relayForm').onsubmit = async (event) => {
+        event.preventDefault();
+        const text = $('#relayText').value.trim();
+        if (!text) return;
+        try { await api('/api/dsh/inbox', { method: 'POST', body: JSON.stringify({ text }) }); $('#relayText').value = ''; toast('已转给 DSH'); loadRelay(); }
+        catch (error) { toast(error.message); }
+      };
+    }
+    loadRelay();
+    clearInterval(relayTimer);
+    relayTimer = setInterval(() => { if (state.view === 'agent') loadRelay(); else clearInterval(relayTimer); }, 20000);
+  }
+  async function loadRelay() {
+    let items = [];
+    try { items = (await api('/api/dsh/inbox')).items || []; } catch (error) { items = []; }
+    const list = $('#relayList');
+    if (!list) return;
+    list.innerHTML = items.length ? items.map((m) => `<article class="relay-item">
+        <div class="relay-me"><span>${escapeHtml(relTime(m.at))}</span><p>${escapeHtml(m.text)}</p></div>
+        ${m.reply ? `<div class="relay-dsh"><span>DSH · ${escapeHtml(relTime(m.replyAt))}</span><p>${escapeHtml(m.reply)}</p></div>`
+          : `<div class="relay-wait">${m.taken ? 'DSH 正在处理…' : '等 DSH 下一轮巡检接活…'}</div>`}
+      </article>`).join('') : '<div class="desk-empty">还没发过消息</div>';
   }
   async function loadAgentHistory() {
     try {
@@ -1064,40 +1093,118 @@
     return `<svg class="flow-preview" role="img" aria-label="流程结构预览，${nodes.length} 个节点" viewBox="${left-10} ${top-10} ${width} ${height}">${edges}${blocks}</svg>`;
   }
 
-  function renderDesk() {
-    const timestamp = flow => Date.parse(flow.updatedAt) || Date.parse(flow.createdAt) || 0;
-    const flow = state.flows.reduce((last, item) => !last || timestamp(item) > timestamp(last) ? item : last, null);
-    const card = $('#deskFlows');
-    $('#deskCreate').classList.toggle('hidden', !flow && !state.templates.length);
-    if (flow) {
-      const stamp = timestamp(flow);
-      const draft = Array.isArray(flow.versions) && !flow.activeVersion;
-      card.innerHTML = `<article class="resume-card">
-        <div class="resume-copy">
-          <div class="resume-caption">${icon('clock', 15)} 最近编辑</div>
-          <h2>${escapeHtml(flow.name || '未命名流程')}</h2>
-          <p class="resume-meta"><span>${draft ? '草稿' : '已启用'}</span><span>${(flow.nodes || []).length} 个节点</span>${stamp ? `<span>${relTime(new Date(stamp).toISOString())}更新</span>` : ''}</p>
-          <button class="resume-action" id="resumeFlow">继续编辑 ${icon('arrow-right', 16)}</button>
-        </div>
-        <div class="resume-map">${flowPreview(flow)}</div>
-      </article>`;
-      $('#resumeFlow').onclick = () => openFlow(flow.id);
-    } else {
-      const hasTemplates = state.templates.length > 0;
-      card.innerHTML = `<article class="resume-card empty-workspace"><div class="resume-copy">
-        <h2>创建第一个工作流</h2><p>${hasTemplates ? '可以从已有模板开始搭建。' : '新建后即可在画布上添加理赔步骤。'}</p>
-        <button class="resume-action" id="firstFlow">${hasTemplates ? '从模板开始' : '新建流程'} ${icon('arrow-right', 16)}</button></div></article>`;
-      $('#firstFlow').onclick = hasTemplates ? openTemplates : openNewFlow;
-    }
+  /* 工作台（2026-12-01 改版）：所有工作流铺开 → 单击看最近结果（再点标题收起）→ 结果双击看详情 */
+  const TONE_LABEL = { ok: '正常', bad: '有问题', warn: '待核', muted: '—' };
+  let deskOpen = null;
+  let deskTimer = null;
 
-    const runs = state.recentRuns || [];
-    const statuses = {running:'运行中', paused:'待确认', done:'完成', blocked:'已暂停', error:'出错'};
-    $('#deskRuns').innerHTML = runs.length ? `<div class="run-ledger"><table>
-      <thead><tr><th>流程</th><th>状态</th><th>开始时间</th></tr></thead><tbody>
-      ${runs.map(run => `<tr><td>${escapeHtml(run.flowName || '未命名流程')}</td>
-        <td><span class="ledger-status ${RUN_DOT[run.status] || ''}">${escapeHtml(statuses[run.status] || run.status || '未知')}</span></td>
-        <td>${escapeHtml(relTime(run.startedAt))}</td></tr>`).join('')}
-      </tbody></table></div>` : `<div class="desk-empty">${icon('clock', 22, 1.5)}<span>暂无试跑记录</span></div>`;
+  async function renderDesk() {
+    $('#deskCreate').classList.remove('hidden');
+    const grid = $('#deskFlows');
+    let data;
+    try { data = await api('/api/desk'); } catch (error) {
+      grid.innerHTML = `<div class="recent-empty" role="alert">加载失败：${escapeHtml(error.message)}。请确认本地服务在运行。</div>`;
+      return;
+    }
+    const list = data.workflows || [];
+    grid.innerHTML = list.map((wf) => `<button class="wf-card wf-${wf.kind}" data-wf="${escapeHtml(wf.id)}">
+        <span class="wf-icon">${icon(wf.kind === 'chushen' ? 'shield' : wf.kind === 'autopay' ? 'clock' : 'layers', 20)}</span>
+        <span class="wf-name">${escapeHtml(wf.name)}</span>
+        <span class="wf-desc">${escapeHtml(wf.desc || '')}</span>
+        <span class="wf-foot"><span class="wf-badge ${wf.on === false ? 'off' : ''}">${escapeHtml(wf.badge || '')}</span>${wf.lastAt ? `<span>${escapeHtml(relTime(wf.lastAt))}</span>` : ''}</span>
+      </button>`).join('') || '<div class="desk-empty">还没有工作流</div>';
+    $$('.wf-card', grid).forEach((btn) => {
+      btn.onclick = () => openDeskResults(list.find((w) => w.id === btn.dataset.wf));
+    });
+    if (deskOpen) {
+      const again = list.find((w) => w.id === deskOpen.id);
+      if (again) openDeskResults(again); else closeDeskResults();
+    }
+  }
+
+  function closeDeskResults() {
+    deskOpen = null;
+    clearInterval(deskTimer);
+    $('#deskResults').classList.add('hidden');
+    $('#deskFlows').classList.remove('hidden');
+  }
+
+  async function openDeskResults(wf) {
+    if (!wf) return;
+    deskOpen = wf;
+    const box = $('#deskResults');
+    $('#deskFlows').classList.add('hidden');
+    box.classList.remove('hidden');
+    const actions = wf.kind === 'autopay'
+      ? `<button class="button" data-act="toggle">${wf.on ? '暂停自动' : '开启自动'}</button><button class="button primary" data-act="run">立即跑一次</button>`
+      : wf.kind === 'flow' ? `<button class="button" data-act="edit">打开流程</button>` : '';
+    box.innerHTML = `<header class="wf-head" title="再点一下收起，回到工作流列表">
+        <span class="wf-back">${icon('arrow-right', 16)}</span>
+        <div><h2>${escapeHtml(wf.name)}</h2><p>${escapeHtml(wf.desc || '')}</p></div>
+        <span class="wf-badge ${wf.on === false ? 'off' : ''}">${escapeHtml(wf.badge || '')}</span>
+      </header>
+      <div class="wf-actions">${actions}<span class="wf-hint">双击一条结果看详情</span></div>
+      <div class="wf-list" id="deskResultList"><div class="desk-empty">加载中…</div></div>`;
+    $('.wf-head', box).onclick = closeDeskResults;
+    $$('[data-act]', box).forEach((b) => {
+      b.onclick = async (event) => {
+        event.stopPropagation();
+        const act = b.dataset.act;
+        try {
+          if (act === 'toggle') { await api('/api/autopay', { method: 'POST', body: JSON.stringify({ enabled: !wf.on }) }); toast(wf.on ? '自动付款已暂停' : '自动付款已开启'); renderDesk(); }
+          if (act === 'run') { await api('/api/autopay/run', { method: 'POST', body: '{}' }); toast('已开始跑一轮，付了会飞书告诉你'); }
+          if (act === 'edit') openFlow(wf.id);
+        } catch (error) { toast(error.message); }
+      };
+    });
+    const load = async () => {
+      let items = [];
+      try { items = (await api('/api/desk/results?id=' + encodeURIComponent(wf.id))).items || []; } catch (error) { items = []; }
+      const listBox = $('#deskResultList');
+      if (!listBox || deskOpen !== wf) return;
+      listBox.innerHTML = items.length ? items.map((it) => `<div class="wf-row tone-${it.tone}" data-key="${escapeHtml(it.key)}" tabindex="0">
+          <span class="wf-dot"></span>
+          <span class="wf-row-title">${escapeHtml(it.title)}</span>
+          <span class="wf-row-sum">${escapeHtml(it.summary || '')}</span>
+          ${it.level ? `<span class="wf-chip tone-${it.tone}">${escapeHtml(it.level)}</span>` : ''}
+          <span class="wf-row-time">${escapeHtml(relTime(it.at))}</span>
+        </div>`).join('') : `<div class="desk-empty">${icon('clock', 22, 1.5)}<span>${wf.kind === 'autopay' ? '还没付过件（没件的轮次不记）' : '还没有结果'}</span></div>`;
+      $$('.wf-row', listBox).forEach((row) => {
+        row.ondblclick = () => openDeskDetail(wf, row.dataset.key);
+        row.onkeydown = (e) => { if (e.key === 'Enter') openDeskDetail(wf, row.dataset.key); };
+      });
+    };
+    await load();
+    clearInterval(deskTimer);
+    if (wf.kind === 'autopay') deskTimer = setInterval(load, 30000);
+  }
+
+  async function openDeskDetail(wf, key) {
+    let d;
+    try { d = (await api(`/api/desk/detail?id=${encodeURIComponent(wf.id)}&key=${encodeURIComponent(key)}`)).detail; } catch (error) { toast(error.message); return; }
+    const counts = d.counts ? Object.entries(d.counts).map(([k, v]) => `<span class="wf-chip tone-${{ 通过: 'ok', 命中: 'bad', 待核: 'warn', 缺项: 'muted' }[k]}">${escapeHtml(k)} ${v}</span>`).join('') : '';
+    const sections = (d.sections || []).map((sec) => {
+      const bad = sec.items.filter((i) => i.tone === 'bad').length;
+      const warn = sec.items.filter((i) => i.tone === 'warn').length;
+      return `<section class="dt-sec ${bad ? 'has-bad' : warn ? 'has-warn' : 'all-ok'}">
+        <h3>${escapeHtml(sec.name)}<span>${bad ? `${bad} 项有问题` : warn ? `${warn} 项待核` : '全部正常'}</span></h3>
+        ${sec.items.map((i) => `<div class="dt-row tone-${i.tone}"><span class="wf-dot"></span>
+          <div><strong>${escapeHtml(i.label || '')}</strong>${i.value ? `<p>${escapeHtml(i.value)}</p>` : ''}</div>
+          ${i.status ? `<span class="wf-chip tone-${i.tone}">${escapeHtml(i.status)}</span>` : ''}</div>`).join('') || '<p class="dt-none">无</p>'}
+      </section>`;
+    }).join('');
+    const images = (d.images || []).length ? `<section class="dt-sec ${d.images.some((i) => i.tone === 'bad') ? 'has-bad' : 'all-ok'}">
+        <h3>影像逐页<span>${d.images.filter((i) => i.tone === 'bad').length ? d.images.filter((i) => i.tone === 'bad').length + ' 页认不出或不清晰' : '全部认出且清晰'}</span></h3>
+        <div class="dt-imgs">${d.images.map((im) => `<a class="dt-img tone-${im.tone}" href="/api/desk/image?case=${encodeURIComponent(d.title)}&file=${encodeURIComponent(im.file)}" target="_blank" rel="noopener">
+          ${im.file ? `<img loading="lazy" src="/api/desk/image?case=${encodeURIComponent(d.title)}&file=${encodeURIComponent(im.file)}" alt="">` : ''}
+          <span>第 ${im.n} 页 · ${escapeHtml(im.type)}${im.clear ? '' : ' · 不清晰'}</span></a>`).join('')}</div>
+      </section>` : '';
+    openModal(`<div class="modal-head"><h2>${escapeHtml(d.title)}</h2><button class="modal-close" data-close>×</button></div>
+      <div class="dt">
+        <div class="dt-top"><span class="wf-chip big">${escapeHtml(d.level || '')}</span>${counts}</div>
+        ${d.conclusion ? `<p class="dt-conc">${escapeHtml(d.conclusion)}</p>` : ''}
+        ${sections}${images}
+      </div>`, 'modal-wide');
   }
 
   function showView(name) {
@@ -2445,11 +2552,10 @@
       <div class="cap-list">
         ${caps.map((cap) => {
           const ready = cap.exists;
-          const connected = cap.name.includes('职业代码');
           return `<div class="cap-item" data-cap-name="${escapeHtml(cap.name)}">
             <div class="cap-main"><strong>${escapeHtml(cap.name)}</strong>${cap.detail ? `<span>${escapeHtml(cap.detail)}</span>` : ''}
               ${cap.file ? `<details class="cap-location"><summary>文件位置</summary><code>${escapeHtml(cap.file)}</code></details>` : ''}</div>
-            <span class="cap-tag ${ready ? '' : 'miss'}">${ready ? (connected ? '已接入' : '已安装') : '未找到'}</span>
+            <span class="cap-tag ${ready ? '' : 'miss'}">${ready ? '可用' : '没找到'}</span>
           </div>`;
         }).join('') || '<p>暂无工具与能力。</p>'}
       </div>
@@ -2475,13 +2581,6 @@
     $('#deskAgent').onclick = openAgent;
 
     $('#deskCreate').onclick = openNewFlow;
-    $('#deskHistory').onclick = () => { location.hash = '#/agent/history'; };
-    $('#deskForm').onsubmit = event => {
-      event.preventDefault();
-      const goal = $('#deskGoal').value.trim();
-      if (goal) $('#agentGoal').value = goal;
-      openAgent();
-    };
     $('#brandBtn').addEventListener('click', () => { if (state.view !== 'desk') goHome(); });
   }
 
