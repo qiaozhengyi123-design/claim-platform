@@ -1,0 +1,171 @@
+/**
+ * 资料确认-付款.mjs —— 线上案件管理 > 资料确认：共享池全选 → 申请到工作队列 → 逐件双击打开 → 拉到底点「付款确认」→ 弹窗点「是」
+ * 用户口径（2026-12-01）：结案前最后一步付款确认，纯机械操作。
+ *
+ * 模式（环境变量 EGO_MODE）：
+ *   看     （默认）只点查询、打开第一件、列出底部按钮和弹窗文字，不点 申请/付款确认。用来摸页面结构
+ *   领     只做「全选 + 申请」，把共享池的案子领到工作队列
+ *   付     领完逐件付款确认。EGO_MAX 限件数，默认 1；EGO_MAX=all 全做
+ * 用法：ego-browser nodejs -e "await import('file:///<本文件>')"
+ * 每件结果追加到 OUT_DIR\付款确认-台账.csv，出任何意外（按钮找不到、弹窗文字异常、确认后案子还在队列）立刻停。
+ */
+import { writeFile, appendFile, mkdir } from "node:fs/promises";
+
+const LIST_URL = "https://core.minshenglife.com/doradoClaim/weChatClaimsPay/weChatClaimsPayConfirm";
+const OUT_DIR = "C:/Users/qzy/Desktop/智能体平台总工作区/资料确认";
+const MODE = String(process.env.EGO_MODE || "看").trim();
+const MAX = String(process.env.EGO_MAX || "1").trim() === "all" ? 9999 : Math.max(1, parseInt(process.env.EGO_MAX || "1", 10) || 1);
+const PAY_RE = /付款确认|确认付款|支付确认|确认支付/;          // 底部按钮
+const YES_RE = /^(是|确定|确认)$/;                              // 弹窗确认键
+const BAD_RE = /失败|错误|异常|不能|不允许|未通过|超时/;         // 弹窗/提示里出现就停
+const log = (...a) => console.log("[资料确认]", ...a);
+await mkdir(OUT_DIR, { recursive: true });
+const report = { mode: MODE, max: MAX, at: new Date().toISOString(), steps: [] };
+const step = (k, v) => { report.steps.push({ k, v }); log(k, typeof v === "string" ? v : JSON.stringify(v).slice(0, 300)); };
+const finish = async (code, tag) => {
+  report.result = tag;
+  await writeFile(OUT_DIR + "/资料确认-最近一次.json", JSON.stringify(report, null, 1), "utf8");
+  console.log(tag);
+  process.exit(code);
+};
+
+// ---- 找一个 agent 空间（绝不碰空间 0：那是用户自己的浏览器） ----
+let task = null, page = null;
+for (const s of await listTaskSpaces()) {
+  if (s.id === 0 || s.ownership !== "agent") continue;
+  try {
+    const tx = await taskSpace(s.id);
+    const tabs = await tx.tabs();
+    if (!tabs.length) continue;
+    const tab = tabs.find((x) => String(x.url).includes("weChatClaimsPay")) || tabs[0];
+    task = tx; page = tab.label ? tx.page(tab.label) : await tx.adopt(tab.page);
+    if (String(tab.url).includes("weChatClaimsPay")) break;
+  } catch { /* 下一个 */ }
+}
+if (!page) {
+  task = await taskSpace("资料确认-自动");
+  const tabs = await task.tabs();
+  page = tabs.length ? (tabs[0].label ? task.page(tabs[0].label) : await task.adopt(tabs[0].page)) : await task.newPage();
+}
+if (!String(page.url()).includes("weChatClaimsPay")) { await page.goto(LIST_URL, { timeout: 90000 }).catch(() => {}); }
+await page.waitForTimeout(2500);
+if (await page.evaluate(() => document.querySelectorAll("input[type=password]").length)) await finish(3, "NEED_LOGIN");
+
+// ---- 页面小工具（都在页面里跑） ----
+const TABLES = () => {
+  const t = (e) => ((e && (e.innerText || e.textContent)) || "").replace(/\s+/g, " ").trim();
+  const vis = (e) => !!(e.offsetWidth || e.offsetHeight);
+  return [...document.querySelectorAll(".el-table")].filter(vis).map((tb, i) => {
+    // 表格上方最近的标题文字，用来分「共享池 / 工作队列」
+    let title = "", n = tb;
+    for (let k = 0; k < 6 && n && !title; k++) {
+      let p = n.previousElementSibling;
+      while (p && !title) { const s = t(p); if (/池|队列/.test(s) && s.length < 30) title = s; p = p.previousElementSibling; }
+      n = n.parentElement;
+    }
+    return { i, title, headers: [...tb.querySelectorAll(".el-table__header th")].map(t).filter(Boolean),
+             rows: [...tb.querySelectorAll(".el-table__body tbody tr")].map((tr) => [...tr.querySelectorAll("td")].map(t)) };
+  });
+};
+const clickText = (re, scope) => page.evaluate(([src, scopeSel]) => {
+  const re = new RegExp(src);
+  const root = (scopeSel && document.querySelector(scopeSel)) || document;
+  const vis = (e) => !!(e.offsetWidth || e.offsetHeight);
+  const b = [...root.querySelectorAll("button,.el-button")].filter(vis).find((x) => re.test((x.innerText || "").replace(/\s+/g, "")));
+  if (!b) return false;
+  b.scrollIntoView({ block: "center" }); b.click(); return (b.innerText || "").trim();
+}, [re.source, scope || ""]);
+const pools = async () => {
+  const ts = await page.evaluate(TABLES);
+  const shared = ts.find((x) => /共享/.test(x.title)) || ts[0];
+  const queue = ts.find((x) => /工作队列|我的|个人/.test(x.title)) || ts[1];
+  return { ts, shared, queue };
+};
+const caseOf = (tb, row) => { const i = tb.headers.findIndex((h) => h.includes("立案号")); return i >= 0 ? row[i] : row.join("|").slice(0, 40); };
+
+// 1. 查询（查询按钮可能有两个，各管一个池，都点）
+await page.evaluate(() => { for (const b of document.querySelectorAll("button,.el-button")) if ((b.innerText || "").trim() === "查询" && b.offsetWidth) b.click(); });
+await page.waitForTimeout(3000);
+let p = await pools();
+step("表格", p.ts.map((x) => ({ i: x.i, title: x.title, cols: x.headers.length, rows: x.rows.length })));
+step("共享池件数", p.shared ? p.shared.rows.length : -1);
+step("工作队列件数", p.queue ? p.queue.rows.length : -1);
+
+// 2. 领：共享池表头小方块全选 → 申请
+if ((MODE === "领" || MODE === "付") && p.shared && p.shared.rows.length) {
+  const ok = await page.evaluate((idx) => {
+    const tb = [...document.querySelectorAll(".el-table")].filter((e) => e.offsetWidth)[idx];
+    const box = tb && tb.querySelector(".el-table__header .el-checkbox");
+    if (!box) return false; box.click(); return true;
+  }, p.shared.i);
+  if (!ok) await finish(4, "SELECT_ALL_NOT_FOUND");
+  await page.waitForTimeout(500);
+  const hit = await clickText(/^申请$/);
+  if (!hit) await finish(4, "APPLY_BUTTON_NOT_FOUND");
+  await page.waitForTimeout(1500);
+  await clickText(YES_RE, ".el-message-box");   // 有确认框就点掉
+  await page.waitForTimeout(2500);
+  await page.evaluate(() => { for (const b of document.querySelectorAll("button,.el-button")) if ((b.innerText || "").trim() === "查询" && b.offsetWidth) b.click(); });
+  await page.waitForTimeout(3000);
+  p = await pools();
+  step("申请后", { 共享池: p.shared && p.shared.rows.length, 工作队列: p.queue && p.queue.rows.length });
+}
+if (MODE === "领") await finish(0, "CLAIM_DONE");
+if (!p.queue || !p.queue.rows.length) await finish(0, "QUEUE_EMPTY");
+
+// 3. 逐件：双击打开 → 拉到底 → 付款确认 → 是
+// 双击若是 window.open 开新窗口，EgoLite 会把空间交还用户而暂停（初审踩过）：先拦下 window.open 拿到地址，改成本页打开
+const ledger = OUT_DIR + "/付款确认-台账.csv";
+let done = 0;
+while (done < (MODE === "看" ? 1 : MAX)) {
+  p = await pools();
+  if (!p.queue || !p.queue.rows.length) break;
+  const caseNo = caseOf(p.queue, p.queue.rows[0]);
+  await page.evaluate(() => { window.__opened = ""; window.open = (u) => { window.__opened = String(u || ""); return null; }; });
+  await page.evaluate((idx) => {
+    const tb = [...document.querySelectorAll(".el-table")].filter((e) => e.offsetWidth)[idx];
+    const tr = tb.querySelector(".el-table__body tbody tr");
+    for (const type of ["click", "dblclick"]) tr.querySelector("td").dispatchEvent(new MouseEvent(type, { bubbles: true }));
+  }, p.queue.i);
+  await page.waitForTimeout(2500);
+  const opened = await page.evaluate(() => window.__opened);
+  const listUrl = page.url();
+  if (opened) { step("新窗口地址", opened.slice(0, 200)); await page.goto(new URL(opened, listUrl).href, { timeout: 90000 }).catch(() => {}); await page.waitForTimeout(3000); }
+  // 弹出层（el-dialog）或整页：拉到底，列出所有按钮
+  const view = await page.evaluate(() => {
+    const vis = (e) => !!(e.offsetWidth || e.offsetHeight);
+    const dlg = [...document.querySelectorAll(".el-dialog__wrapper,.el-drawer__wrapper")].filter(vis).pop();
+    const root = dlg || document.scrollingElement;
+    (dlg ? dlg.querySelectorAll(".el-dialog__body,.el-drawer__body,*") : [root]).forEach((e) => { if (e.scrollHeight > e.clientHeight) e.scrollTop = e.scrollHeight; });
+    window.scrollTo(0, document.body.scrollHeight);
+    const scope = dlg || document;
+    return { inDialog: !!dlg, title: dlg ? ((dlg.querySelector(".el-dialog__title") || {}).innerText || "") : document.title,
+             buttons: [...scope.querySelectorAll("button,.el-button")].filter(vis).map((b) => (b.innerText || "").replace(/\s+/g, "")).filter(Boolean) };
+  });
+  step("打开后 " + caseNo, view);
+  if (MODE === "看") break;
+
+  const pay = await clickText(PAY_RE, view.inDialog ? ".el-dialog__wrapper:not([style*='display: none'])" : "");
+  if (!pay) await finish(5, "PAY_BUTTON_NOT_FOUND " + caseNo);
+  await page.waitForTimeout(1200);
+  const boxText = await page.evaluate(() => { const m = [...document.querySelectorAll(".el-message-box")].find((e) => e.offsetWidth); return m ? m.innerText.replace(/\s+/g, " ") : ""; });
+  step("弹窗 " + caseNo, boxText);
+  if (!boxText || BAD_RE.test(boxText)) await finish(6, "CONFIRM_BOX_UNEXPECTED " + caseNo);
+  await clickText(YES_RE, ".el-message-box");
+  await page.waitForTimeout(2500);
+  const toast = await page.evaluate(() => [...document.querySelectorAll(".el-message,.el-notification")].map((e) => e.innerText.replace(/\s+/g, " ")).join(" | "));
+  await appendFile(ledger, [new Date().toISOString(), caseNo, pay, boxText, toast].map((x) => '"' + String(x).replace(/"/g, "'") + '"').join(",") + "\n", "utf8");
+  step("提示 " + caseNo, toast);
+  if (BAD_RE.test(toast)) await finish(6, "PAY_FAILED " + caseNo);
+
+  // 回列表，确认这件已经不在工作队列里
+  if (opened) { await page.goto(listUrl, { timeout: 90000 }).catch(() => {}); await page.waitForTimeout(2500); }
+  else await clickText(/^(关闭|返回|取消)$/, ".el-dialog__wrapper:not([style*='display: none'])");
+  await page.evaluate(() => { for (const b of document.querySelectorAll("button,.el-button")) if ((b.innerText || "").trim() === "查询" && b.offsetWidth) b.click(); });
+  await page.waitForTimeout(3000);
+  const after = await pools();
+  if (after.queue && after.queue.rows.some((r) => caseOf(after.queue, r) === caseNo)) await finish(7, "STILL_IN_QUEUE " + caseNo);
+  done++;
+}
+report.done = done;
+await finish(0, MODE === "看" ? "LOOK_DONE" : "PAY_DONE=" + done);
