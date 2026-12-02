@@ -9,9 +9,10 @@ $Url = "http://127.0.0.1:$Port"
 $Exe = Join-Path $Root '程序\自动理赔平台.exe'
 $Server = Join-Path $Root 'server.js'
 $Log = Join-Path $Root '数据\启动日志.txt'
+$Log2 = Join-Path $Root '数据\启动平台日志.txt'   # 2026-12-02：启动日志.txt 被后台服务占用写不了，这里另开一份
 $sh = New-Object -ComObject WScript.Shell
 function Pop($msg) { $null = $sh.Popup($msg, 0, '自动理赔搭建平台', 48) }
-function L($m) { try { Add-Content $Log ('[启动平台 ' + (Get-Date -Format 'HH:mm:ss') + '] ' + $m) -Encoding UTF8 } catch {} }
+function L($m) { try { Add-Content $Log2 ('[启动平台 ' + (Get-Date -Format 'HH:mm:ss') + '] ' + $m) -Encoding UTF8 } catch {} }
 New-Item -ItemType Directory -Force -Path (Split-Path $Log) | Out-Null
 L '---- 双击快捷方式'
 function Up { try { $c = New-Object Net.Sockets.TcpClient; $ok = $c.ConnectAsync('127.0.0.1', $Port).Wait(800) -and $c.Connected; $c.Close(); $ok } catch { $false } }
@@ -21,9 +22,9 @@ function KillPort {
     for ($i = 0; $i -lt 40 -and (Up); $i++) { Start-Sleep -Milliseconds 250 }
 }
 
-# ① 窗口已经开着（进程在且真有窗口）：交给 vbs 调到前面；进程在但没窗口＝卡住的残留，关掉
+# ① 窗口已经开着：直接关掉重开（2026-12-02 改：vbs 的 AppActivate 不可靠，用户双击后说"没反应"；关掉重开保证一定看到窗口）
 $wins = @(Get-Process -Name '自动理赔平台' -ErrorAction SilentlyContinue)
-if (@($wins | Where-Object { $_.MainWindowHandle -ne 0 }).Count) { L '①窗口已开着，调到前面'; exit 2 }
+if (@($wins | Where-Object { $_.MainWindowHandle -ne 0 }).Count) { L '①窗口已开着，关掉重开'; $wins | Stop-Process -Force -ErrorAction SilentlyContinue; Start-Sleep -Milliseconds 800 }
 if ($wins.Count) { L ('①有 ' + $wins.Count + ' 个没窗口的残留进程，关掉'); $wins | Stop-Process -Force -ErrorAction SilentlyContinue; Start-Sleep -Milliseconds 800 }
 
 # ② 服务在跑：看是不是旧代码 / 卡死
