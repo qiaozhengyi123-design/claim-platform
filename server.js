@@ -9663,11 +9663,17 @@ function chushenCounts(result) {
   for (const r of result.规则 || []) if (c[r.状态] !== undefined) c[r.状态]++;
   return c;
 }
-function deskResults(id) {
+// 054：自动初审结果列表默认只显示「没批阅、没清掉」的件；批一件少一件，也可以一键清空
+const CHUSHEN_HIDE_FILE = path.join(DATA, '初审列表已清.json');
+function deskResults(id, opts = {}) {
   if (id === 'chushen') {
     const reviews = reviewAll();
     const sent = readJson(LEDGER_SENT_FILE, {});
-    return chushenCaseDirs().slice(0, 60).map((d) => {
+    const hidden = readJson(CHUSHEN_HIDE_FILE, {});
+    const dirs = chushenCaseDirs().slice(0, 200);
+    const shown = opts.all ? dirs : dirs.filter((d) => !reviews[d.caseNo] && !hidden[d.caseNo]);
+    deskResults.lastHiddenN = dirs.length - dirs.filter((d) => !reviews[d.caseNo] && !hidden[d.caseNo]).length;
+    return shown.slice(0, 80).map((d) => {
       const r = readJson(d.file, {});
       const c = chushenCounts(r);
       const tone = c.命中 ? 'bad' : (c.待核 || c.缺项) ? 'warn' : 'ok';
@@ -10789,7 +10795,20 @@ const server = http.createServer(async (req, res) => {
       writeJson(DESK_FILE, layout);
       return sendJson(res, 200, { ok: true });
     }
-    if (pathname === '/api/desk/results' && req.method === 'GET') return sendJson(res, 200, { ok: true, items: deskResults(String(url.searchParams.get('id') || '')) });
+    if (pathname === '/api/desk/results' && req.method === 'GET') {
+      deskResults.lastHiddenN = 0;
+      const items = deskResults(String(url.searchParams.get('id') || ''), { all: url.searchParams.get('all') === '1' });
+      return sendJson(res, 200, { ok: true, items, hiddenN: deskResults.lastHiddenN || 0 });
+    }
+    if (pathname === '/api/chushen/hide' && req.method === 'POST') {
+      const body = await readBody(req);
+      const hidden = readJson(CHUSHEN_HIDE_FILE, {});
+      const list = body.restore ? [] : (Array.isArray(body.cases) ? body.cases.map(String) : []);
+      if (body.restore) { writeJson(CHUSHEN_HIDE_FILE, {}); return sendJson(res, 200, { ok: true }); }
+      for (const c of list) hidden[c] = nowIso();
+      writeJson(CHUSHEN_HIDE_FILE, hidden);
+      return sendJson(res, 200, { ok: true, n: list.length });
+    }
     if (pathname === '/api/desk/detail' && req.method === 'GET') {
       const detail = deskDetail(String(url.searchParams.get('id') || ''), String(url.searchParams.get('key') || ''));
       return detail ? sendJson(res, 200, { ok: true, detail }) : sendJson(res, 404, { ok: false, error: '找不到这条结果' });

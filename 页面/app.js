@@ -1239,7 +1239,7 @@
     box.classList.remove('hidden');
     const actions = wf.kind === 'autopay'
       ? `<button class="button primary" data-act="run">立即跑一次</button>`
-      : wf.kind === 'chushen' ? `<button class="button primary" data-act="csrun">立即跑一轮</button>`
+      : wf.kind === 'chushen' ? `<button class="button primary" data-act="csrun">立即跑一轮</button><button class="button" data-act="csclear" title="把列表里现在这些件都清掉（不删结果，点「显示已批阅/已清」还能看到）">清空列表</button><button class="button ghost" data-act="csall"></button>`
       : wf.kind === 'flow' ? `<button class="button" data-act="edit">打开流程</button>` : '';
     box.innerHTML = `<header class="wf-head" title="再点一下收起，回到工作流列表">
         <span class="wf-back">${icon('arrow-right', 16)}</span>
@@ -1271,22 +1271,35 @@
           if (act === 'toggle') { await api('/api/autopay', { method: 'POST', body: JSON.stringify({ enabled: !wf.on }) }); toast(wf.on ? '自动付款已暂停' : '自动付款已开启'); renderDesk(); }
           if (act === 'run') { await api('/api/autopay/run', { method: 'POST', body: '{}' }); toast('已开始跑一轮，付了会飞书告诉你'); }
           if (act === 'csrun') { await api('/api/chushen/run', { method: 'POST', body: '{}' }); toast('已开始跑一轮，跑完飞书告诉你'); }
+          if (act === 'csclear') {
+            const keys = $$('#deskResultList .wf-row').map((r) => r.dataset.key);
+            if (!keys.length) return toast('列表已经是空的');
+            if (!confirm(`把列表里这 ${keys.length} 件清掉？没批阅的也会清掉（结果文件不删，点「显示已批阅/已清」还能找回）`)) return;
+            await api('/api/chushen/hide', { method: 'POST', body: JSON.stringify({ cases: keys }) });
+            toast(`已清掉 ${keys.length} 件`); await load();
+          }
+          if (act === 'csall') { showAll = !showAll; await load(); }
           if (act === 'edit') openFlow(wf.id);
         } catch (error) { toast(error.message); }
       };
     });
+    let showAll = false;
     const load = async () => {
-      let items = [];
-      try { items = (await api('/api/desk/results?id=' + encodeURIComponent(wf.id))).items || []; } catch (error) { items = []; }
+      let items = [], hiddenN = 0;
+      try { const r = await api('/api/desk/results?id=' + encodeURIComponent(wf.id) + (showAll ? '&all=1' : '')); items = r.items || []; hiddenN = r.hiddenN || 0; } catch (error) { items = []; }
       const listBox = $('#deskResultList');
       if (!listBox || deskOpen !== wf) return;
+      const allBtn = $('[data-act="csall"]', box);
+      if (allBtn) { allBtn.textContent = showAll ? '只看没批阅的' : `显示已批阅/已清（${hiddenN}）`; allBtn.classList.toggle('hidden', !showAll && !hiddenN); }
+      const clrBtn = $('[data-act="csclear"]', box);
+      if (clrBtn) clrBtn.classList.toggle('hidden', showAll);
       listBox.innerHTML = items.length ? items.map((it) => `<div class="wf-row tone-${it.tone}" data-key="${escapeHtml(it.key)}" tabindex="0">
           <span class="wf-dot"></span>
           <span class="wf-row-title">${escapeHtml(it.title)}</span>
           <span class="wf-row-sum">${escapeHtml(it.summary || '')}</span>
-          ${it.level ? `<span class="wf-chip tone-${it.tone}">${escapeHtml(it.level)}</span>` : ''}${it.reviewed ? `<span class="wf-chip ${it.reviewed === 'wrong' ? 'tone-bad' : 'tone-ok'}" title="你已复核">${it.reviewed === 'wrong' ? '你判：不对' : '你判：对'}</span>` : ''}
+          ${it.reviewed ? `<span class="wf-chip tone-ok" title="${it.reviewed === 'wrong' ? '你批的是：结论不对' : '你批的是：结论对'}">✓ 已批阅</span>` : it.level ? `<span class="wf-chip tone-${it.tone}">${escapeHtml(it.level)}</span>` : ''}
           <span class="wf-row-time">${escapeHtml(relTime(it.at))}</span>
-        </div>`).join('') : `<div class="desk-empty">${icon('clock', 22, 1.5)}<span>${wf.kind === 'autopay' ? '还没付过件（没件的轮次不记）' : '还没有结果'}</span></div>`;
+        </div>`).join('') : `<div class="desk-empty">${icon('clock', 22, 1.5)}<span>${wf.kind === 'autopay' ? '还没付过件（没件的轮次不记）' : wf.kind === 'chushen' && !showAll ? '都批完了 👍 新跑的件会出现在这里' : '还没有结果'}</span></div>`;
       $$('.wf-row', listBox).forEach((row) => {
         row.ondblclick = () => openDeskDetail(wf, row.dataset.key);
         row.onkeydown = (e) => { if (e.key === 'Enter') openDeskDetail(wf, row.dataset.key); };
