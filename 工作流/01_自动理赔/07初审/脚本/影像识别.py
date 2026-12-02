@@ -141,6 +141,18 @@ def parse_qr(text):
     out = {}
     if not text:
         return out
+    # 036 实测：河南财政电子票据二维码是查验链接 …/EivcCheckH5?payer=姓名&ivccode=票据代码&ivcno=票据号&ckno=校验码（不含金额）
+    if re.match(r"https?://", text, re.I) and "ivcno=" in text:
+        from urllib.parse import urlparse, parse_qs
+        q = {k.lower(): v[0] for k, v in parse_qs(urlparse(text).query).items() if v}
+        if q.get("ivcno"):
+            out["票据号码"] = q["ivcno"]
+        if q.get("ivccode"):
+            out["票据代码"] = q["ivccode"]
+        if q.get("ckno"):
+            out["校验码"] = q["ckno"]
+        out["查验链接"] = text
+        return out
     tokens = [t.strip() for t in re.split(r"[,，|;；\s&?=]+", text) if t.strip()]
     money = [t for t in tokens if re.fullmatch(r"\d{1,7}\.\d{2}", t)]
     if len(money) == 1:                       # 只有一个两位小数才当金额，多个就不猜
@@ -168,8 +180,16 @@ def apply_qr(rec, qr_text):
             rec["金额来源"] = "二维码"
         elif abs(float(rec["金额合计"]) - q["金额"]) > 0.01:
             rec["金额不一致"] = "认字 %.2f / 二维码 %.2f" % (float(rec["金额合计"]), q["金额"])
-    if q.get("票据号码") and not rec.get("发票号码"):
+    if q.get("票据号码"):
+        # 二维码里的票号是机器写的，比认字可靠：认字没认出就补上，认出来但对不上就以二维码为准并标出
+        ocr_no = re.sub(r"\D", "", str(rec.get("发票号码", "")))
+        if ocr_no and ocr_no != q["票据号码"]:
+            rec["票号不一致"] = "认字 %s / 二维码 %s" % (ocr_no, q["票据号码"])
         rec["发票号码"] = q["票据号码"]
+        rec["票号来源"] = "二维码"
+    for k in ("票据代码", "校验码", "查验链接"):
+        if q.get(k):
+            rec[k] = q[k]
     if q.get("开票日期"):
         rec["开票日期"] = q["开票日期"]
     return rec
@@ -185,7 +205,8 @@ def invoices_from(pages):
                      "金额合计": r.get("金额合计", 0), "现金支付": r.get("现金支付", 0),
                      "个人账户支付": r.get("个人账户支付", 0), "统筹支付": r.get("统筹支付", 0),
                      "住院": bool(r.get("住院")), "费用构成": r.get("费用构成", {}), "明细": r.get("明细", []), "来源图片": p["图片"],
-                     "金额来源": r.get("金额来源", "认字"), "二维码金额": r.get("二维码金额"), "金额不一致": r.get("金额不一致", "")})
+                     "金额来源": r.get("金额来源", "认字"), "二维码金额": r.get("二维码金额"), "金额不一致": r.get("金额不一致", ""),
+                     "票号来源": r.get("票号来源", "认字"), "票号不一致": r.get("票号不一致", ""), "查验链接": r.get("查验链接", "")})
     return rows
 
 
@@ -345,6 +366,8 @@ def selftest():
         ("二维码：逗号分隔认出金额日期号码", parse_qr("01,41060122,0012345678,128.50,20261120,abc123") == {"金额": 128.5, "开票日期": "2026-11-20", "票据号码": "0012345678"}),
         ("二维码：网址参数也能认", parse_qr("https://pjcy.example.cn/check?code=41060122&no=0012345678&money=66.00&date=2026-11-02").get("金额") == 66.0),
         ("二维码：多个金额不猜", "金额" not in parse_qr("1,10.00,20.00,20261101")),
+        ("二维码：河南财政票据查验链接", parse_qr("http://fs.hncz.gov.cn:8094//EivcCheckH5?payer=张三&ivccode=41060122&ivcno=0195943003&ckno=ab12cd") == {"票据号码": "0195943003", "票据代码": "41060122", "校验码": "ab12cd", "查验链接": "http://fs.hncz.gov.cn:8094//EivcCheckH5?payer=张三&ivccode=41060122&ivcno=0195943003&ckno=ab12cd"}),
+        ("二维码票号覆盖认错的票号并标出", apply_qr({"类型": "发票", "发票号码": "0195943008"}, "http://fs.hncz.gov.cn:8094//EivcCheckH5?payer=x&ivccode=1&ivcno=0195943003&ckno=c").get("票号不一致") == "认字 0195943008 / 二维码 0195943003"),
         ("二维码补上认字没抠到的金额", apply_qr({"类型": "发票"}, "01,41060122,0012345678,88.00,20261120")["金额来源"] == "二维码"),
         ("二维码与认字对不上要标出", "金额不一致" in apply_qr({"类型": "发票", "金额合计": 80.0}, "01,41060122,0012345678,88.00,20261120")),
         ("解不出二维码不报错", qr_decode(b"not an image") == ""),
