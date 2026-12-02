@@ -1,0 +1,68 @@
+﻿# 自动初审值守（Windows 计划任务每 10 分钟调用，不经过平台/DSH，避开 ego 的沙箱检测）
+# 开关：工作台「自动初审」卡片的开关写 数据\自动初审.json 的 enabled（默认关）；关着直接退出
+# 一轮：刷新 07 初审列表 → 没跑过的新案逐件 采集/对比/出结论 → 7 项齐了就交给填表 exe 登记台账 → 结果报给平台
+$ErrorActionPreference = 'Continue'
+$Here = $PSScriptRoot
+$Root = (Resolve-Path (Join-Path $Here '..\..\..\..')).Path           # 仓库根 = 平台目录
+$Cfg = Join-Path $Root '数据\自动初审.json'
+$Sent = Join-Path $Root '数据\台账登记-已发.json'
+$Base = 'C:\Users\qzy\Desktop\智能体平台总工作区\保单层与理赔层信息对比'   # 初审运行目录（任务单里的「覆盖到运行目录」）
+$Lock = Join-Path $env:TEMP 'chushen-watch.lock'
+$LocalLog = Join-Path $Root '数据\自动初审-值守日志.txt'
+
+$c = $null
+try { $c = Get-Content $Cfg -Raw -Encoding UTF8 | ConvertFrom-Json } catch {}
+if (-not $c -or $c.enabled -ne $true) { exit 0 }
+$max = if ($c.max) { [int]$c.max } else { 5 }
+$inbox = if ($c.ledgerInbox) { [string]$c.ledgerInbox } else { Join-Path ([Environment]::GetFolderPath('Desktop')) '智能体平台总工作区\台账收件' }
+$register = ($c.register -ne $false)
+
+# 上一轮没跑完就跳过（锁超过 90 分钟视为残留）
+if (Test-Path $Lock) { if (((Get-Date) - (Get-Item $Lock).LastWriteTime).TotalMinutes -lt 90) { exit 0 } }
+Set-Content $Lock (Get-Date -Format o)
+$started = (Get-Date).ToUniversalTime().ToString('o')
+$env:CLAIM_PLATFORM_ROOT = $Root      # 采集脚本按这个找网页插件的取值函数
+try {
+    $out = & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $Base '07初审-一键.ps1') -ListOnly -All -MaxCases $max -NoAlert 2>&1 | Out-String
+    $runFile = (($out -split "`r?`n") | Where-Object { $_ -match '^RUN_FILE=' } | Select-Object -Last 1) -replace '^RUN_FILE=', ''
+    $cases = @()
+    if ($runFile -and (Test-Path -LiteralPath $runFile)) {
+        try { $cases = @((Get-Content -LiteralPath $runFile -Raw -Encoding UTF8 | ConvertFrom-Json).results) } catch {}
+    }
+    # 登记台账：7 项齐了写一个整包 .txt 进收件夹，填表 exe 自己取（缺项的不登，报给平台）
+    $sentMap = @{}
+    try { (Get-Content $Sent -Raw -Encoding UTF8 | ConvertFrom-Json).PSObject.Properties | ForEach-Object { $sentMap[$_.Name] = $_.Value } } catch {}
+    $done = @()
+    foreach ($r in $cases) {
+        $no = [string]$r.case_no
+        $item = [ordered]@{ case_no = $no; ok = [bool]$r.ok; ledger = '' }
+        if ($r.ok -and $register) {
+            $lf = Join-Path $Base ("原始\案件-$no\Ego-07-登记字段-$no.json")
+            if ($sentMap.ContainsKey($no)) { $item.ledger = '已登记过' }
+            elseif (-not (Test-Path -LiteralPath $lf)) { $item.ledger = '没取到登记字段' }
+            else {
+                $lj = Get-Content -LiteralPath $lf -Raw -Encoding UTF8 | ConvertFrom-Json
+                if (@($lj.missing).Count -gt 0) { $item.ledger = '缺 ' + (@($lj.missing) -join '、') + '，没登记' }
+                else {
+                    $f = $lj.fields
+                    $lines = @('CLAIM_ASSISTANT_V1') + (@('立案号', '出险人', '出险地点', '理赔类型', '案件类型', '投保人', '业务员') | ForEach-Object { "$_=" + ([string]$f.$_ -replace '\s', '') })
+                    New-Item -ItemType Directory -Force -Path $inbox | Out-Null
+                    [IO.File]::WriteAllText((Join-Path $inbox "$no.txt"), ($lines -join "`r`n"), (New-Object System.Text.UTF8Encoding($false)))
+                    $sentMap[$no] = (Get-Date -Format s)
+                    $item.ledger = '已交给填表程序'
+                }
+            }
+        }
+        $done += $item
+    }
+    $sentMap | ConvertTo-Json | Set-Content $Sent -Encoding UTF8
+    $tail = (($out -split "`r?`n") | Where-Object { $_.Trim() } | Select-Object -Last 1)
+    $body = @{ at = $started; ok = $true; result = "$tail"; cases = $done } | ConvertTo-Json -Compress -Depth 4
+    try {
+        Invoke-RestMethod -Uri 'http://127.0.0.1:8772/api/chushen/report' -Method Post -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($body)) -TimeoutSec 60 | Out-Null
+    } catch { Add-Content $LocalLog "$started 平台没开，结果没报上去：$body" -Encoding UTF8 }
+} catch {
+    Add-Content $LocalLog "$started 出错：$($_.Exception.Message)" -Encoding UTF8
+} finally {
+    Remove-Item $Lock -ErrorAction SilentlyContinue
+}

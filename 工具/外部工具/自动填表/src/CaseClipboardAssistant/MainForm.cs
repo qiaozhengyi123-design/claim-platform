@@ -3,6 +3,7 @@ using System.Collections;
 using System.Collections.Generic;
 using System.Drawing;
 using System.IO;
+using System.Linq;
 using System.Linq.Expressions;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
@@ -72,6 +73,7 @@ namespace CaseClipboardAssistant
 			{
 				this.ProcessClipboard(false);
 				this.ProcessPendingWrite();
+				this.ProcessInbox();
 			};
 			this.fallbackTimer.Start();
 		}
@@ -124,6 +126,10 @@ namespace CaseClipboardAssistant
 						{
 							this.sheetName = text5;
 						}
+						if (text4.Equals("inbox_dir", StringComparison.OrdinalIgnoreCase))
+						{
+							this.inboxDir = text5;
+						}
 						int num2;
 						if (text4.Equals("poll_interval_ms", StringComparison.OrdinalIgnoreCase) && int.TryParse(text5, out num2))
 						{
@@ -143,7 +149,8 @@ namespace CaseClipboardAssistant
 				"workbook_name=" + this.workbookName,
 				"workbook_path=" + this.workbookPath,
 				"sheet_name=" + this.sheetName,
-				"poll_interval_ms=" + this.pollInterval
+				"poll_interval_ms=" + this.pollInterval,
+				"inbox_dir=" + this.inboxDir
 			}.ToArray());
 		}
 
@@ -264,6 +271,68 @@ namespace CaseClipboardAssistant
 			this.UpdateUi();
 			this.Log("拖拽锁定目标文件。workbookName=" + this.workbookName + " workbookPath=" + this.workbookPath);
 			this.SetStatus("已锁定目标文件：" + this.workbookName);
+		}
+
+		// 041：收件夹入口。平台自动初审跑完把 7 项整包写成 .txt 放进收件夹，这里按时间顺序一件件交给原来的整包处理，
+		// 不经过剪贴板（不和用户复制粘贴打架）。上一件没写完/待重试时不取下一件。
+		private void ProcessInbox()
+		{
+			if (this.pauseCheckBox.Checked || this.isWriting || this.pendingAutoWrite || this.isProcessingClipboard || this.values.Count > 0)
+			{
+				return;
+			}
+			if ((DateTime.Now - this.lastInboxScan).TotalMilliseconds < 1000.0)
+			{
+				return;
+			}
+			this.lastInboxScan = DateTime.Now;
+			string dir = string.IsNullOrWhiteSpace(this.inboxDir) ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "智能体平台总工作区", "台账收件") : this.inboxDir;
+			string file;
+			try
+			{
+				if (!Directory.Exists(dir))
+				{
+					return;
+				}
+				file = Directory.GetFiles(dir, "*.txt").OrderBy(f => File.GetLastWriteTime(f)).FirstOrDefault();
+			}
+			catch
+			{
+				return;
+			}
+			if (file == null)
+			{
+				return;
+			}
+			string text;
+			try
+			{
+				text = File.ReadAllText(file, Encoding.UTF8);
+				string done = Path.Combine(dir, "已处理");
+				Directory.CreateDirectory(done);
+				string target = Path.Combine(done, DateTime.Now.ToString("yyyyMMdd-HHmmss-") + Path.GetFileName(file));
+				File.Move(file, target);
+			}
+			catch (Exception ex)
+			{
+				this.Log("收件夹读取失败：" + ex.Message);
+				return;
+			}
+			if (!MainForm.IsAssistantBlock(text))
+			{
+				this.Log("收件夹文件不是整包，已跳过：" + Path.GetFileName(file));
+				return;
+			}
+			this.Log("收件夹收到整包：" + Path.GetFileName(file));
+			this.isProcessingClipboard = true;
+			try
+			{
+				this.HandleAssistantBlock(text.Trim());
+			}
+			finally
+			{
+				this.isProcessingClipboard = false;
+			}
 		}
 
 		// Token: 0x06000016 RID: 22 RVA: 0x00002AD0 File Offset: 0x00000CD0
@@ -2442,6 +2511,10 @@ namespace CaseClipboardAssistant
 
 		// Token: 0x04000011 RID: 17
 		private string lastClipboard = "";
+
+		private string inboxDir = "";
+
+		private DateTime lastInboxScan = DateTime.MinValue;
 
 		// Token: 0x04000012 RID: 18
 		private string workbookName = "新系统理赔登记.xlsx";

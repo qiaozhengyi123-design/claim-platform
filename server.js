@@ -9254,6 +9254,21 @@ const AUTOPAY_LOG_FILE = path.join(DATA, '自动付款记录.json');
 const AUTOPAY_SCRIPT = path.join(ROOT, '工作流', '01_自动理赔', '资料确认', '资料确认-付款.mjs');
 const AUTOPAY_REPORT = 'C:/Users/qzy/Desktop/智能体平台总工作区/资料确认/资料确认-最近一次.json';
 const autopayState = { running: false, lastAt: null, lastResult: '', lastErrorNotifiedAt: 0 };
+// 自动初审值守（041）：计划任务「理赔-初审值守」每 10 分钟扫 07 列表，新案自动初审并登记台账；开关默认关
+const CHUSHEN_CFG_FILE = path.join(DATA, '自动初审.json');
+const CHUSHEN_LOG_FILE = path.join(DATA, '自动初审记录.json');
+const LEDGER_SENT_FILE = path.join(DATA, '台账登记-已发.json');
+function chushenConfig() { return { enabled: false, intervalMin: 10, max: 5, register: true, ...readJson(CHUSHEN_CFG_FILE, {}) }; }
+function chushenHandleReport(body) {
+  const cases = Array.isArray(body.cases) ? body.cases.map((c) => ({ case_no: String(c.case_no || ''), ok: !!c.ok, ledger: String(c.ledger || '') })) : [];
+  const entry = { at: String(body.at || nowIso()), ok: body.ok !== false, result: String(body.result || '').slice(0, 300), cases };
+  const log = readJson(CHUSHEN_LOG_FILE, []);
+  log.push(entry);
+  writeJson(CHUSHEN_LOG_FILE, log.slice(-500));
+  const failed = cases.filter((c) => !c.ok).length;
+  const missed = cases.filter((c) => /缺|没取到/.test(c.ledger));
+  if (cases.length) feishuToSelf(`自动初审跑完 ${cases.length} 件` + (failed ? `，${failed} 件没跑成` : '') + (missed.length ? `；${missed.length} 件台账没登记（${missed.map((c) => c.case_no.slice(-4) + c.ledger).join('；').slice(0, 200)}）` : '') + '。结果在工作台「自动初审」卡片里。');
+}
 function autopayConfig() {
   return { enabled: true, intervalMin: 5, egoCmd: 'ego-browser', space: 'autopay-zlqr', ...readJson(AUTOPAY_CFG_FILE, {}) };
 }
@@ -9365,10 +9380,10 @@ function chushenCaseDirs() {
 }
 // 工作台布局：顺序、移出、改名（只是工作台上的入口；流程本身在工作流库里）
 const DESK_FILE = path.join(DATA, '工作台.json');
-function deskLayout() { const v = readJson(DESK_FILE, {}); return { order: v.order || [], hidden: v.hidden || [], names: v.names || {} }; }
+function deskLayout() { const v = readJson(DESK_FILE, {}); return { order: v.order || [], hidden: v.hidden || [], shown: v.shown || [], names: v.names || {} }; }
 function deskWorkflows(all) {
   const layout = deskLayout();
-  const list = deskWorkflowsRaw().map((w) => ({ ...w, name: (w.kind !== 'flow' && layout.names[w.id]) || w.name, pinned: !layout.hidden.includes(w.id) }));
+  const list = deskWorkflowsRaw().map((w) => ({ ...w, name: (w.kind !== 'flow' && layout.names[w.id]) || w.name, pinned: !layout.hidden.includes(w.id) && (!w.dupOf || layout.shown.includes(w.id)) }));
   const rank = (id) => { const i = layout.order.indexOf(id); return i < 0 ? 9999 : i; };
   list.sort((a, b) => rank(a.id) - rank(b.id));
   return all ? list : list.filter((w) => w.pinned);
@@ -9491,7 +9506,7 @@ function bujianPendingFor(senderId) {
   return { ok: true, count: mine.length, text: `${span}${org}有 ${mine.length} 件问题件：\n\n${parts.join('\n\n')}` };
 }
 // 出问题提醒：财务机器人掉线、自动付款计划任务停报（平台停了由机器人那边提醒）
-const watchState = { botAlerted: false, payAlerted: false, startedAt: Date.now() };
+const watchState = { botAlerted: false, payAlerted: false, csAlerted: false, startedAt: Date.now() };
 function watchTick() {
   const fb = finbotInfo();
   if (fb.cfg.enabled !== false && !fb.alive && !watchState.botAlerted && Date.now() - watchState.startedAt > 3 * 60000) {
@@ -9503,6 +9518,12 @@ function watchTick() {
   if (ap.enabled && ap.runner !== 'platform' && silentMin > 15 && !watchState.payAlerted) {
     watchState.payAlerted = feishuToSelf('⚠️ 自动付款 15 分钟没报结果：计划任务「理赔-资料确认值守」可能没在跑（电脑锁屏/休眠也会停）。没付的件会在恢复后接着付。').ok;
   } else if (silentMin <= 15 && watchState.payAlerted) { feishuToSelf('✅ 自动付款恢复了。'); watchState.payAlerted = false; }
+  const cl = readJson(CHUSHEN_LOG_FILE, []);
+  const csLast = Math.max(Date.parse((cl[cl.length - 1] || {}).at || 0) || 0, watchState.startedAt);
+  const csSilent = (Date.now() - csLast) / 60000;
+  if (chushenConfig().enabled && csSilent > 40 && !watchState.csAlerted) {
+    watchState.csAlerted = feishuToSelf('⚠️ 自动初审 40 分钟没报结果：计划任务「理赔-初审值守」可能没在跑，或卡在某一件上（电脑锁屏/休眠也会停）。').ok;
+  } else if (csSilent <= 40 && watchState.csAlerted) { feishuToSelf('✅ 自动初审恢复了。'); watchState.csAlerted = false; }
 }
 function deskWorkflowsRaw() {
   const cases = chushenCaseDirs();
@@ -9510,8 +9531,9 @@ function deskWorkflowsRaw() {
   const apLog = readJson(AUTOPAY_LOG_FILE, []);
   const runs = [...RUNS.values()];
   const list = [
-    { id: 'chushen', kind: 'chushen', name: '自动初审 · 保单层/理赔层对比', desc: '自动初审模块：页面采集 + 影像识别 + 规则判定', icon: 'shield', builtin: true,
-      lastAt: cases[0] ? new Date(cases[0].mtime).toISOString() : null, count: cases.length, badge: cases.length ? '' : '等第一件', stats: cases.length ? chushenStats() : null },
+    { id: 'chushen', kind: 'chushen', name: '自动初审 · 保单层/理赔层对比', desc: '打开后每 10 分钟看一次初审列表，新案自动初审、登记台账', icon: 'shield', builtin: true,
+      lastAt: cases[0] ? new Date(cases[0].mtime).toISOString() : null, count: cases.length, badge: cases.length ? '' : '等第一件', stats: cases.length ? chushenStats() : null,
+      on: chushenConfig().enabled, toggle: true },
     { id: 'autopay', kind: 'autopay', name: '资料确认 · 自动付款', desc: `每 ${ap.intervalMin} 分钟查一次，有件就付`, icon: 'clock', builtin: true,
       lastAt: autopayState.lastAt || (apLog.length ? apLog[apLog.length - 1].at : null), badge: ap.enabled ? (autopayState.running ? '正在跑' : '自动中') : '已暂停', on: ap.enabled, toggle: true },
   ];
@@ -9527,9 +9549,8 @@ function deskWorkflowsRaw() {
       item.badge = '';
       item.stats = lg.error ? [{ tone: 'muted', label: lg.error }]
         : [{ tone: lg.pending ? 'bad' : 'ok', label: lg.pending ? `${lg.pending} 件问题件还没通知` : '问题件都通知了' }, { tone: 'muted', label: `${lg.days === 1 ? '今天' : `近 ${lg.days} 天`} ${lg.total} 件有备注` }];
-    } else if (/初审/.test(f.name || '') && cases.length) {
-      item.badge = '';
-      item.stats = chushenStats();
+    } else if (/初审/.test(f.name || '') && !String(f.id).startsWith('flow-seed')) {
+      item.dupOf = 'chushen';   // 和「自动初审」看的是同一份结果，默认不上工作台（工作流库里还在，可以再加回来）
     }
     list.push(item);
   }
@@ -9543,13 +9564,14 @@ function chushenCounts(result) {
 function deskResults(id) {
   if (id === 'chushen') {
     const reviews = reviewAll();
+    const sent = readJson(LEDGER_SENT_FILE, {});
     return chushenCaseDirs().slice(0, 60).map((d) => {
       const r = readJson(d.file, {});
       const c = chushenCounts(r);
       const tone = c.命中 ? 'bad' : (c.待核 || c.缺项) ? 'warn' : 'ok';
       const rv = reviews[d.caseNo];
       return { key: d.caseNo, title: d.caseNo, at: new Date(d.mtime).toISOString(), tone, level: r.结论级别 || '',
-        summary: `命中 ${c.命中} · 待核 ${c.待核} · 通过 ${c.通过}`, counts: c, reviewed: rv ? rv.verdict : '' };
+        summary: `命中 ${c.命中} · 待核 ${c.待核} · 通过 ${c.通过}` + (sent[d.caseNo] ? ' · 已登记台账' : ''), counts: c, reviewed: rv ? rv.verdict : '' };
     });
   }
   if (id === 'finbot') {
@@ -10642,9 +10664,10 @@ const server = http.createServer(async (req, res) => {
       const body = await readBody(req);
       const layout = deskLayout();
       if (Array.isArray(body.order)) layout.order = body.order.map(String);
-      if (body.hide) { layout.hidden = [...new Set([...layout.hidden, String(body.hide)])]; }
+      if (body.hide) { layout.hidden = [...new Set([...layout.hidden, String(body.hide)])]; layout.shown = layout.shown.filter((x) => x !== String(body.hide)); }
       if (body.show) {
         layout.hidden = layout.hidden.filter((x) => x !== String(body.show));
+        layout.shown = [...new Set([...layout.shown, String(body.show)])];
         layout.order = layout.order.filter((x) => x !== String(body.show)).concat(String(body.show));   // 加回来放最后
       }
       if (body.rename && body.rename.id) {
@@ -10722,6 +10745,21 @@ const server = http.createServer(async (req, res) => {
       if (body.enabled !== undefined) cfg.enabled = !!body.enabled;
       writeJson(FINBOT_CFG, cfg);
       return sendJson(res, 200, { ok: true, enabled: cfg.enabled !== false });
+    }
+    if (pathname === '/api/chushen/auto' && req.method === 'POST') {
+      const body = await readBody(req);
+      const cfg = { ...readJson(CHUSHEN_CFG_FILE, {}) };
+      if (body.enabled !== undefined) cfg.enabled = !!body.enabled;
+      writeJson(CHUSHEN_CFG_FILE, cfg);
+      return sendJson(res, 200, { ok: true, enabled: chushenConfig().enabled });
+    }
+    if (pathname === '/api/chushen/run' && req.method === 'POST') {
+      const r = require('child_process').spawnSync('schtasks', ['/Run', '/TN', '理赔-初审值守'], { encoding: 'utf8', windowsHide: true });
+      return r.status === 0 ? sendJson(res, 200, { ok: true }) : sendJson(res, 500, { ok: false, error: '计划任务没注册或叫不起来：' + String(r.stdout || r.stderr || r.error || '').trim().slice(0, 120) });
+    }
+    if (pathname === '/api/chushen/report' && req.method === 'POST') {
+      chushenHandleReport(await readBody(req));
+      return sendJson(res, 200, { ok: true });
     }
     if (pathname === '/api/autopay/report' && req.method === 'POST') {
       const body = await readBody(req);

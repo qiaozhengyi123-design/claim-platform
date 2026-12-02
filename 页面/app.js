@@ -1146,8 +1146,12 @@
         sw.setAttribute('aria-checked', String(on));   // 先动起来，再保存
         sw.querySelector('.wf-switch-text').textContent = on ? '开' : '关';
         const wfId = sw.closest('.wf-card').dataset.wf;
-        const url = wfId === 'finbot' ? '/api/finbot' : '/api/autopay';
-        try { await api(url, { method: 'POST', body: JSON.stringify({ enabled: on }) }); toast(wfId === 'finbot' ? (on ? '财务查询已打开' : '财务查询已关闭（同事发来会收到“暂时关了”）') : (on ? '值守已打开：每 5 分钟查一次' : '值守已关闭')); }
+        const url = { finbot: '/api/finbot', chushen: '/api/chushen/auto' }[wfId] || '/api/autopay';
+        const tip = {
+          finbot: on ? '财务查询已打开' : '财务查询已关闭（同事发来会收到“暂时关了”）',
+          chushen: on ? '自动初审已打开：每 10 分钟看一次初审列表，新案自动跑、7 项齐了自动登记台账' : '自动初审已关闭',
+        }[wfId] || (on ? '值守已打开：每 5 分钟查一次' : '值守已关闭');
+        try { await api(url, { method: 'POST', body: JSON.stringify({ enabled: on }) }); toast(tip); }
         catch (error) { toast(error.message); sw.setAttribute('aria-checked', String(!on)); }
       };
     });
@@ -1191,6 +1195,9 @@
       items.push({ label: '立即跑一次', onClick: async () => { try { await api('/api/autopay/run', { method: 'POST', body: '{}' }); toast('已开始跑一轮'); } catch (e) { toast(e.message); } } });
       items.push({ label: wf.on ? '暂停自动' : '开启自动', onClick: async () => { try { await api('/api/autopay', { method: 'POST', body: JSON.stringify({ enabled: !wf.on }) }); renderDesk(); } catch (e) { toast(e.message); } } });
     }
+    if (wf.kind === 'chushen') {
+      items.push({ label: '立即跑一轮', onClick: async () => { try { await api('/api/chushen/run', { method: 'POST', body: '{}' }); toast('已开始跑一轮，跑完飞书告诉你'); } catch (e) { toast(e.message); } } });
+    }
     if (wf.kind === 'flow') items.push({ label: '编辑流程', onClick: () => openFlow(wf.id) });
     items.push({ label: '改名', onClick: () => renameDeskItem(wf) });
     items.push({ label: '从工作台移出', danger: true, onClick: () => setDeskPinned(wf, false) });
@@ -1230,6 +1237,7 @@
     box.classList.remove('hidden');
     const actions = wf.kind === 'autopay'
       ? `<button class="button primary" data-act="run">立即跑一次</button>`
+      : wf.kind === 'chushen' ? `<button class="button primary" data-act="csrun">立即跑一轮</button>`
       : wf.kind === 'flow' ? `<button class="button" data-act="edit">打开流程</button>` : '';
     box.innerHTML = `<header class="wf-head" title="再点一下收起，回到工作流列表">
         <span class="wf-back">${icon('arrow-right', 16)}</span>
@@ -1260,6 +1268,7 @@
         try {
           if (act === 'toggle') { await api('/api/autopay', { method: 'POST', body: JSON.stringify({ enabled: !wf.on }) }); toast(wf.on ? '自动付款已暂停' : '自动付款已开启'); renderDesk(); }
           if (act === 'run') { await api('/api/autopay/run', { method: 'POST', body: '{}' }); toast('已开始跑一轮，付了会飞书告诉你'); }
+          if (act === 'csrun') { await api('/api/chushen/run', { method: 'POST', body: '{}' }); toast('已开始跑一轮，跑完飞书告诉你'); }
           if (act === 'edit') openFlow(wf.id);
         } catch (error) { toast(error.message); }
       };

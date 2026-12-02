@@ -503,6 +503,35 @@ const kindInfo = await detail.evaluate(() => {
     resolve({ checked, cause, causeShape, causeVue, eventClicked: !!evtRow });
   }, 1200));
 }).catch(() => ({ checked: [], cause: "", causeShape: "", causeVue: null, eventClicked: false }));
+// ---- 登记台账 7 项：直接复用网页插件（工具/外部工具/网页自动识别）的取值函数，和手动办件口径一致（041） ----
+let ledger = {};
+try {
+  const PR = (process.env.CLAIM_PLATFORM_ROOT || "C:/Users/qzy/Desktop/工作区/理赔助手/自动理赔平台").replace(/\\/g, "/");
+  const dirX = PR + "/工具/外部工具/网页自动识别/";
+  const kw = await readFile(dirX + "hospital-keywords.js", "utf8");
+  // 去掉插件的自启动部分（面板、监听、自动填备注），只留取值函数
+  const body = (await readFile(dirX + "content.js", "utf8"))
+    .replace(/^initAutoCollector\(\);[\s\S]*?^chrome\.runtime\.onMessage\.addListener[\s\S]*?^\}\);\s*$/m, "")
+    .replace(/^setInterval\(\(\) => \{[\s\S]*?^observer\.observe\([^\n]*$/m, "");
+  const code = `(async () => { const chrome = { storage: { local: { get: async () => ({}), set: async () => {}, remove: async () => {} }, sync: { get: async () => ({}) } }, runtime: {} };
+${kw}
+${body}
+let d = collectClaimFields();
+if (!d["出险地点"]) { await maybeOpenAccidentInformation(d); await delay(1500); d = { ...d, ...Object.fromEntries(Object.entries(collectClaimFields()).filter(([, v]) => v)) }; }
+return d; })()`;
+  ledger = await detail.evaluate(code);
+} catch (e) { log("登记字段取值失败：" + String(e.message || e).slice(0, 120)); }
+const ledgerFields = {
+  立案号: ledger["立案号"] || caseNo,
+  出险人: ledger["出险人"] || claimant,
+  出险地点: ledger["出险地点"] || "",
+  理赔类型: ledger["理赔类型"] || "",
+  案件类型: ledger["案件类型"] || "",
+  投保人: (holder && holder.姓名) || "",          // 插件在投保人页取；这里用本案保单的投保人（同一页面来源）
+  业务员: ledger["业务员"] || agent.name || "",
+};
+const ledgerMissing = Object.keys(ledgerFields).filter((k) => !String(ledgerFields[k] || "").trim());
+
 // 出险原因读不到时不下结论（之前读空就一律判住院医疗，门诊意外案也被要住院病历），交给规则引擎按病历推断
 const causeText = String(kindInfo.cause || "");
 // 「非意外」里也有「意外」两个字，要排除
@@ -542,6 +571,8 @@ const same = io2.code && ry.code && io2.code === ry.code;
 const occ = { source: "保单信息及保全信息/保单详情/客户信息详情", policy: policyNo, capturedAt: new Date().toISOString(), 投保人: { 姓名: holder.姓名 || "", 职业代码: ho.code, 职业名称: ho.name, 职业等级: ho.level, 工作单位: holder.工作单位 || "" }, 被保人: { 姓名: insured.姓名 || "", 职业代码: io2.code, 职业名称: io2.name, 职业等级: io2.level, 工作单位: insured.工作单位 || "" }, 理赔层职业: { 代码: ry.code, 名称: ry.name, 工作单位: "" }, 批改记录: io, 是否一致: same ? "是" : (io2.code && ry.code ? "否" : "待核"), 不一致说明: same ? "被保人职业与理赔层一致" : "被保人职业 " + (io2.code || "-") + "-" + (io2.name || "-") + " vs 理赔层 " + (ry.code || "-") + "-" + (ry.name || "-") };
 await writeFile(DIR + "/Ego-07-保单职业-" + caseNo + ".json", JSON.stringify(occ, null, 2), "utf8");
 
+await writeFile(DIR + "/Ego-07-登记字段-" + caseNo + ".json", JSON.stringify({ capturedAt: new Date().toISOString(), fields: ledgerFields, missing: ledgerMissing, placeSource: ledger.__placeSource || "" }, null, 2), "utf8");
+log("登记字段 " + (7 - ledgerMissing.length) + "/7" + (ledgerMissing.length ? " 缺 " + ledgerMissing.join("、") : ""));
 log("耗时 " + (Date.now() - T0) + "ms");
 console.log("CASE=" + caseNo);
 console.log("DIR=" + DIR);
