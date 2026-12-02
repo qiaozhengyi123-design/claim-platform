@@ -46,13 +46,15 @@ function parseAsk(text) {
   return { no: nos[0] || "", from, to };
 }
 
-/* ---------- 回复排版：全部记录、全部列，原样 ---------- */
+/* ---------- 回复排版：只发用户要的这几列（2026-12-02 用户口径） ---------- */
+const FIN_KEEP = ["序号", "交易流水号", "收付费号", "业务类型", "业务号", "保单号/投保单号", "收付费方式", "交易结果", "失败原因", "金额", "银行编码", "开户行省", "开户行市", "户名", "银行账号", "系统接收时间", "交易发起时间"];
 function formatResult(ask, r) {
   if (!r.ok) return [`没查成：${r.error || "未知原因"}\n（单号 ${ask.no}，${ask.from}${ask.to !== ask.from ? " 至 " + ask.to : ""}）`];
   const span = ask.from === ask.to ? ask.from : `${ask.from} 至 ${ask.to}`;
   if (!r.rows.length) return [`没查到记录：${r.field || "保单号"} ${ask.no}，交易日期 ${span}。\n要查别的日期，在单号后面写上日期，比如「${ask.no} 2026-11-01 2026-11-30」或「${ask.no} 近30天」。`];
   const head = `查到 ${r.rows.length} 条（${r.field} ${ask.no}，交易日期 ${span}${r.total > r.rows.length ? `，共 ${r.total} 条只取了前 ${r.rows.length} 条` : ""}）：`;
-  const blocks = r.rows.map((row, i) => `【第 ${i + 1} 条】\n` + r.headers.map((h, j) => `${h || "列" + (j + 1)}：${row[j] == null || row[j] === "" ? "（空）" : row[j]}`).join("\n"));
+  const keepIdx = r.headers.map((h, j) => (FIN_KEEP.includes(h) ? j : -1)).filter((j) => j >= 0);
+  const blocks = r.rows.map((row, i) => `【第 ${i + 1} 条】\n` + keepIdx.map((j) => `${r.headers[j]}：${row[j] == null || row[j] === "" ? "（空）" : row[j]}`).join("\n"));
   const msgs = [];
   let cur = head;
   for (const b of blocks) {
@@ -187,8 +189,8 @@ if (process.argv.includes("--selftest")) {
     ["飞书 content 是 JSON 也能取到文本", normalizeEvent({ event: { message: { content: "{\"text\":\"8610123456789\"}", chat_id: "oc_1", message_id: "om_1" }, sender: { sender_id: { open_id: "ou_1" } } } }).text === "8610123456789"],
     ["扁平字段也能取", normalizeEvent({ content: "测试 退票", sender_id: "ou_2", chat_id: "oc_2" }).sender_id === "ou_2"],
     ["结果全列原样排版", formatResult({ no: "X1", from: "2026-12-01", to: "2026-12-01" }, { ok: true, field: "保单号/投保单号", headers: ["交易结果", "失败原因"], rows: [["失败", "账户已销户"]], total: 1 })[0].includes("失败原因：账户已销户")],
-    ["空值写（空）", formatResult({ no: "X1", from: "a", to: "a" }, { ok: true, field: "保单号", headers: ["到账时间"], rows: [[""]], total: 1 })[0].includes("到账时间：（空）")],
-    ["记录多就分条发", formatResult({ no: "X1", from: "a", to: "a" }, { ok: true, field: "保单号", headers: ["列"], rows: Array.from({ length: 200 }, () => ["很长的内容".repeat(10)]), total: 200 }).length > 1],
+    ["空值写（空）", formatResult({ no: "X1", from: "a", to: "a" }, { ok: true, field: "保单号", headers: ["失败原因"], rows: [[""]], total: 1 })[0].includes("失败原因：（空）")],
+    ["记录多就分条发", formatResult({ no: "X1", from: "a", to: "a" }, { ok: true, field: "保单号", headers: ["失败原因"], rows: Array.from({ length: 200 }, () => ["很长的内容".repeat(10)]), total: 200 }).length > 1],
   ];
   let ok = 0;
   for (const [name, pass] of checks) { console.log((pass ? "  ✓ " : "  ✗ ") + name); ok += pass ? 1 : 0; }
