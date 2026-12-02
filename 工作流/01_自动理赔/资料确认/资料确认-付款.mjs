@@ -9,7 +9,7 @@
  * 用法：ego-browser nodejs -e "await import('file:///<本文件>')"
  * 每件结果追加到 OUT_DIR\付款确认-台账.csv，出任何意外（按钮找不到、弹窗文字异常、确认后案子还在队列）立刻停。
  */
-import { writeFile, appendFile, mkdir } from "node:fs/promises";
+import { writeFile, appendFile, mkdir, readFile } from "node:fs/promises";
 
 const LIST_URL = "https://core.minshenglife.com/doradoClaim/weChatClaimsPay/weChatClaimsPayConfirm";
 const OUT_DIR = "C:/Users/qzy/Desktop/智能体平台总工作区/资料确认";
@@ -108,7 +108,20 @@ const pools = async () => {
   const queue = ts.find((x) => /工作队列|我的|个人/.test(x.title)) || ts[1];
   return { ts, shared, queue };
 };
-const caseOf = (tb, row) => { const joined = row.join(" "); const m = joined.match(/LA\d{10,}/); if (m) return m[0]; const i = tb.headers.findIndex((h) => h.includes("立案号")); return i >= 0 ? row[i] : joined.slice(0, 40); };
+const caseOf = (tb, row) => {
+  const joined = row.join(" ");
+  const i = tb.headers.findIndex((h) => h.includes("立案号"));
+  if (i >= 0 && row[i]) return row[i].trim();
+  const m = joined.match(/LA\d{10,}/) || joined.match(/PA\d{10,}/);   // 立案号，没有就用业务号
+  return m ? m[0] : joined.slice(0, 40);
+};
+// 点过「确定」的件记下来（042 修：系统处理慢，点完还在队列里好一会儿，之前会对着同一件反复点）
+// 24 小时内点过的件一律跳过；点过 2 小时还在队列算异常，报出来让人看，不再点
+const HANDLED_FILE = OUT_DIR + "/付款确认-已点.json";
+let handled = {};
+try { handled = JSON.parse(await readFile(HANDLED_FILE, "utf8")); } catch { /* 第一次 */ }
+for (const k of Object.keys(handled)) if (Date.now() - Date.parse(handled[k]) > 24 * 3600e3) delete handled[k];
+const saveHandled = () => writeFile(HANDLED_FILE, JSON.stringify(handled, null, 1), "utf8");
 
 // 1. 查询（查询按钮可能有两个，各管一个池，都点）
 await page.evaluate(() => { for (const b of document.querySelectorAll("button,.el-button")) if ((b.innerText || "").trim() === "查询" && b.offsetWidth) b.click(); });
@@ -144,16 +157,24 @@ if (!p.queue || !p.queue.rows.length) await finish(0, "QUEUE_EMPTY");
 // 双击若是 window.open 开新窗口，EgoLite 会把空间交还用户而暂停（初审踩过）：先拦下 window.open 拿到地址，改成本页打开
 const ledger = OUT_DIR + "/付款确认-台账.csv";
 let done = 0;
+const stuck = new Set();
 while (done < (MODE === "看" ? 1 : MAX)) {
   p = await pools();
   if (!p.queue || !p.queue.rows.length) break;
-  const caseNo = caseOf(p.queue, p.queue.rows[0]);
+  // 跳过点过的件，挑第一件没点过的；全是点过的就收手，等系统自己走完
+  let rowIdx = -1, caseNo = "";
+  p.queue.rows.forEach((r, k) => {
+    const no = caseOf(p.queue, r);
+    if (handled[no]) { if (Date.now() - Date.parse(handled[no]) > 2 * 3600e3) stuck.add(no); return; }
+    if (rowIdx < 0) { rowIdx = k; caseNo = no; }
+  });
+  if (rowIdx < 0) { step("队列里剩下的都点过了，等系统处理", p.queue.rows.length + " 件"); break; }
   await page.evaluate(() => { window.__opened = ""; window.open = (u) => { window.__opened = String(u || ""); return null; }; });
-  await page.evaluate((idx) => {
+  await page.evaluate(([idx, row]) => {
     const tb = [...document.querySelectorAll(".el-table")].filter((e) => e.offsetWidth)[idx];
-    const tr = tb.querySelector(".el-table__body tbody tr");
+    const tr = tb.querySelectorAll(".el-table__body tbody tr")[row];
     for (const type of ["click", "dblclick"]) tr.querySelector("td").dispatchEvent(new MouseEvent(type, { bubbles: true }));
-  }, p.queue.i);
+  }, [p.queue.i, rowIdx]);
   await page.waitForTimeout(2500);
   const opened = await page.evaluate(() => window.__opened);
   const listUrl = page.url();
@@ -187,6 +208,8 @@ while (done < (MODE === "看" ? 1 : MAX)) {
   }
   const ok = await clickText(OK_RE, scope);
   if (!ok) await finish(5, "OK_BUTTON_NOT_FOUND " + caseNo);
+  handled[caseNo] = new Date().toISOString();   // 点了确定就记，后面不管成败都不再点这件
+  await saveHandled();
   await page.waitForTimeout(2500);
   const boxText2 = await page.evaluate(() => { const m = [...document.querySelectorAll(".el-message-box")].find((e) => e.offsetWidth); return m ? m.innerText.replace(/\s+/g, " ") : ""; });
   if (boxText2) { step("弹窗2 " + caseNo, boxText2); await clickText(YES_RE, ".el-message-box"); await page.waitForTimeout(2000); }
@@ -209,4 +232,5 @@ while (done < (MODE === "看" ? 1 : MAX)) {
   (report.paid = report.paid || []).push(caseNo);
 }
 report.done = done;
+if (stuck.size) report.stuck = [...stuck];   // 点过 2 小时还在队列，平台会提醒人工看
 await finish(0, MODE === "看" ? "LOOK_DONE" : "PAY_DONE=" + done);

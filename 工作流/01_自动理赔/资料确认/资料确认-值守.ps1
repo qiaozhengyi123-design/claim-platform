@@ -25,11 +25,12 @@ try {
     $exit = $LASTEXITCODE
     $last = (($out -split "`r?`n") | Where-Object { $_.Trim() } | Select-Object -Last 1)
     $paid = @()
+    $stuck = @()
     try {
         $rep = Get-Content $Report -Raw -Encoding UTF8 | ConvertFrom-Json
-        if ([datetime]$rep.at -ge ([datetime]$started).AddSeconds(-5) -and $rep.paid) { $paid = @($rep.paid) }
+        if ([datetime]$rep.at -ge ([datetime]$started).AddSeconds(-5)) { if ($rep.paid) { $paid = @($rep.paid) }; if ($rep.stuck) { $stuck = @($rep.stuck) } }
     } catch {}
-    $body = @{ at = $started; ok = ($exit -eq 0); result = "$last"; paid = $paid; trigger = '计划任务' } | ConvertTo-Json -Compress
+    $body = @{ at = $started; ok = ($exit -eq 0); result = "$last"; paid = $paid; stuck = $stuck; trigger = '计划任务' } | ConvertTo-Json -Compress
     try {
         Invoke-RestMethod -Uri 'http://127.0.0.1:8772/api/autopay/report' -Method Post -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($body)) -TimeoutSec 60 | Out-Null
     } catch {

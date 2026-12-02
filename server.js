@@ -9253,7 +9253,7 @@ const AUTOPAY_CFG_FILE = path.join(DATA, '自动付款.json');
 const AUTOPAY_LOG_FILE = path.join(DATA, '自动付款记录.json');
 const AUTOPAY_SCRIPT = path.join(ROOT, '工作流', '01_自动理赔', '资料确认', '资料确认-付款.mjs');
 const AUTOPAY_REPORT = 'C:/Users/qzy/Desktop/智能体平台总工作区/资料确认/资料确认-最近一次.json';
-const autopayState = { running: false, lastAt: null, lastResult: '', lastErrorNotifiedAt: 0 };
+const autopayState = { running: false, lastAt: null, lastResult: '', lastErrorNotifiedAt: 0, stuckNotified: new Set() };
 // 自动初审值守（041）：计划任务「理赔-初审值守」每 10 分钟扫 07 列表，新案自动初审并登记台账；开关默认关
 const CHUSHEN_CFG_FILE = path.join(DATA, '自动初审.json');
 const CHUSHEN_LOG_FILE = path.join(DATA, '自动初审记录.json');
@@ -9332,8 +9332,14 @@ function autopayHandleResult(entry) {
   // 计划任务每轮报上来的结果：记日志（没件的不记）、付了发飞书、出错一小时最多提醒一次
   autopayState.lastAt = entry.at;
   autopayState.lastResult = entry.result;
-  const paid = entry.paid || [];
+  const paid = [...new Set(entry.paid || [])];   // 同一件只算一次
+  entry.paid = paid;
   if (paid.length || !entry.ok) autopayLog(entry);
+  const stuck = (entry.stuck || []).filter((x) => !autopayState.stuckNotified.has(x));
+  if (stuck.length) {
+    stuck.forEach((x) => autopayState.stuckNotified.add(x));
+    feishuToSelf(`⚠️ 资料确认：${stuck.length} 件点完确定 2 小时了还在工作队列，自动付款不会再点它们，请人工看一下：\n${stuck.join('\n')}`);
+  }
   if (paid.length) {
     const sent = feishuToSelf(`💰 资料确认自动付款：付了 ${paid.length} 件\n${paid.join('\n')}`);
     if (!sent.ok) autopayLog({ at: nowIso(), trigger: 'notify', ok: false, result: '飞书通知没发出去：' + sent.error, paid: [] });
@@ -10837,7 +10843,7 @@ const server = http.createServer(async (req, res) => {
     }
     if (pathname === '/api/autopay/report' && req.method === 'POST') {
       const body = await readBody(req);
-      autopayHandleResult({ at: String(body.at || nowIso()), trigger: String(body.trigger || '计划任务'), ok: !!body.ok, result: String(body.result || '').slice(0, 300), paid: Array.isArray(body.paid) ? body.paid.map(String) : [] });
+      autopayHandleResult({ at: String(body.at || nowIso()), trigger: String(body.trigger || '计划任务'), ok: !!body.ok, result: String(body.result || '').slice(0, 300), paid: Array.isArray(body.paid) ? body.paid.map(String) : [], stuck: Array.isArray(body.stuck) ? body.stuck.map(String) : [] });
       return sendJson(res, 200, { ok: true });
     }
 
