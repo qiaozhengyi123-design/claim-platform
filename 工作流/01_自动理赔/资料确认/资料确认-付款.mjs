@@ -44,13 +44,16 @@ const OWN_SPACE = String(ARGS.space || process.env.EGO_SPACE || "").trim();
 let task = null, page = null;
 for (const s of OWN_SPACE ? [] : await listTaskSpaces()) {
   if (s.id === 0 || s.ownership !== "agent") continue;
+  if (["autopay-zlqr", "fin-bot"].includes(String(s.name || ""))) continue;
   try {
     const tx = await taskSpace(s.id);
     const tabs = await tx.tabs();
     if (!tabs.length) continue;
-    const tab = tabs.find((x) => String(x.url).includes("weChatClaimsPay")) || tabs[0];
+    // 只认已经开着资料确认页的空间；别的空间（比如初审正在用的）不借，没有就用自己的「资料确认-自动」
+    const tab = tabs.find((x) => String(x.url).includes("weChatClaimsPay"));
+    if (!tab) continue;
     task = tx; page = tab.label ? tx.page(tab.label) : await tx.adopt(tab.page);
-    if (String(tab.url).includes("weChatClaimsPay")) break;
+    break;
   } catch { /* 下一个 */ }
 }
 if (!page) {

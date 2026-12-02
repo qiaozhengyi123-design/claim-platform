@@ -48,7 +48,8 @@ const homeText = (u) => {
 
 let detail = null;
 for (const s of await listTaskSpaces()) {
-  if (s.id === 0 || s.ownership !== "agent") continue; // 空间 0 是用户自己的浏览器，绝不操作
+  if (s.id === 0 || s.ownership !== "agent") continue;
+  if (["autopay-zlqr", "fin-bot"].includes(String(s.name || ""))) continue; // 自动付款、财务机器人的专用空间，初审不碰 // 空间 0 是用户自己的浏览器，绝不操作
   let t = null, tabs = [];
   try { t = await taskSpace(s.id); tabs = await t.tabs(); } catch { continue; }
   const hit = tabs.find((x) => String(x.url).includes("firstApproveDetail") && homeText(x.url).includes(CASE));

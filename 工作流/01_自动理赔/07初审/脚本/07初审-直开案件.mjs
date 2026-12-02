@@ -16,6 +16,7 @@ if (!CASE) { console.log("NO_CASE_NO"); process.exit(2); }
 let page = null;
 for (const s of await listTaskSpaces()) {
   if (s.id === 0 || s.ownership !== "agent") continue;
+  if (["autopay-zlqr", "fin-bot"].includes(String(s.name || ""))) continue; // 自动付款、财务机器人的专用空间，初审不碰
   let t = null;
   try { t = await taskSpace(s.id); } catch { continue; }
   let tabs = [];

@@ -35,6 +35,7 @@ for (const s of spaces) {
   if (FORCE && s.id !== FORCE) continue;
   if (!FORCE && s.id === 0) continue; // 空间 0 是用户自己的浏览器上下文，绝不操作
   if (s.ownership !== "agent") continue;
+  if (["autopay-zlqr", "fin-bot"].includes(String(s.name || ""))) continue; // 自动付款、财务机器人的专用空间，初审不碰
   let tx = null;
   try { tx = await taskSpace(s.id); } catch { continue; }
   let tabs = [];

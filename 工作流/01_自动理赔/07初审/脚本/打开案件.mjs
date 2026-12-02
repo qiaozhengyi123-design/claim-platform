@@ -24,6 +24,7 @@ if (mine && mine.ownership === "agent") {
 if (!task) {
   for (const s of spaces) {
     if (s.ownership !== "agent") continue;
+    if (["autopay-zlqr", "fin-bot"].includes(String(s.name || ""))) continue; // 自动付款、财务机器人的专用空间，初审不碰
     try { const t = await taskSpace(s.id); const tabs = await t.tabs(); if (tabs.length) { task = t; break; } } catch (e) { /* skip */ }
   }
 }
