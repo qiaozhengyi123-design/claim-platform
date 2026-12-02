@@ -239,6 +239,7 @@ const missing = [];
 let holder = {}, insured = {}, policyNo = "", riders = [], io = [], claims = [], agent = { code: "", name: "", channel: "" }, agentLabels = null;
 
 const polPage = await openEntry(detail, "保单信息及保全信息");
+const diagPol = { 保单信息页打开: !!polPage, 有效保单数: 0, 选中保单页打开: false, 续期页签找到: false };   // 052 诊断用
 if (polPage) {
   const pt = await polPage.evaluate(TABLE_FN);
   const table = pt[0];
@@ -249,6 +250,7 @@ if (polPage) {
   const valid = [];
   table.rows.forEach((r, i) => { if (String(r[si] || "").includes("有效")) valid.push({ i, no: r[ni] }); });
   log("有效保单=" + valid.length);
+  diagPol.有效保单数 = valid.length;
 
   async function openPolicy(no) {
     const rc = await polPage.evaluate((targetNo) => {
@@ -344,15 +346,19 @@ if (polPage) {
       if (rs.length) rs.forEach((r) => allRiders.push(r));
     }
   }
+  diagPol.选中保单页打开 = !!chosenPage;
   if (chosenPage) {
     policyNo = chosen.no;
     riders = allRiders.length ? allRiders : (chosenRiders || []);
     // 合同及续期交费信息 -> 业务员/渠道
-    await chosenPage.evaluate(() => {
+    diagPol.续期页签找到 = await chosenPage.evaluate(() => {
       const t = (e) => ((e.innerText || e.textContent || "") + "").replace(/\s+/g, " ").trim();
       const vis = (e) => { const r = e.getBoundingClientRect(); return !!(e.offsetWidth || e.offsetHeight || r.width || r.height); };
-      const el = [...document.querySelectorAll(".el-tabs__item")].filter(vis).find((x) => /^合同及续期[交缴]费信息$/.test(t(x)));   // 051：页面上是「缴费」，原来只认「交费」所以从没点开过
-      if (el) el.click();
+      const tabs = [...document.querySelectorAll(".el-tabs__item")].filter(vis);
+      const el = tabs.find((x) => /合同及续期[交缴]费/.test(t(x)));
+      if (!el) return "没找到，页签有：" + tabs.map(t).join("、");   // 051：页面上是「缴费」，原来只认「交费」所以从没点开过
+      el.click();
+      return "找到并点了：" + t(el);
     });
     for (let i = 0; i < 20; i++) {   // 等到「业务员编码」这类字段出来（原来只数表单项个数，别的页签的表单也算，等于没等）
       const ok = await chosenPage.evaluate(() => [...document.querySelectorAll(".el-form-item__label")].some((l) => /业务员/.test(l.textContent || "")));
@@ -556,7 +562,7 @@ if (ledgerMissing.includes("业务员")) {
   const pick2 = (list) => (list || []).filter((x) => /员|人|代理|渠道|机构|编码|代码/.test(x.label)).map((x) => ({ 字段: x.label, 值样子: (x.values || []).map(mask) }));
   await writeFile(DIR + "/Ego-07-业务员诊断-" + caseNo + ".json", JSON.stringify({
     说明: "业务员没取到时自动生成，只有字段名和打码后的值样子",
-    初审页插件取值: ledger["业务员"] || "", 协办人字段: caseAgent ? "有" : "无",
+    初审页插件取值: ledger["业务员"] || "", 协办人字段: caseAgent ? "有" : "无", 保单页情况: diagPol, 采集缺项: missing,
     初审页字段: pick2(items), 合同续期页打开了: agentLabels !== null, 合同续期页字段: pick2((agentLabels || []).map((l) => ({ label: l, values: [] }))),
   }, null, 2), "utf8");
 }
