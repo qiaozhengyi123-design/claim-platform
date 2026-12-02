@@ -35,6 +35,8 @@ const CLAIMS_DECISION_PENDING_FILE = path.join(DATA, '案件待确认.json');
 const DEFAULT_CLAIMS_RULES = { dedupeInvoices: false, selfPayCompare: 'raw', requirePolicyActive: true, requireImagesReadable: true };
 const WORKSPACE_ROOT = path.join(ROOT, '..', '..');
 const PORT = Number(process.env.PORT) || 8772;
+// 桌面快捷方式用：启动时间比 server.js 改动时间早，说明打过补丁还没重启，双击会自动换新（048）
+const SERVER_STARTED_AT = Date.now();
 
 const FLOWS_FILE = path.join(DATA, 'flows.json');
 const SETTINGS_FILE = path.join(DATA, 'settings.json');
@@ -10015,7 +10017,7 @@ const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, `http://127.0.0.1:${PORT}`);
   const pathname = url.pathname;
   try {
-    if (pathname === '/api/health') return sendJson(res, 200, { ok: true, port: PORT });
+    if (pathname === '/api/health') return sendJson(res, 200, { ok: true, port: PORT, pid: process.pid, startedAt: SERVER_STARTED_AT });
     if (pathname === '/mcp') return handleMcp(req, res);
 
     const SKILL_FILE = path.join(DATA, '技能清单.json');
