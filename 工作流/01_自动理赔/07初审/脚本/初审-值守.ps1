@@ -3,7 +3,7 @@
 # 一轮：刷新 07 初审列表 → 没跑过的新案逐件 采集/对比/出结论 → 7 项齐了就交给填表 exe 登记台账 → 结果报给平台
 $ErrorActionPreference = 'Continue'
 $Here = $PSScriptRoot
-$Root = (Resolve-Path (Join-Path $Here '..\..\..\..')).Path           # 仓库根 = 平台目录
+$Root = 'C:\Users\qzy\Desktop\智能体平台总工作区\工作区\理赔助手\自动理赔平台'   # 仓库根 = 平台目录（原来用 ..\..\..\.. 相对路径算错层，2026-12-02 改成绝对路径）
 $Cfg = Join-Path $Root '数据\自动初审.json'
 $Sent = Join-Path $Root '数据\台账登记-已发.json'
 $Base = 'C:\Users\qzy\Desktop\智能体平台总工作区\保单层与理赔层信息对比'   # 初审运行目录（任务单里的「覆盖到运行目录」）
