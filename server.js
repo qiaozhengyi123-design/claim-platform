@@ -9491,11 +9491,20 @@ function bujianLedgerStatus() {
 function chushenStats() {
   // 初审结果分三类：通过（全绿）/ 待定（有待核、缺项）/ 补件（有命中）
   const st = { 通过: 0, 待定: 0, 补件: 0 };
-  for (const d of chushenCaseDirs().slice(0, 60)) {
+  const t0 = new Date(); t0.setHours(0, 0, 0, 0);   // 只算今天处理的（用户要求）
+  for (const d of chushenCaseDirs().filter((x) => x.mtime >= t0.getTime())) {
     const c = chushenCounts(readJson(d.file, {}));
     if (c.命中) st.补件++; else if (c.待核 || c.缺项) st.待定++; else st.通过++;
   }
-  return [{ tone: 'ok', label: '通过 ' + st.通过 }, { tone: 'warn', label: '待定 ' + st.待定 }, { tone: 'bad', label: '补件 ' + st.补件 }];
+  return [{ tone: 'ok', label: '今天通过 ' + st.通过 }, { tone: 'warn', label: '待定 ' + st.待定 }, { tone: 'bad', label: '补件 ' + st.补件 }];
+}
+// 进度：一键脚本每开始一件就写 自动初审-进度.json；超过 30 分钟没更新算没在跑
+function chushenProgress() {
+  const p = readJson(path.join(CHUSHEN_BASE, '自动初审-进度.json'), null);
+  if (!p || !p.at) return null;
+  const ageMin = (Date.now() - Date.parse(p.at)) / 60000;
+  if (p.running && ageMin < 30) return `正在跑 ${p.index}/${p.total}：${p.case_no}（${Math.max(0, Math.round(ageMin))} 分钟）` + (p.pendingAll > p.total ? `；列表还有 ${p.pendingAll - p.total} 件下一轮跑` : '');
+  return p.pendingAll ? `列表还有 ${p.pendingAll} 件待跑` : '列表里的件都跑完了';
 }
 
 /* 财务查询机器人（2026-12-01）：常驻程序在 工作流\02_财务查询\，平台只管开关、看记录和健康 */
@@ -9594,8 +9603,8 @@ function deskWorkflowsRaw() {
   const runs = [...RUNS.values()];
   const list = [
     { id: 'chushen', kind: 'chushen', name: '自动初审 · 保单层/理赔层对比', desc: '打开后每 10 分钟看一次初审列表，新案自动初审、登记台账', icon: 'shield', builtin: true,
-      lastAt: cases[0] ? new Date(cases[0].mtime).toISOString() : null, count: cases.length, badge: cases.length ? '' : '等第一件', stats: cases.length ? chushenStats() : null,
-      currentCase: cases[0] ? cases[0].caseNo : null,
+      lastAt: cases[0] ? new Date(cases[0].mtime).toISOString() : null, count: cases.length, badge: cases.length ? '' : '等第一件', stats: chushenStats(),
+      currentCase: chushenProgress(),
       on: chushenConfig().enabled, toggle: true },
     { id: 'autopay', kind: 'autopay', name: '资料确认 · 自动付款', desc: `每 ${ap.intervalMin} 分钟查一次，有件就付`, icon: 'clock', builtin: true,
       lastAt: autopayState.lastAt || (apLog.length ? apLog[apLog.length - 1].at : null), badge: ap.enabled ? (autopayState.running ? '正在跑' : '自动中') : '已暂停', on: ap.enabled, toggle: true },

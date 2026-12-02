@@ -867,4 +867,5 @@ button, input, select, textarea { font: inherit; }
 /* 2026-12-02 用户要求：统计行字号调小 + 通过下面显示当前处理案件号 */
 .wf-stats-sm .wf-chip { font-size: 10.5px; padding: 1px 7px; }
 .wf-current-case { display: block; margin-top: 4px; font-size: 10.5px; color: var(--muted-2, #98a2b3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
-.wf-foot-left .wf-current-case { display: inline-block; margin-top: 0; margin-left: 8px; }
+.wf-foot-left { flex-wrap: wrap; }
+.wf-foot-left .wf-current-case { flex-basis: 100%; margin-top: 6px; font-size: 12px; color: #475467; white-space: normal; line-height: 1.5; }

@@ -1180,7 +1180,7 @@
   // 卡片左下角：值守类是开关；有统计的显示彩色计数；其余显示简短状态（没有就空着）
   function deskFoot(wf) {
     // 「通过 N」下面补一行当前处理的案件号；整体字号调小（2026-12-02 用户要求）
-    const caseLine = wf.currentCase ? `<span class="wf-current-case">当前 ${escapeHtml(wf.currentCase)}</span>` : '';
+    const caseLine = wf.currentCase ? `<span class="wf-current-case">${escapeHtml(wf.currentCase)}</span>` : '';
     if (wf.toggle) {
       // 值守类：开关 + 状态小标签（比如财务机器人在不在线）
       const extra = wf.stats && wf.stats.length ? `<span class="wf-stats wf-stats-sm">${wf.stats.map((x) => `<span class="wf-chip tone-${x.tone}">${escapeHtml(x.label)}</span>`).join('')}</span>` : '';

@@ -277,11 +277,19 @@ try {
         }
     } elseif ($CaseNo) { $targets = @($CaseNo) }
 
+    $pendingAll = $targets.Count
     if ($MaxCases -gt 0 -and $targets.Count -gt $MaxCases) { $targets = $targets[0..($MaxCases - 1)] }
 
+    # 进度文件：平台工作台「自动初审」卡片读它显示「正在跑 第几件/共几件：立案号」（046）
+    $ProgFile = Join-Path $Base '自动初审-进度.json'
+    $prog = { param($i, $no) [ordered]@{ running = $true; index = $i; total = $targets.Count; pendingAll = $pendingAll; case_no = $no; at = (Get-Date).ToString('o') } | ConvertTo-Json | Set-Content -LiteralPath $ProgFile -Encoding utf8 }
+    $idx = 0
     foreach ($no in $targets) {
+        $idx++
+        try { & $prog $idx $no } catch {}
         try { $results += Do-Case $no } catch { Say ('案件 ' + $no + ' 中断：' + $_.Exception.Message); $results += [pscustomobject]@{ case_no = $no; ok = $false; msg = $_.Exception.Message } }
     }
+    try { [ordered]@{ running = $false; total = $targets.Count; pendingAll = [Math]::Max(0, $pendingAll - $targets.Count); at = (Get-Date).ToString('o') } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $Base '自动初审-进度.json') -Encoding utf8 } catch {}
     $run.results = $results
     $okN = @($results | Where-Object { $_.ok }).Count
     if ($targets.Count -gt 0) { Say ('本批完成：' + $okN + '/' + $targets.Count + ' 件成功') }
