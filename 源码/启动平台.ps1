@@ -1,5 +1,7 @@
 ﻿# 启动平台（049）：桌面快捷方式指向 启动平台.vbs → 本脚本。取代 048 改窗口程序（那版一启动就崩，已回滚）
-# 做四件事：①窗口已经开着就调到前面 ②后台服务比 server.js 旧（打过补丁没重启）或卡死就关掉 ③没在跑就起服务、最多等 60 秒 ④打开窗口
+# 只管后台服务，窗口由 启动平台.vbs 打开（050：从隐藏的 PowerShell 里开窗口会开不出来/被挡在后面）
+# 退出码：0=服务好了，vbs 去开窗口；2=窗口本来就开着，vbs 把它调到前面；1=出错（已弹窗）
+# 每一步都写进 数据\启动日志.txt，起不来先看这个
 $ErrorActionPreference = 'Continue'
 $Root = Split-Path $PSScriptRoot -Parent                 # 平台目录（本脚本在 源码\ 下）
 $Port = 8772
@@ -9,6 +11,9 @@ $Server = Join-Path $Root 'server.js'
 $Log = Join-Path $Root '数据\启动日志.txt'
 $sh = New-Object -ComObject WScript.Shell
 function Pop($msg) { $null = $sh.Popup($msg, 0, '自动理赔搭建平台', 48) }
+function L($m) { try { Add-Content $Log ('[启动平台 ' + (Get-Date -Format 'HH:mm:ss') + '] ' + $m) -Encoding UTF8 } catch {} }
+New-Item -ItemType Directory -Force -Path (Split-Path $Log) | Out-Null
+L '---- 双击快捷方式'
 function Up { try { $c = New-Object Net.Sockets.TcpClient; $ok = $c.ConnectAsync('127.0.0.1', $Port).Wait(800) -and $c.Connected; $c.Close(); $ok } catch { $false } }
 function KillPort {
     $pids = (netstat -ano | Select-String "LISTENING" | Select-String ":$Port\s") | ForEach-Object { ($_ -split '\s+')[-1] } | Sort-Object -Unique
@@ -16,18 +21,17 @@ function KillPort {
     for ($i = 0; $i -lt 40 -and (Up); $i++) { Start-Sleep -Milliseconds 250 }
 }
 
-# ① 窗口已经开着：调到前面就走
-if (Get-Process -Name '自动理赔平台' -ErrorAction SilentlyContinue) {
-    if (-not $sh.AppActivate('自动理赔搭建平台')) { Pop '平台窗口已经开着（可能最小化在任务栏），点任务栏图标就能看到。' }
-    exit 0
-}
+# ① 窗口已经开着（进程在且真有窗口）：交给 vbs 调到前面；进程在但没窗口＝卡住的残留，关掉
+$wins = @(Get-Process -Name '自动理赔平台' -ErrorAction SilentlyContinue)
+if (@($wins | Where-Object { $_.MainWindowHandle -ne 0 }).Count) { L '①窗口已开着，调到前面'; exit 2 }
+if ($wins.Count) { L ('①有 ' + $wins.Count + ' 个没窗口的残留进程，关掉'); $wins | Stop-Process -Force -ErrorAction SilentlyContinue; Start-Sleep -Milliseconds 800 }
 
 # ② 服务在跑：看是不是旧代码 / 卡死
 if (Up) {
     $h = $null
     try { $h = Invoke-RestMethod "$Url/api/health" -TimeoutSec 10 } catch {}
     $mtime = [DateTimeOffset]::new((Get-Item $Server).LastWriteTimeUtc).ToUnixTimeMilliseconds()
-    if (-not $h -or -not $h.startedAt -or $mtime -gt [int64]$h.startedAt) { KillPort }
+    if (-not $h -or -not $h.startedAt -or $mtime -gt [int64]$h.startedAt) { L '②后台服务是旧代码或不应答，关掉换新'; KillPort } else { L '②后台服务在跑且是新代码' }
 }
 
 # ③ 没在跑就起服务
@@ -40,16 +44,15 @@ if (-not (Up)) {
     ) | Where-Object { Test-Path $_ } | Select-Object -First 1
     if (-not $node) { $c = Get-Command node.exe -ErrorAction SilentlyContinue; if ($c) { $node = $c.Source } }
     if (-not $node) { Pop '没有找到 Node.js，平台起不来。'; exit 1 }
-    New-Item -ItemType Directory -Force -Path (Split-Path $Log) | Out-Null
-    Add-Content $Log ("==== " + (Get-Date -Format 'yyyy-MM-dd HH:mm:ss') + " 启动平台.ps1 起服务") -Encoding UTF8
+    L ('③起后台服务：' + $node)
     Start-Process -FilePath 'cmd.exe' -ArgumentList '/c', "`"`"$node`" `"$Server`" >> `"$Log`" 2>&1`"" -WorkingDirectory $Root -WindowStyle Hidden
     for ($i = 0; $i -lt 120 -and -not (Up); $i++) { Start-Sleep -Milliseconds 500 }
     if (-not (Up)) {
         $tail = (Get-Content $Log -Encoding UTF8 -Tail 8) -join "`n"
+        L '③60 秒没起来'
         Pop ("平台后台服务 60 秒没起来。启动日志最后几行：`n`n" + $tail)
         exit 1
     }
+    L '③后台服务起来了'
 }
-
-# ④ 开窗口（窗口程序看到服务已经在跑，会直接打开）
-Start-Process -FilePath $Exe -WorkingDirectory (Split-Path $Exe)
+exit 0
