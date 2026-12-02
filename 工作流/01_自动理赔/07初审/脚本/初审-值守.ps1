@@ -70,6 +70,22 @@ try {
         }
         $done += $item
     }
+    # 051：今天跑过但当时没登记的件（比如当时缺业务员、后来手动重采补齐了），7 项齐了也补交给填表程序
+    if ($register) {
+        Get-ChildItem -Path (Join-Path $Base '原始') -Filter 'Ego-07-登记字段-*.json' -Recurse -ErrorAction SilentlyContinue |
+            Where-Object { $_.LastWriteTime -ge (Get-Date).Date } | ForEach-Object {
+                $no = $_.BaseName -replace '^Ego-07-登记字段-', ''
+                if ($sentMap.ContainsKey($no)) { return }
+                try { $lj = Get-Content -LiteralPath $_.FullName -Raw -Encoding UTF8 | ConvertFrom-Json } catch { return }
+                if (@($lj.missing).Count -gt 0) { return }
+                $f = $lj.fields
+                $lines = @('CLAIM_ASSISTANT_V1') + (@('立案号', '出险人', '出险地点', '理赔类型', '案件类型', '投保人', '业务员') | ForEach-Object { "$_=" + ([string]$f.$_ -replace '\s', '') })
+                New-Item -ItemType Directory -Force -Path $inbox | Out-Null
+                [IO.File]::WriteAllText((Join-Path $inbox "$no.txt"), ($lines -join "`r`n"), (New-Object System.Text.UTF8Encoding($false)))
+                $sentMap[$no] = (Get-Date -Format s)
+                $done += [ordered]@{ case_no = $no; ok = $true; ledger = '补登：已交给填表程序' }
+            }
+    }
     $sentMap | ConvertTo-Json | Set-Content $Sent -Encoding UTF8
     $tail = (($out -split "`r?`n") | Where-Object { $_.Trim() } | Select-Object -Last 1)
     $body = @{ at = $started; ok = $true; result = "$tail"; cases = $done } | ConvertTo-Json -Compress -Depth 4

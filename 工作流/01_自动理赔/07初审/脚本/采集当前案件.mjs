@@ -183,7 +183,13 @@ const custIdx = items.findIndex((x) => x.label === "客户姓名");
 const cust = {};
 if (custIdx >= 0) for (const it of items.slice(custIdx, custIdx + 13)) if (!(it.label in cust)) cust[it.label] = it.values[0] || "";
 const claimant = cust["客户姓名"] || "";
-const caseAgent = ((items.find((x) => x.label === "协办人") || { values: [] }).values[0] || "").trim();
+// 业务员姓名：值可能是「张三」「8641001-张三」「张三(8641001)」，统一取出中文名（051）
+const nameOf = (v) => { v = String(v || "").trim(); const m = v.match(/[-－—]\s*([\u4e00-\u9fa5]{2,4})/) || v.match(/^([\u4e00-\u9fa5]{2,4})(?:[\s(（]|$)/) || v.match(/([\u4e00-\u9fa5]{2,4})/); return m ? m[1] : ""; };
+const AGENT_LABEL = /协办人|协同人|业务员|营销员|代理人|服务人员|销售人员/;
+const NOT_AGENT = /投保|被保|客户|受益|联系人|申请|领款|出险|经办|操作|审核|录入/;
+const agentFrom = (list) => { for (const x of list) if (AGENT_LABEL.test(x.label) && !NOT_AGENT.test(x.label)) for (const v of x.values || []) { const n = nameOf(v); if (n) return n; } return ""; };
+// 用户口径（2026-12-02）：初审页「协办人」有就用协办人；协办人空就用「合同及续期缴费信息」页「业务员编码」里的中文名
+const caseAgent = nameOf(((items.find((x) => /^(协办人|协同人)$/.test(x.label)) || { values: [] }).values[0] || "").trim());
 const birth = String(cust["出生日期"] || "").trim();
 let age = "";
 if (birth) { const d = new Date(birth); const now = new Date(); let a = now.getFullYear() - d.getFullYear(); const m = now.getMonth() - d.getMonth(); if (m < 0 || (m === 0 && now.getDate() < d.getDate())) a--; age = String(a); }
@@ -230,7 +236,7 @@ async function openEntry(page, name) {
 }
 
 const missing = [];
-let holder = {}, insured = {}, policyNo = "", riders = [], io = [], claims = [], agent = { code: "", name: "", channel: "" };
+let holder = {}, insured = {}, policyNo = "", riders = [], io = [], claims = [], agent = { code: "", name: "", channel: "" }, agentLabels = null;
 
 const polPage = await openEntry(detail, "保单信息及保全信息");
 if (polPage) {
@@ -345,12 +351,12 @@ if (polPage) {
     await chosenPage.evaluate(() => {
       const t = (e) => ((e.innerText || e.textContent || "") + "").replace(/\s+/g, " ").trim();
       const vis = (e) => { const r = e.getBoundingClientRect(); return !!(e.offsetWidth || e.offsetHeight || r.width || r.height); };
-      const el = [...document.querySelectorAll(".el-tabs__item")].filter(vis).find((x) => t(x) === "合同及续期交费信息");
+      const el = [...document.querySelectorAll(".el-tabs__item")].filter(vis).find((x) => /^合同及续期[交缴]费信息$/.test(t(x)));   // 051：页面上是「缴费」，原来只认「交费」所以从没点开过
       if (el) el.click();
     });
-    for (let i = 0; i < 20; i++) {
-      const n = await chosenPage.evaluate(() => document.querySelectorAll(".el-form-item").length);
-      if (n > 3) break;
+    for (let i = 0; i < 20; i++) {   // 等到「业务员编码」这类字段出来（原来只数表单项个数，别的页签的表单也算，等于没等）
+      const ok = await chosenPage.evaluate(() => [...document.querySelectorAll(".el-form-item__label")].some((l) => /业务员/.test(l.textContent || "")));
+      if (ok) break;
       await chosenPage.waitForTimeout(500);
     }
     await chosenPage.waitForTimeout(800);
@@ -369,6 +375,10 @@ if (polPage) {
       const m = agent.code.match(/^([0-9A-Za-z]+)-(.+)$/);
       if (m) { agent.code = m[1]; if (!agent.name) agent.name = m[2].trim(); }
     }
+    const codeName = nameOf(gv(/业务员.*(代码|编码|工号)/, false));
+    if (codeName) agent.name = codeName;               // 业务员编码里的中文名优先（用户口径）
+    if (!agent.name || !/^[\u4e00-\u9fa5]{2,4}$/.test(agent.name)) agent.name = nameOf(agent.name) || agentFrom(citems);
+    agentLabels = citems.map((x) => x.label);
     log("agent=" + JSON.stringify(agent));
     const tab = await chosenPage.evaluate(() => {
       const t = (e) => ((e.innerText || e.textContent || "") + "").replace(/\s+/g, " ").trim();
@@ -537,9 +547,19 @@ const ledgerFields = {
   理赔类型: pick(ledger["理赔类型"], checked.length ? (checked.length === 1 && checked[0].includes("医疗") ? "医疗" : "非医疗") : ""),
   案件类型: pick(ledger["案件类型"], (getv("案件类型").match(/普通|简易/) || [])[0]),
   投保人: pick(holder && holder.姓名, polHolder),          // 插件在投保人页取；这里用本案保单的投保人（同一页面来源）
-  业务员: pick(ledger["业务员"], (caseAgent.match(/[\u4e00-\u9fa5]{2,4}$/) || [])[0], agent.name),
+  业务员: pick(caseAgent, agent.name, ledger["业务员"]),   // 协办人 → 合同续期页业务员编码中文名 → 插件在初审页取的
 };
 const ledgerMissing = Object.keys(ledgerFields).filter((k) => !String(ledgerFields[k] || "").trim());
+// 051：业务员还是空，记下两个页面上有哪些字段（只记字段名，值打码），给 Claude 看业务员到底在哪个字段
+if (ledgerMissing.includes("业务员")) {
+  const mask = (v) => String(v || "").replace(/[\u4e00-\u9fa5]/g, "某").replace(/\d/g, "9").slice(0, 30);
+  const pick2 = (list) => (list || []).filter((x) => /员|人|代理|渠道|机构|编码|代码/.test(x.label)).map((x) => ({ 字段: x.label, 值样子: (x.values || []).map(mask) }));
+  await writeFile(DIR + "/Ego-07-业务员诊断-" + caseNo + ".json", JSON.stringify({
+    说明: "业务员没取到时自动生成，只有字段名和打码后的值样子",
+    初审页插件取值: ledger["业务员"] || "", 协办人字段: caseAgent ? "有" : "无",
+    初审页字段: pick2(items), 合同续期页打开了: agentLabels !== null, 合同续期页字段: pick2((agentLabels || []).map((l) => ({ label: l, values: [] }))),
+  }, null, 2), "utf8");
+}
 
 // 出险原因读不到时不下结论（之前读空就一律判住院医疗，门诊意外案也被要住院病历），交给规则引擎按病历推断
 const causeText = String(kindInfo.cause || "");
