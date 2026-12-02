@@ -9434,6 +9434,76 @@ function finbotInfo() {
   const todayN = log.filter((e) => String(e.at || '').slice(0, 10) === day && e.no).length;
   return { cfg, alive, error: st.error || '', log, todayN };
 }
+
+/* ---------------------------------------------------------------- 飞书机器人模块（2026-12-02）：成员、发消息、模板、同事查补件、出问题提醒 */
+const FS_MEMBERS = path.join(DATA, '飞书成员.json');
+const FS_TEMPLATES = path.join(DATA, '飞书模板.json');
+const FS_SENDLOG = path.join(DATA, '飞书发送记录.json');
+function fsMembers() { const v = readJson(FS_MEMBERS, []); return Array.isArray(v) ? v : []; }
+function fsSaveMembers(list) {
+  const clean = list.map((m) => ({ name: String(m.name || '').trim().slice(0, 20), open_id: String(m.open_id || '').trim(), org: String(m.org || '').trim().slice(0, 20), query: m.query !== false, me: !!m.me }))
+    .filter((m) => /^ou_[\w-]+$/.test(m.open_id));
+  writeJson(FS_MEMBERS, clean);
+  return clean;
+}
+function fsSendBot(openId, text) {
+  const { bin } = feishuSelfConfig();
+  if (!bin) return { ok: false, error: '找不到 lark-cli' };
+  const args = ['api', 'POST', '/open-apis/im/v1/messages', '--as', 'bot', '--params', JSON.stringify({ receive_id_type: 'open_id' }),
+    '--data', JSON.stringify({ receive_id: openId, msg_type: 'text', content: JSON.stringify({ text }) })];
+  const r = require('child_process').spawnSync(bin, args, { encoding: 'utf8', timeout: 30000, windowsHide: true });
+  const out = String(r.stdout || '') + String(r.stderr || '');
+  return r.status === 0 && !/"code"\s*:\s*[1-9]/.test(out) ? { ok: true } : { ok: false, error: out.replace(/\s+/g, ' ').slice(0, 160) };
+}
+function fsRecentSenders() {
+  const known = new Set(fsMembers().map((m) => m.open_id));
+  const map = new Map();
+  for (const e of readJson(FINBOT_LOG, [])) {
+    if (!e.sender || known.has(e.sender)) continue;
+    const cur = map.get(e.sender) || { open_id: e.sender, count: 0, lastAt: '', lastText: '' };
+    cur.count++; cur.lastAt = e.at; cur.lastText = e.text || '';
+    map.set(e.sender, cur);
+  }
+  return [...map.values()].sort((a, b) => String(b.lastAt).localeCompare(String(a.lastAt))).slice(0, 20);
+}
+// 同事发「补件」：按他绑定的机构列出今天台账里的问题件（格式同补件通知）
+function bujianPendingFor(senderId) {
+  const m = fsMembers().find((x) => x.open_id === senderId);
+  if (!m) return { ok: false, error: '你还没加进理赔平台的成员名单，请找理赔岗加一下。' };
+  const flow = loadFlows().find((f) => f.id === BUJIAN_FLOW_ID);
+  const node = flow && (flow.nodes || []).find((n) => n.type === 'bujian_build');
+  const cfg = (node && node.config) || {};
+  let org = m.org;
+  if (!org && m.name) { const hit = bujianContacts(cfg.contacts).find(([, person]) => person === m.name); if (hit) org = hit[0]; }
+  if (!org) return { ok: false, error: '你还没绑定机构，请找理赔岗在平台成员页里填上你负责的机构。' };
+  if (!cfg.ledger) return { ok: false, error: '理赔岗还没配台账路径，暂时查不了。' };
+  const days = Number(cfg.ledgerDays) > 0 ? Number(cfg.ledgerDays) : 1;
+  const today0 = new Date(); today0.setHours(0, 0, 0, 0);
+  const since = today0.getTime() - (days - 1) * 86400000;
+  const dueDays = Number(cfg.days) > 0 ? Number(cfg.days) : 5;
+  let rows;
+  try { rows = readLedgerRows(cfg.ledger); } catch (e) { return { ok: false, error: '台账读不了：' + String(e.message || e).slice(0, 60) }; }
+  const mine = rows.filter((r) => { const d = bujianDate(r.date); return d && d.getTime() >= since && r.org && (r.org.includes(org) || org.includes(r.org)); });
+  const span = days === 1 ? '今天' : `近 ${days} 天`;
+  if (!mine.length) return { ok: true, count: 0, text: `${span}${org}没有问题件。` };
+  const md = (x) => `${x.getMonth() + 1}月${x.getDate()}日`;
+  const parts = mine.map((r) => { const d = bujianDate(r.date); const due = new Date(d.getTime() + dueDays * 86400000); return `${md(d)}上传，${md(due)}前处理\n${r.agent || ''}客户${r.insured || ''}，${r.remark}`; });
+  return { ok: true, count: mine.length, text: `${span}${org}有 ${mine.length} 件问题件：\n\n${parts.join('\n\n')}` };
+}
+// 出问题提醒：财务机器人掉线、自动付款计划任务停报（平台停了由机器人那边提醒）
+const watchState = { botAlerted: false, payAlerted: false, startedAt: Date.now() };
+function watchTick() {
+  const fb = finbotInfo();
+  if (fb.cfg.enabled !== false && !fb.alive && !watchState.botAlerted && Date.now() - watchState.startedAt > 3 * 60000) {
+    watchState.botAlerted = feishuToSelf('⚠️ 财务查询机器人掉线了（3 分钟没心跳）：同事发消息不会有回复。计划任务「理赔-财务机器人」每分钟会自动拉起，几分钟后还不恢复就看一下工作电脑。').ok;
+  } else if (fb.alive && watchState.botAlerted) { feishuToSelf('✅ 财务查询机器人恢复在线了。'); watchState.botAlerted = false; }
+  const ap = autopayConfig();
+  const last = Date.parse(autopayState.lastAt || 0) || 0;
+  const silentMin = (Date.now() - Math.max(last, watchState.startedAt)) / 60000;
+  if (ap.enabled && ap.runner !== 'platform' && silentMin > 15 && !watchState.payAlerted) {
+    watchState.payAlerted = feishuToSelf('⚠️ 自动付款 15 分钟没报结果：计划任务「理赔-资料确认值守」可能没在跑（电脑锁屏/休眠也会停）。没付的件会在恢复后接着付。').ok;
+  } else if (silentMin <= 15 && watchState.payAlerted) { feishuToSelf('✅ 自动付款恢复了。'); watchState.payAlerted = false; }
+}
 function deskWorkflowsRaw() {
   const cases = chushenCaseDirs();
   const ap = autopayConfig();
@@ -9446,7 +9516,7 @@ function deskWorkflowsRaw() {
       lastAt: autopayState.lastAt || (apLog.length ? apLog[apLog.length - 1].at : null), badge: ap.enabled ? (autopayState.running ? '正在跑' : '自动中') : '已暂停', on: ap.enabled, toggle: true },
   ];
   const fb = finbotInfo();
-  list.push({ id: 'finbot', kind: 'finbot', name: '财务查询机器人', desc: '同事私聊机器人发保单号/业务号，自动查资金交易清单，查到什么原样回什么', icon: 'bot', builtin: true,
+  list.push({ id: 'finbot', kind: 'finbot', name: '飞书机器人', desc: '同事私聊查财务记录、查补件；你可以给指定同事发消息；出问题会提醒你', icon: 'bot', builtin: true,
     lastAt: fb.log.length ? fb.log[fb.log.length - 1].at : null, on: fb.cfg.enabled !== false, toggle: true,
     stats: fb.alive ? [{ tone: 'ok', label: '在线' }, { tone: 'muted', label: `今天查了 ${fb.todayN} 次` }] : [{ tone: 'bad', label: '机器人没在跑' + (fb.error ? '：' + fb.error.slice(0, 20) : '') }] });
   for (const f of loadFlows()) {
@@ -10618,6 +10688,34 @@ const server = http.createServer(async (req, res) => {
       const r = require('child_process').spawnSync('schtasks', ['/Run', '/TN', '理赔-资料确认值守'], { encoding: 'utf8', windowsHide: true });
       return r.status === 0 ? sendJson(res, 200, { ok: true }) : sendJson(res, 500, { ok: false, error: '计划任务没注册或叫不起来：' + String(r.stdout || r.stderr || r.error || '').trim().slice(0, 120) });
     }
+
+    // —— 飞书机器人模块 ——
+    if (pathname === '/api/feishu/members' && req.method === 'GET') return sendJson(res, 200, { ok: true, members: fsMembers(), recent: fsRecentSenders() });
+    if (pathname === '/api/feishu/members' && req.method === 'POST') {
+      const body = await readBody(req);
+      return sendJson(res, 200, { ok: true, members: fsSaveMembers(Array.isArray(body.members) ? body.members : []) });
+    }
+    if (pathname === '/api/feishu/templates' && req.method === 'GET') return sendJson(res, 200, { ok: true, templates: readJson(FS_TEMPLATES, ['请尽快补件，谢谢！', '这件已经付款，请留意到账。', '材料已收到，正在审核。']) });
+    if (pathname === '/api/feishu/templates' && req.method === 'POST') {
+      const body = await readBody(req);
+      const list = (Array.isArray(body.templates) ? body.templates : []).map((t) => String(t).trim()).filter(Boolean).slice(0, 30);
+      writeJson(FS_TEMPLATES, list);
+      return sendJson(res, 200, { ok: true, templates: list });
+    }
+    if (pathname === '/api/feishu/send' && req.method === 'POST') {
+      const body = await readBody(req);
+      const textValue = String(body.text || '').trim();
+      const to = (Array.isArray(body.to) ? body.to : []).map(String).filter((x) => /^ou_/.test(x));
+      if (!textValue || !to.length) return sendJson(res, 400, { ok: false, error: '要选收件人、写内容' });
+      const names = new Map(fsMembers().map((m) => [m.open_id, m.name]));
+      const results = to.map((id) => ({ to: names.get(id) || id, ...fsSendBot(id, textValue.slice(0, 4000)) }));
+      const logList = readJson(FS_SENDLOG, []);
+      logList.push({ at: nowIso(), text: textValue.slice(0, 500), results });
+      writeJson(FS_SENDLOG, logList.slice(-500));
+      const failed = results.filter((r) => !r.ok);
+      return sendJson(res, 200, { ok: !failed.length, sent: results.length - failed.length, failed });
+    }
+    if (pathname === '/api/bujian/pending' && req.method === 'GET') return sendJson(res, 200, bujianPendingFor(String(url.searchParams.get('sender') || '')));
     if (pathname === '/api/finbot' && req.method === 'POST') {
       const body = await readBody(req);
       const cfg = readJson(FINBOT_CFG, {});
@@ -10777,6 +10875,8 @@ server.listen(PORT, '127.0.0.1', () => {
   setTimeout(() => { try { autopayTick(); } catch (error) { /* ignore */ } }, 30000);
   // 本地 Agent：消息文件夹一有新文件就叫起后台 DSH
   try { relayWatch(); } catch (error) { /* ignore */ }
+  // 出问题提醒（财务机器人掉线、自动付款停报）
+  setInterval(() => { try { watchTick(); } catch (error) { /* ignore */ } }, 60000);
   setInterval(() => { try { autopayTick(); } catch (error) { /* ignore */ } }, 60000);
 });
 process.on('exit', () => { try { stopDshWarm(); } catch (error) { /* ignore */ } });

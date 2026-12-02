@@ -1236,8 +1236,22 @@
         <div><h2>${escapeHtml(wf.name)}</h2><p>${escapeHtml(wf.desc || '')}</p></div>
         <span class="wf-badge ${wf.on === false ? 'off' : ''}">${escapeHtml(wf.badge || '')}</span>
       </header>
+      ${wf.kind === 'finbot' ? `<div class="fs-tabs"><button class="fs-tab on" data-tab="log">查询记录</button><button class="fs-tab" data-tab="send">发消息</button><button class="fs-tab" data-tab="members">成员</button></div>` : ''}
       <div class="wf-actions">${actions}<span class="wf-hint">双击一条结果看详情</span></div>
-      <div class="wf-list" id="deskResultList"><div class="desk-empty">加载中…</div></div>`;
+      <div class="wf-list" id="deskResultList"><div class="desk-empty">加载中…</div></div>
+      <div class="fs-pane hidden" id="fsPane"></div>`;
+    $$('.fs-tab', box).forEach((tab) => {
+      tab.onclick = (event) => {
+        event.stopPropagation();
+        $$('.fs-tab', box).forEach((t) => t.classList.toggle('on', t === tab));
+        const isLog = tab.dataset.tab === 'log';
+        $('#deskResultList').classList.toggle('hidden', !isLog);
+        $('.wf-actions', box).classList.toggle('hidden', !isLog);
+        $('#fsPane').classList.toggle('hidden', isLog);
+        if (tab.dataset.tab === 'send') renderFsSend($('#fsPane'));
+        if (tab.dataset.tab === 'members') renderFsMembers($('#fsPane'));
+      };
+    });
     $('.wf-head', box).onclick = closeDeskResults;
     $$('[data-act]', box).forEach((b) => {
       b.onclick = async (event) => {
@@ -1270,6 +1284,72 @@
     await load();
     clearInterval(deskTimer);
     if (wf.kind === 'autopay') deskTimer = setInterval(load, 30000);
+  }
+
+  /* 飞书机器人 → 发消息：勾成员、选模板或直接写，用机器人发 */
+  async function renderFsSend(pane) {
+    pane.innerHTML = '<div class="desk-empty">加载中…</div>';
+    let members = [], templates = [];
+    try { members = (await api('/api/feishu/members')).members || []; templates = (await api('/api/feishu/templates')).templates || []; } catch (e) { pane.innerHTML = `<div class="desk-empty">${escapeHtml(e.message)}</div>`; return; }
+    pane.innerHTML = `<div class="fs-send">
+        <div class="fs-col"><div class="fs-label">发给谁 <button class="link-btn" id="fsAll">全选</button></div>
+          <div class="fs-people">${members.length ? members.map((m) => `<label class="fs-person"><input type="checkbox" value="${escapeHtml(m.open_id)}"><span>${escapeHtml(m.name || m.open_id.slice(-6))}</span>${m.org ? `<em>${escapeHtml(m.org)}</em>` : ''}</label>`).join('') : '<p class="fs-none">还没有成员，先到「成员」页加人</p>'}</div></div>
+        <div class="fs-col grow"><div class="fs-label">常用话 <button class="link-btn" id="fsEditTpl">编辑</button></div>
+          <div class="fs-tpls">${templates.map((t, i) => `<button class="fs-tpl" data-i="${i}">${escapeHtml(t)}</button>`).join('')}</div>
+          <textarea id="fsText" rows="5" placeholder="要发的内容…"></textarea>
+          <div class="fs-row"><button class="button primary" id="fsSend">用机器人发</button><span id="fsResult" class="fs-result"></span></div></div>
+      </div>`;
+    $('#fsAll', pane).onclick = () => { const boxes = $$('.fs-person input', pane); const all = boxes.every((b) => b.checked); boxes.forEach((b) => { b.checked = !all; }); };
+    $$('.fs-tpl', pane).forEach((b) => { b.onclick = () => { $('#fsText', pane).value = templates[Number(b.dataset.i)]; }; });
+    $('#fsEditTpl', pane).onclick = async () => {
+      const v = prompt('常用话，一行一条：', templates.join('\n'));
+      if (v === null) return;
+      try { await api('/api/feishu/templates', { method: 'POST', body: JSON.stringify({ templates: v.split(/\r?\n/) }) }); renderFsSend(pane); } catch (e) { toast(e.message); }
+    };
+    $('#fsSend', pane).onclick = async () => {
+      const to = $$('.fs-person input', pane).filter((b) => b.checked).map((b) => b.value);
+      const text = $('#fsText', pane).value.trim();
+      if (!to.length || !text) { toast('先勾收件人、写内容'); return; }
+      if (!confirm(`用机器人发给 ${to.length} 个人？`)) return;
+      $('#fsSend', pane).disabled = true;
+      try {
+        const r = await api('/api/feishu/send', { method: 'POST', body: JSON.stringify({ to, text }) });
+        $('#fsResult', pane).textContent = r.failed && r.failed.length ? `发成功 ${r.sent} 人；失败：${r.failed.map((f) => f.to + '（' + f.error + '）').join('、')}` : `发成功 ${r.sent} 人`;
+        if (!r.failed || !r.failed.length) $('#fsText', pane).value = '';
+      } catch (e) { $('#fsResult', pane).textContent = e.message; }
+      $('#fsSend', pane).disabled = false;
+    };
+  }
+
+  /* 飞书机器人 → 成员：名字、绑定机构（查补件用）、能不能查财务；最近找过机器人的人一键加 */
+  async function renderFsMembers(pane) {
+    pane.innerHTML = '<div class="desk-empty">加载中…</div>';
+    let data;
+    try { data = await api('/api/feishu/members'); } catch (e) { pane.innerHTML = `<div class="desk-empty">${escapeHtml(e.message)}</div>`; return; }
+    const list = (data.members || []).map((m) => ({ ...m }));
+    const draw = () => {
+      pane.innerHTML = `<p class="fs-tip">「机构」填台账 C 列里的机构名（写一部分也行），同事发「补件」就按它列问题件；「能查财务」关掉的人发保单号会收到“没开通”。</p>
+        <table class="fs-table"><thead><tr><th>名字</th><th>机构</th><th>能查财务</th><th>是我</th><th>open_id</th><th></th></tr></thead><tbody>
+        ${list.map((m, i) => `<tr data-i="${i}"><td><input data-k="name" value="${escapeHtml(m.name || '')}" placeholder="名字"></td><td><input data-k="org" value="${escapeHtml(m.org || '')}" placeholder="如 孟津"></td>
+          <td><input type="checkbox" data-k="query" ${m.query !== false ? 'checked' : ''}></td><td><input type="radio" name="fsMe" data-k="me" ${m.me ? 'checked' : ''}></td>
+          <td class="fs-id">${escapeHtml(m.open_id)}</td><td><button class="link-btn danger" data-del="${i}">删</button></td></tr>`).join('') || '<tr><td colspan="6" class="fs-none">还没有成员</td></tr>'}
+        </tbody></table>
+        <div class="fs-row"><button class="button" id="fsAdd">手动加一个（填 open_id）</button><button class="button primary" id="fsSave">保存</button><span id="fsSaved" class="fs-result"></span></div>
+        ${(data.recent || []).length ? `<h3 class="fs-sub">最近找过机器人、还不在名单里的人</h3>
+          ${data.recent.map((r) => `<div class="fs-recent"><span class="fs-id">${escapeHtml(r.open_id)}</span><span>发过 ${r.count} 次，最近：「${escapeHtml((r.lastText || '').slice(0, 30))}」${escapeHtml(relTime(r.lastAt))}</span><button class="button small" data-add="${escapeHtml(r.open_id)}">加进名单</button></div>`).join('')}` : ''}`;
+      $$('tbody tr[data-i]', pane).forEach((tr) => {
+        const m = list[Number(tr.dataset.i)];
+        $$('input', tr).forEach((inp) => { inp.onchange = () => { const k = inp.dataset.k; if (k === 'me') list.forEach((x) => { x.me = false; }); m[k] = inp.type === 'checkbox' || inp.type === 'radio' ? inp.checked : inp.value; }; });
+      });
+      $$('[data-del]', pane).forEach((b) => { b.onclick = () => { list.splice(Number(b.dataset.del), 1); draw(); }; });
+      $$('[data-add]', pane).forEach((b) => { b.onclick = () => { const name = prompt('这个人叫什么？', '') || ''; list.push({ name, open_id: b.dataset.add, org: '', query: true }); draw(); }; });
+      $('#fsAdd', pane).onclick = () => { const id = (prompt('open_id（ou_ 开头）：', '') || '').trim(); if (!id) return; const name = prompt('名字：', '') || ''; list.push({ name, open_id: id, org: '', query: true }); draw(); };
+      $('#fsSave', pane).onclick = async () => {
+        try { const r = await api('/api/feishu/members', { method: 'POST', body: JSON.stringify({ members: list }) }); $('#fsSaved', pane).textContent = `已保存 ${r.members.length} 人，机器人下一条消息就按新名单`; data = await api('/api/feishu/members'); }
+        catch (e) { $('#fsSaved', pane).textContent = e.message; }
+      };
+    };
+    draw();
   }
 
   async function openDeskDetail(wf, key) {

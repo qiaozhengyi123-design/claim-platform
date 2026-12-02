@@ -836,3 +836,31 @@ button, input, select, textarea { font: inherit; }
 
 .wf-foot-left { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .wf-finbot .wf-icon { background: #f4f3ff; color: #5925dc; }
+
+/* 飞书机器人模块（2026-12-02） */
+.fs-tabs { display: flex; gap: 4px; padding: 10px 22px 0; border-bottom: 1px solid #eef0f4; }
+.fs-tab { border: 0; background: none; padding: 8px 14px; font: inherit; color: #667085; cursor: pointer; border-bottom: 2px solid transparent; }
+.fs-tab.on { color: #2b4acb; border-bottom-color: #2b4acb; font-weight: 700; }
+.fs-pane { padding: 16px 22px 20px; }
+.fs-send { display: flex; gap: 20px; align-items: flex-start; }
+.fs-col { min-width: 220px; }
+.fs-col.grow { flex: 1; }
+.fs-label { font-weight: 700; margin-bottom: 8px; display: flex; gap: 8px; align-items: center; }
+.link-btn { border: 0; background: none; color: #2b4acb; cursor: pointer; font-size: 12px; padding: 0; }
+.link-btn.danger { color: #d92d20; }
+.fs-people { display: flex; flex-direction: column; gap: 6px; max-height: 300px; overflow: auto; }
+.fs-person { display: flex; gap: 8px; align-items: center; padding: 6px 10px; border: 1px solid #eaecf0; border-radius: 8px; cursor: pointer; }
+.fs-person em { margin-left: auto; font-style: normal; color: #98a2b3; font-size: 12px; }
+.fs-tpls { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+.fs-tpl { border: 1px solid #dbe4ff; background: #f5f8ff; color: #2b4acb; border-radius: 999px; padding: 4px 12px; font: inherit; font-size: 13px; cursor: pointer; }
+#fsText { width: 100%; box-sizing: border-box; border: 1px solid #d0d5dd; border-radius: 10px; padding: 10px 12px; font: inherit; resize: vertical; }
+.fs-row { display: flex; gap: 10px; align-items: center; margin-top: 10px; }
+.fs-result { color: #475467; font-size: 13px; }
+.fs-none, .fs-tip { color: #98a2b3; font-size: 13px; }
+.fs-table { width: 100%; border-collapse: collapse; margin-top: 6px; }
+.fs-table th, .fs-table td { text-align: left; padding: 6px 8px; border-bottom: 1px solid #f2f4f7; font-size: 13px; }
+.fs-table input[type=text], .fs-table input:not([type]) { width: 100%; border: 1px solid #d0d5dd; border-radius: 6px; padding: 4px 8px; font: inherit; }
+.fs-id { color: #98a2b3; font-size: 12px; font-family: ui-monospace, monospace; }
+.fs-sub { font-size: 14px; margin: 18px 0 8px; }
+.fs-recent { display: flex; gap: 12px; align-items: center; padding: 8px 0; border-bottom: 1px solid #f2f4f7; font-size: 13px; }
+.fs-recent .button { margin-left: auto; }

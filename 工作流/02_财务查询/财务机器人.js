@@ -22,7 +22,21 @@ const MAX_MSG_CHARS = 3500;    // 一条飞书消息别太长，超了分几条�
 
 const readJson = (f, d) => { try { return JSON.parse(fs.readFileSync(f, "utf8").replace(/^﻿/, "")); } catch (e) { return d; } };
 const writeJson = (f, v) => { try { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, JSON.stringify(v, null, 2), "utf8"); } catch (e) { /* ignore */ } };
-const config = () => ({ enabled: true, allowAll: false, allow: [], larkCli: "", egoCmd: "ego-browser", ...readJson(CFG_FILE, {}) });
+const MEMBERS_FILE = path.join(DATA, "飞书成员.json");   // 平台「飞书机器人 → 成员」页维护
+const PLATFORM = "http://127.0.0.1:8772";
+const members = () => { const v = readJson(MEMBERS_FILE, []); return Array.isArray(v) ? v : []; };
+const config = () => {
+  const c = { enabled: true, allowAll: false, allow: [], larkCli: "", egoCmd: "ego-browser", ...readJson(CFG_FILE, {}) };
+  // 名单 = 配置文件里的 allow + 平台成员页里勾了「能查」的人
+  c.allow = [...new Set([...(c.allow || []), ...members().filter((m) => m.query !== false && m.open_id).map((m) => m.open_id)])];
+  c.admin = c.admin || (members().find((m) => m.me) || {}).open_id || "";
+  return c;
+};
+const httpJson = async (url) => {
+  const ctl = new AbortController();
+  const t = setTimeout(() => ctl.abort(), 20000);
+  try { const r = await fetch(url, { signal: ctl.signal }); return await r.json(); } finally { clearTimeout(t); }
+};
 const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
 
 /* ---------- 消息解析：认号码和日期 ---------- */
@@ -135,8 +149,17 @@ async function handle(ev, bin) {
     log.push({ ...entry, result: "没开通" }); writeJson(LOG_FILE, log.slice(-1000));
     return;
   }
+  // 同事自己查补件：发「补件」→ 平台从台账里列出他机构今天的问题件（2026-12-02 用户要求）
+  if (/补件/.test(ev.text) && !parseAsk(ev.text).no) {
+    let r;
+    try { r = await httpJson(`${PLATFORM}/api/bujian/pending?sender=${encodeURIComponent(ev.sender_id)}`); }
+    catch (e) { reply("理赔平台现在没开，查不了补件，请稍后再试或直接问理赔岗。"); return; }
+    reply(r.ok ? r.text : (r.error || "没查成"));
+    log.push({ ...entry, result: r.ok ? `补件 ${r.count} 件` : (r.error || "没查成"), kind: "补件" }); writeJson(LOG_FILE, log.slice(-1000));
+    return;
+  }
   const ask = parseAsk(ev.text);
-  if (!ask.no) { reply("请发保单号或业务号，比如「8610xxxxxxxx」；查别的日期在后面加上，比如「8610xxxxxxxx 2026-11-01 2026-11-30」或「8610xxxxxxxx 近30天」。默认查今天。"); return; }
+  if (!ask.no) { reply("发「补件」查你机构今天的问题件；查财务记录请发保单号或业务号，比如「8610xxxxxxxx」；查别的日期在后面加上，比如「8610xxxxxxxx 2026-11-01 2026-11-30」或「8610xxxxxxxx 近30天」。默认查今天。"); return; }
   reply(`收到，正在查 ${ask.no}（${ask.from === ask.to ? ask.from : ask.from + " 至 " + ask.to}），大约一分钟。`);
   const r = await runQuery(ask, cfg);
   for (const m of formatResult(ask, r)) reply(m);
@@ -177,6 +200,24 @@ function listen() {
 
 function heartbeat() { writeJson(STATE_FILE, { at: new Date().toISOString(), ok: true, pid: process.pid, queue: queue.length, busy }); }
 
+// 平台停了：机器人发现后私聊提醒管理员（平台自己停了没法报，只能机器人报）；恢复了再说一声
+let platformDownSince = 0, platformAlerted = false;
+async function watchPlatform() {
+  let up = false;
+  try { const r = await httpJson(PLATFORM + "/api/health"); up = !!r; } catch (e) { up = false; }
+  const cfg = config();
+  const bin = findLark(cfg.larkCli);
+  if (up) {
+    if (platformAlerted && bin && cfg.admin) sendText(bin, { sender_id: cfg.admin }, "✅ 理赔平台恢复运行了。");
+    platformDownSince = 0; platformAlerted = false;
+    return;
+  }
+  if (!platformDownSince) platformDownSince = Date.now();
+  if (!platformAlerted && Date.now() - platformDownSince > 5 * 60000 && bin && cfg.admin) {
+    platformAlerted = sendText(bin, { sender_id: cfg.admin }, "⚠️ 理赔平台停了 5 分钟以上：自动付款结果、补件查询、工作台都用不了。请双击桌面「自动理赔平台」重新打开（别让 DSH 打开）。");
+  }
+}
+
 if (process.argv.includes("--selftest")) {
   const y = new Date().getFullYear();
   const checks = [
@@ -205,4 +246,5 @@ if (st.ok && st.pid && st.pid !== process.pid && Date.now() - Date.parse(st.at |
 }
 heartbeat();
 setInterval(heartbeat, 30000);
+setInterval(() => { watchPlatform().catch(() => {}); }, 60000);
 listen();
