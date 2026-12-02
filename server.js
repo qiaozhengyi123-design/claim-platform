@@ -9318,7 +9318,7 @@ function chushenHandleReport(body) {
   writeJson(CHUSHEN_LOG_FILE, log.slice(-500));
   const failed = cases.filter((c) => !c.ok).length;
   const missed = cases.filter((c) => /缺|漏|没取到/.test(c.ledger));
-  if (cases.length) feishuToSelf(`自动初审跑完 ${cases.length} 件` + (failed ? `，${failed} 件没跑成` : '') + (missed.length ? `；⚠️ ${missed.length} 件采集漏了信息、台账没登记（${missed.map((c) => '尾号' + c.case_no.slice(-4) + '：' + c.ledger.replace(/（.*$/, '')).join('；').slice(0, 200)}），已记下来给 Claude 修采集，这几件请先手动登记` : '') + '。结果在工作台「自动初审」卡片里。');
+  if (cases.length) feishuToSelf(`自动初审跑完 ${cases.length} 件` + (failed ? `，${failed} 件没跑成` : '') + (missed.length ? `；⚠️ ${missed.length} 件采集漏了信息、台账没登记（${missed.map((c) => '尾号' + c.case_no.slice(-4) + '：' + c.ledger.replace(/（.*$/, '')).join('；').slice(0, 200)}），已记下来，修好后会自动补登这几件` : '') + '。结果在工作台「自动初审」卡片里。');
   // 采集漏项记进仓库（只记尾号和缺的字段名，不含客户信息），Claude 拿来修采集
   if (missed.length) {
     const f = path.join(ROOT, '与Claude', '复核', `采集漏项-${String(entry.at).slice(0, 10)}.json`);
