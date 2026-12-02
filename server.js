@@ -9259,6 +9259,55 @@ const CHUSHEN_CFG_FILE = path.join(DATA, '自动初审.json');
 const CHUSHEN_LOG_FILE = path.join(DATA, '自动初审记录.json');
 const LEDGER_SENT_FILE = path.join(DATA, '台账登记-已发.json');
 function chushenConfig() { return { enabled: false, intervalMin: 10, max: 5, register: true, ...readJson(CHUSHEN_CFG_FILE, {}) }; }
+// 自动填表（042）：平台一开就把填表 exe 拉起来（最小化），挂了再拉；收件夹里的整包卡住就飞书提醒
+const FILLER_CFG = path.join(DATA, '自动填表.json');
+const FILLER_EXE_NAME = 'CaseClipboardAssistant.exe';
+function fillerConfig() {
+  return {
+    exePath: path.join(ROOT, '工具', '外部工具', '自动填表', 'src', 'CaseClipboardAssistant', 'bin', FILLER_EXE_NAME),
+    inbox: path.join(require('os').homedir(), 'Desktop', '智能体平台总工作区', '台账收件'),
+    ...readJson(FILLER_CFG, {}),
+  };
+}
+const fillerState = { error: '', startedAt: 0, stuckAlerted: '', downAlerted: false };
+function fillerRunning() {
+  if (process.platform !== 'win32') return false;
+  const r = require('child_process').spawnSync('tasklist', ['/FI', `IMAGENAME eq ${FILLER_EXE_NAME}`, '/NH'], { encoding: 'utf8', windowsHide: true });
+  return String(r.stdout || '').toLowerCase().includes(FILLER_EXE_NAME.toLowerCase());
+}
+function fillerEnsure() {
+  if (process.platform !== 'win32' || fillerRunning()) { fillerState.error = ''; return; }
+  const cfg = fillerConfig();
+  if (!fs.existsSync(cfg.exePath)) { fillerState.error = '找不到填表程序：' + cfg.exePath; return; }
+  if (Date.now() - fillerState.startedAt < 60000) return;   // 刚拉过，等它起来
+  fillerState.startedAt = Date.now();
+  const q = (x) => "'" + String(x).replace(/'/g, "''") + "'";
+  const child = require('child_process').spawn('powershell', ['-NoProfile', '-Command', `Start-Process -FilePath ${q(cfg.exePath)} -WorkingDirectory ${q(path.dirname(cfg.exePath))} -WindowStyle Minimized`], { detached: true, stdio: 'ignore', windowsHide: true });
+  child.unref();
+  fillerState.error = '';
+}
+function fillerFiles(dir) {
+  try { return fs.readdirSync(dir).filter((n) => n.toLowerCase().endsWith('.txt')).map((n) => ({ name: n, mtime: fs.statSync(path.join(dir, n)).mtimeMs })); } catch (e) { return []; }
+}
+function fillerInfo() {
+  const cfg = fillerConfig();
+  const pending = fillerFiles(cfg.inbox);
+  const done = fillerFiles(path.join(cfg.inbox, '已处理')).sort((a, b) => b.mtime - a.mtime);
+  const t0 = new Date(); t0.setHours(0, 0, 0, 0);
+  return { cfg, running: fillerRunning(), pending, done, todayN: done.filter((f) => f.mtime >= t0.getTime()).length };
+}
+function fillerWatch() {
+  fillerEnsure();
+  const info = fillerInfo();
+  if (!info.running && !fillerState.downAlerted && (fillerState.error || Date.now() - fillerState.startedAt > 120000)) {
+    fillerState.downAlerted = feishuToSelf('⚠️ 自动填表程序没在跑' + (fillerState.error ? '：' + fillerState.error : '（拉起失败）') + '。自动初审的台账登记会先攒在收件夹里，程序起来后补登。').ok;
+  } else if (info.running && fillerState.downAlerted) { fillerState.downAlerted = false; }
+  const stuck = info.pending.filter((f) => Date.now() - f.mtime > 3 * 60000).map((f) => f.name.replace(/\.txt$/i, ''));
+  const key = stuck.join(',');
+  if (stuck.length && key !== fillerState.stuckAlerted) {
+    if (feishuToSelf(`⚠️ 有 ${stuck.length} 件台账登记卡住 3 分钟了（${stuck.map((x) => x.slice(-4)).join('、')}）：多半是台账没在 WPS 里打开、单元格在编辑状态，或填表程序弹了提示框没点。处理完会自动接着登。`).ok) fillerState.stuckAlerted = key;
+  } else if (!stuck.length) fillerState.stuckAlerted = '';
+}
 function chushenHandleReport(body) {
   const cases = Array.isArray(body.cases) ? body.cases.map((c) => ({ case_no: String(c.case_no || ''), ok: !!c.ok, ledger: String(c.ledger || '') })) : [];
   const entry = { at: String(body.at || nowIso()), ok: body.ok !== false, result: String(body.result || '').slice(0, 300), cases };
@@ -9537,6 +9586,14 @@ function deskWorkflowsRaw() {
     { id: 'autopay', kind: 'autopay', name: '资料确认 · 自动付款', desc: `每 ${ap.intervalMin} 分钟查一次，有件就付`, icon: 'clock', builtin: true,
       lastAt: autopayState.lastAt || (apLog.length ? apLog[apLog.length - 1].at : null), badge: ap.enabled ? (autopayState.running ? '正在跑' : '自动中') : '已暂停', on: ap.enabled, toggle: true },
   ];
+  const fl = fillerInfo();
+  const flMiss = (readJson(CHUSHEN_LOG_FILE, []).slice(-1)[0] || { cases: [] }).cases.filter((c) => /缺|没取到/.test(c.ledger)).length;
+  list.push({ id: 'filler', kind: 'filler', name: '自动填表 · 登记台账', desc: '平台开着就在跑：自动初审 7 项齐了自动写进台账；手动办件照旧用插件复制', icon: 'flow', builtin: true,
+    lastAt: fl.done[0] ? new Date(fl.done[0].mtime).toISOString() : null,
+    stats: [fl.running ? { tone: 'ok', label: '在跑' } : { tone: 'bad', label: fillerState.error ? '找不到程序' : '没在跑' },
+      { tone: 'muted', label: `今天登记 ${fl.todayN} 件` },
+      ...(fl.pending.length ? [{ tone: 'warn', label: `排队 ${fl.pending.length} 件` }] : []),
+      ...(flMiss ? [{ tone: 'bad', label: `${flMiss} 件缺项没登` }] : [])] });
   const fb = finbotInfo();
   list.push({ id: 'finbot', kind: 'finbot', name: '飞书机器人', desc: '同事私聊查财务记录、查补件；你可以给指定同事发消息；出问题会提醒你', icon: 'bot', builtin: true,
     lastAt: fb.log.length ? fb.log[fb.log.length - 1].at : null, on: fb.cfg.enabled !== false, toggle: true,
@@ -9573,6 +9630,16 @@ function deskResults(id) {
       return { key: d.caseNo, title: d.caseNo, at: new Date(d.mtime).toISOString(), tone, level: r.结论级别 || '',
         summary: `命中 ${c.命中} · 待核 ${c.待核} · 通过 ${c.通过}` + (sent[d.caseNo] ? ' · 已登记台账' : ''), counts: c, reviewed: rv ? rv.verdict : '' };
     });
+  }
+  if (id === 'filler') {
+    const fl = fillerInfo();
+    const miss = [];
+    for (const e of readJson(CHUSHEN_LOG_FILE, []).slice(-50).reverse()) for (const c of e.cases || []) if (/缺|没取到/.test(c.ledger)) miss.push({ key: 'm' + e.at + c.case_no, title: c.case_no, at: e.at, tone: 'bad', summary: c.ledger, level: '没登记' });
+    return [
+      ...fl.pending.map((f) => ({ key: 'p' + f.name, title: f.name.replace(/\.txt$/i, ''), at: new Date(f.mtime).toISOString(), tone: 'warn', summary: '排队等写入（台账要在 WPS 里打开）', level: '排队' })),
+      ...miss.slice(0, 30),
+      ...fl.done.slice(0, 60).map((f) => ({ key: 'd' + f.name, title: f.name.replace(/^\d{8}-\d{6}-/, '').replace(/\.txt$/i, ''), at: new Date(f.mtime).toISOString(), tone: 'ok', summary: '已交给填表程序写入', level: '已登记' })),
+    ];
   }
   if (id === 'finbot') {
     return readJson(FINBOT_LOG, []).slice(-60).reverse().map((e) => ({
@@ -10915,6 +10982,9 @@ server.listen(PORT, '127.0.0.1', () => {
   try { relayWatch(); } catch (error) { /* ignore */ }
   // 出问题提醒（财务机器人掉线、自动付款停报）
   setInterval(() => { try { watchTick(); } catch (error) { /* ignore */ } }, 60000);
+  // 自动填表：平台一开就拉起填表 exe，之后每分钟看一次（挂了再拉、收件夹卡住提醒）
+  setTimeout(() => { try { fillerWatch(); } catch (error) { /* ignore */ } }, 3000);
+  setInterval(() => { try { fillerWatch(); } catch (error) { /* ignore */ } }, 60000);
   setInterval(() => { try { autopayTick(); } catch (error) { /* ignore */ } }, 60000);
 });
 process.on('exit', () => { try { stopDshWarm(); } catch (error) { /* ignore */ } });

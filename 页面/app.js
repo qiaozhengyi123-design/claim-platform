@@ -1242,7 +1242,7 @@
     box.innerHTML = `<header class="wf-head" title="再点一下收起，回到工作流列表">
         <span class="wf-back">${icon('arrow-right', 16)}</span>
         <div><h2>${escapeHtml(wf.name)}</h2><p>${escapeHtml(wf.desc || '')}</p></div>
-        <span class="wf-badge ${wf.on === false ? 'off' : ''}">${escapeHtml(wf.badge || '')}</span>
+        ${wf.badge ? `<span class="wf-badge ${wf.on === false ? 'off' : ''}">${escapeHtml(wf.badge)}</span>` : ''}
       </header>
       ${wf.kind === 'finbot' ? `<div class="fs-tabs"><button class="fs-tab on" data-tab="log">查询记录</button><button class="fs-tab" data-tab="send">发消息</button><button class="fs-tab" data-tab="members">成员</button></div>` : ''}
       <div class="wf-actions">${actions}<span class="wf-hint">双击一条结果看详情</span></div>
