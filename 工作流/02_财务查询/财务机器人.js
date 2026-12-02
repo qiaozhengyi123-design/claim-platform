@@ -214,7 +214,7 @@ async function watchPlatform() {
   }
   if (!platformDownSince) platformDownSince = Date.now();
   if (!platformAlerted && Date.now() - platformDownSince > 5 * 60000 && bin && cfg.admin) {
-    platformAlerted = sendText(bin, { sender_id: cfg.admin }, "⚠️ 理赔平台停了 5 分钟以上：自动付款结果、补件查询、工作台都用不了。请双击桌面「自动理赔平台」重新打开（别让 DSH 打开）。");
+    platformAlerted = sendText(bin, { sender_id: cfg.admin }, "⚠️ 理赔平台停了 5 分钟以上：自动付款结果、补件查询、工作台都用不了。请双击桌面「自动理赔平台」重新打开。");
   }
 }
 
