@@ -9422,10 +9422,30 @@ function reviewSave(caseNo, rec) {
   // 按天导出一份到仓库（DSH 收工时提交），Claude 从这里读
   try {
     fs.mkdirSync(REVIEW_SHARE_DIR, { recursive: true });
-    const day = nowIso().slice(0, 10);
-    const today = Object.values(all).filter((r) => String(r.at).slice(0, 10) === day);
+    const localDay = (iso) => { const d = new Date(iso); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+    const day = localDay(Date.now());   // 按本机日期分天（原来按 UTC，早上 8 点前的算到前一天）
+    const today = Object.values(all).filter((r) => localDay(r.at) === day);
     writeJson(path.join(REVIEW_SHARE_DIR, `复核-${day}.json`), { 日期: day, 件数: today.length, 结论不对: today.filter((r) => r.verdict === 'wrong').length, 记录: today });
   } catch (e) { /* 导出失败不影响保存 */ }
+  reviewPushSoon();
+}
+// 052：批阅后自动推给 Claude。最后一次批阅后等 3 分钟（连着批不会每件推一次），只提交 与Claude\复核 这个文件夹，
+// 不碰 DSH 正在改的别的文件；推不上去（DSH 正在提交、远端有新提交）就 5 分钟后再试，最多 3 次，之后等 DSH 下次推送顺带带上
+let reviewPushTimer = null;
+function reviewPushSoon(delay = 3 * 60000, tries = 0) {
+  clearTimeout(reviewPushTimer);
+  reviewPushTimer = setTimeout(() => {
+    const git = findGitPath();
+    const rel = path.join('与Claude', '复核');
+    const run = (args) => new Promise((resolve) => require('child_process').execFile(git, args, { cwd: ROOT, windowsHide: true, timeout: 60000 }, (err, out, errOut) => resolve({ ok: !err, text: String(out || '') + String(errOut || '') })));
+    (async () => {
+      await run(['add', '--', rel]);
+      const c = await run(['commit', '--no-verify', '-m', `复核记录 ${new Date().toLocaleString('zh-CN', { hour12: false })}（平台批阅后自动提交）`, '--', rel]);
+      if (!c.ok && !/nothing to commit|无文件要提交|nothing added/.test(c.text)) { if (tries < 3) reviewPushSoon(5 * 60000, tries + 1); return; }
+      const p = await run(['push']);
+      if (!p.ok && tries < 3) reviewPushSoon(5 * 60000, tries + 1);
+    })();
+  }, delay);
 }
 /* ---------------------------------------------------------------- 工作台：所有工作流 → 最近结果 → 详情（2026-12-01 改版） */
 const CHUSHEN_BASE = process.env.CHUSHEN_BASE || 'C:\\Users\\qzy\\Desktop\\智能体平台总工作区\\保单层与理赔层信息对比';
