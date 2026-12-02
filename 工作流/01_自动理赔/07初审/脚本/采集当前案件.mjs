@@ -506,7 +506,7 @@ const kindInfo = await detail.evaluate(() => {
 // ---- 登记台账 7 项：直接复用网页插件（工具/外部工具/网页自动识别）的取值函数，和手动办件口径一致（041） ----
 let ledger = {};
 try {
-  const PR = (process.env.CLAIM_PLATFORM_ROOT || "C:/Users/qzy/Desktop/工作区/理赔助手/自动理赔平台").replace(/\\/g, "/");
+  const PR = (process.env.CLAIM_PLATFORM_ROOT || "C:/Users/qzy/Desktop/智能体平台总工作区/工作区/理赔助手/自动理赔平台").replace(/\\/g, "/");
   const dirX = PR + "/工具/外部工具/网页自动识别/";
   const kw = await readFile(dirX + "hospital-keywords.js", "utf8");
   // 去掉插件的自启动部分（面板、监听、自动填备注），只留取值函数
