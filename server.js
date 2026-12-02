@@ -9595,6 +9595,7 @@ function deskWorkflowsRaw() {
   const list = [
     { id: 'chushen', kind: 'chushen', name: '自动初审 · 保单层/理赔层对比', desc: '打开后每 10 分钟看一次初审列表，新案自动初审、登记台账', icon: 'shield', builtin: true,
       lastAt: cases[0] ? new Date(cases[0].mtime).toISOString() : null, count: cases.length, badge: cases.length ? '' : '等第一件', stats: cases.length ? chushenStats() : null,
+      currentCase: cases[0] ? cases[0].caseNo : null,
       on: chushenConfig().enabled, toggle: true },
     { id: 'autopay', kind: 'autopay', name: '资料确认 · 自动付款', desc: `每 ${ap.intervalMin} 分钟查一次，有件就付`, icon: 'clock', builtin: true,
       lastAt: autopayState.lastAt || (apLog.length ? apLog[apLog.length - 1].at : null), badge: ap.enabled ? (autopayState.running ? '正在跑' : '自动中') : '已暂停', on: ap.enabled, toggle: true },

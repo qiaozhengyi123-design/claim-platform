@@ -26,3 +26,4 @@ _*.ps1
 与Claude/平台消息/
 qr*.png
 与Claude/复核/*.bak
+工具/外部工具/自动填表/src/CaseClipboardAssistant/bin/
