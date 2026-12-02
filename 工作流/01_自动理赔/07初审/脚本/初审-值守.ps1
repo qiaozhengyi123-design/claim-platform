@@ -70,10 +70,33 @@ try {
         }
         $done += $item
     }
+    # 055：缺项没登记的件自动重采（比如当时业务员没取到）：近 3 天跑过、缺项、没登记、还在最新 07 列表里（已经办走的件页面不对，重采没用）、
+    # 每件最多重采 2 次、每轮最多 3 件。重采完下面的补登会接着把它交给填表程序；办走了的件只能手动登记（飞书已提醒过）
+    if ($register) {
+        $RetryFile = Join-Path $Root '数据\台账补采.json'
+        $retry = @{}
+        try { (Get-Content $RetryFile -Raw -Encoding UTF8 | ConvertFrom-Json).PSObject.Properties | ForEach-Object { $retry[$_.Name] = [int]$_.Value } } catch {}
+        $listTxt = ''
+        $lst = Get-ChildItem -Path (Join-Path $Base '原始') -Filter '案件清单-07-*.json' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+        if ($lst) { $listTxt = Get-Content -LiteralPath $lst.FullName -Raw -Encoding UTF8 }
+        $redo = @(Get-ChildItem -Path (Join-Path $Base '原始') -Filter 'Ego-07-登记字段-*.json' -Recurse -ErrorAction SilentlyContinue |
+            Where-Object { $_.LastWriteTime -ge (Get-Date).Date.AddDays(-2) } | ForEach-Object {
+                $no = $_.BaseName -replace '^Ego-07-登记字段-', ''
+                if ($sentMap.ContainsKey($no) -or ($retry[$no] -ge 2) -or ($listTxt -notmatch [regex]::Escape($no))) { return }
+                try { $lj = Get-Content -LiteralPath $_.FullName -Raw -Encoding UTF8 | ConvertFrom-Json } catch { return }
+                if (@($lj.missing).Count -gt 0) { $no }
+            } | Select-Object -First 3)
+        foreach ($no in $redo) {
+            $retry[$no] = 1 + [int]$retry[$no]
+            & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $Base '07初审-一键.ps1') -CaseNo $no -Force -NoAlert 2>&1 | Out-Null
+            $done += [ordered]@{ case_no = $no; ok = $true; ledger = '缺项重采第 ' + $retry[$no] + ' 次' }
+        }
+        $retry | ConvertTo-Json | Set-Content $RetryFile -Encoding UTF8
+    }
     # 051：今天跑过但当时没登记的件（比如当时缺业务员、后来手动重采补齐了），7 项齐了也补交给填表程序
     if ($register) {
         Get-ChildItem -Path (Join-Path $Base '原始') -Filter 'Ego-07-登记字段-*.json' -Recurse -ErrorAction SilentlyContinue |
-            Where-Object { $_.LastWriteTime -ge (Get-Date).Date } | ForEach-Object {
+            Where-Object { $_.LastWriteTime -ge (Get-Date).Date.AddDays(-2) } | ForEach-Object {   # 055：今天 → 近 3 天
                 $no = $_.BaseName -replace '^Ego-07-登记字段-', ''
                 if ($sentMap.ContainsKey($no)) { return }
                 try { $lj = Get-Content -LiteralPath $_.FullName -Raw -Encoding UTF8 | ConvertFrom-Json } catch { return }
