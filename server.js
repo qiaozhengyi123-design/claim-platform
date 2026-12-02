@@ -9315,8 +9315,15 @@ function chushenHandleReport(body) {
   log.push(entry);
   writeJson(CHUSHEN_LOG_FILE, log.slice(-500));
   const failed = cases.filter((c) => !c.ok).length;
-  const missed = cases.filter((c) => /缺|没取到/.test(c.ledger));
-  if (cases.length) feishuToSelf(`自动初审跑完 ${cases.length} 件` + (failed ? `，${failed} 件没跑成` : '') + (missed.length ? `；${missed.length} 件台账没登记（${missed.map((c) => c.case_no.slice(-4) + c.ledger).join('；').slice(0, 200)}）` : '') + '。结果在工作台「自动初审」卡片里。');
+  const missed = cases.filter((c) => /缺|漏|没取到/.test(c.ledger));
+  if (cases.length) feishuToSelf(`自动初审跑完 ${cases.length} 件` + (failed ? `，${failed} 件没跑成` : '') + (missed.length ? `；⚠️ ${missed.length} 件采集漏了信息、台账没登记（${missed.map((c) => '尾号' + c.case_no.slice(-4) + '：' + c.ledger.replace(/（.*$/, '')).join('；').slice(0, 200)}），已记下来给 Claude 修采集，这几件请先手动登记` : '') + '。结果在工作台「自动初审」卡片里。');
+  // 采集漏项记进仓库（只记尾号和缺的字段名，不含客户信息），Claude 拿来修采集
+  if (missed.length) {
+    const f = path.join(ROOT, '与Claude', '复核', `采集漏项-${String(entry.at).slice(0, 10)}.json`);
+    const old = readJson(f, []);
+    for (const c of missed) old.push({ at: entry.at, 尾号: c.case_no.slice(-4), 缺: c.ledger });
+    writeJson(f, old);
+  }
 }
 function autopayConfig() {
   return { enabled: true, intervalMin: 5, egoCmd: 'ego-browser', space: 'autopay-zlqr', ...readJson(AUTOPAY_CFG_FILE, {}) };
@@ -9587,13 +9594,13 @@ function deskWorkflowsRaw() {
       lastAt: autopayState.lastAt || (apLog.length ? apLog[apLog.length - 1].at : null), badge: ap.enabled ? (autopayState.running ? '正在跑' : '自动中') : '已暂停', on: ap.enabled, toggle: true },
   ];
   const fl = fillerInfo();
-  const flMiss = (readJson(CHUSHEN_LOG_FILE, []).slice(-1)[0] || { cases: [] }).cases.filter((c) => /缺|没取到/.test(c.ledger)).length;
+  const flMiss = (readJson(CHUSHEN_LOG_FILE, []).slice(-1)[0] || { cases: [] }).cases.filter((c) => /缺|漏|没取到/.test(c.ledger)).length;
   list.push({ id: 'filler', kind: 'filler', name: '自动填表 · 登记台账', desc: '平台开着就在跑：自动初审 7 项齐了自动写进台账；手动办件照旧用插件复制', icon: 'flow', builtin: true,
     lastAt: fl.done[0] ? new Date(fl.done[0].mtime).toISOString() : null,
     stats: [fl.running ? { tone: 'ok', label: '在跑' } : { tone: 'bad', label: fillerState.error ? '找不到程序' : '没在跑' },
       { tone: 'muted', label: `今天登记 ${fl.todayN} 件` },
       ...(fl.pending.length ? [{ tone: 'warn', label: `排队 ${fl.pending.length} 件` }] : []),
-      ...(flMiss ? [{ tone: 'bad', label: `${flMiss} 件缺项没登` }] : [])] });
+      ...(flMiss ? [{ tone: 'bad', label: `${flMiss} 件采集漏项` }] : [])] });
   const fb = finbotInfo();
   list.push({ id: 'finbot', kind: 'finbot', name: '飞书机器人', desc: '同事私聊查财务记录、查补件；你可以给指定同事发消息；出问题会提醒你', icon: 'bot', builtin: true,
     lastAt: fb.log.length ? fb.log[fb.log.length - 1].at : null, on: fb.cfg.enabled !== false, toggle: true,
@@ -9634,7 +9641,7 @@ function deskResults(id) {
   if (id === 'filler') {
     const fl = fillerInfo();
     const miss = [];
-    for (const e of readJson(CHUSHEN_LOG_FILE, []).slice(-50).reverse()) for (const c of e.cases || []) if (/缺|没取到/.test(c.ledger)) miss.push({ key: 'm' + e.at + c.case_no, title: c.case_no, at: e.at, tone: 'bad', summary: c.ledger, level: '没登记' });
+    for (const e of readJson(CHUSHEN_LOG_FILE, []).slice(-50).reverse()) for (const c of e.cases || []) if (/缺|漏|没取到/.test(c.ledger)) miss.push({ key: 'm' + e.at + c.case_no, title: c.case_no, at: e.at, tone: 'bad', summary: c.ledger + '（请先手动登记）', level: '采集漏项' });
     return [
       ...fl.pending.map((f) => ({ key: 'p' + f.name, title: f.name.replace(/\.txt$/i, ''), at: new Date(f.mtime).toISOString(), tone: 'warn', summary: '排队等写入（台账要在 WPS 里打开）', level: '排队' })),
       ...miss.slice(0, 30),

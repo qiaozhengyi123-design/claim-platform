@@ -42,7 +42,12 @@ try {
             elseif (-not (Test-Path -LiteralPath $lf)) { $item.ledger = '没取到登记字段' }
             else {
                 $lj = Get-Content -LiteralPath $lf -Raw -Encoding UTF8 | ConvertFrom-Json
-                if (@($lj.missing).Count -gt 0) { $item.ledger = '缺 ' + (@($lj.missing) -join '、') + '，没登记' }
+                if (@($lj.missing).Count -gt 0) {
+                    # 7 项本该都能取到，缺了说明采集漏了：马上重采一次（页面没加载完是常见原因）
+                    & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $Base '07初审-一键.ps1') -CaseNo $no -Force -NoAlert 2>&1 | Out-Null
+                    try { $lj = Get-Content -LiteralPath $lf -Raw -Encoding UTF8 | ConvertFrom-Json } catch {}
+                }
+                if (@($lj.missing).Count -gt 0) { $item.ledger = '采集漏了 ' + (@($lj.missing) -join '、') + '（重采一次还缺），没登记' }
                 else {
                     $f = $lj.fields
                     $lines = @('CLAIM_ASSISTANT_V1') + (@('立案号', '出险人', '出险地点', '理赔类型', '案件类型', '投保人', '业务员') | ForEach-Object { "$_=" + ([string]$f.$_ -replace '\s', '') })

@@ -521,14 +521,23 @@ if (!d["出险地点"]) { await maybeOpenAccidentInformation(d); await delay(150
 return d; })()`;
   ledger = await detail.evaluate(code);
 } catch (e) { log("登记字段取值失败：" + String(e.message || e).slice(0, 120)); }
+// 插件函数没取到的项，用本脚本自己采到的同一页面数据兜底（取不到说明采集漏了，要修采集，不是正常情况）
+const pick = (...xs) => xs.map((x) => String(x || "").trim()).find(Boolean) || "";
+const polHolder = (() => {
+  if (!polTable) return "";
+  const hi = polTable.headers.findIndex((h) => h.includes("投保人")), ni = polTable.headers.findIndex((h) => h.includes("保单号"));
+  const row = polTable.rows.find((r) => policyNo && String(r[ni] || "").trim() === policyNo) || polTable.rows[0] || [];
+  return hi >= 0 ? String(row[hi] || "").replace(/^\d+[-－—]/, "") : "";
+})();
+const checked = kindInfo.checked || [];
 const ledgerFields = {
-  立案号: ledger["立案号"] || caseNo,
-  出险人: ledger["出险人"] || claimant,
-  出险地点: ledger["出险地点"] || "",
-  理赔类型: ledger["理赔类型"] || "",
-  案件类型: ledger["案件类型"] || "",
-  投保人: (holder && holder.姓名) || "",          // 插件在投保人页取；这里用本案保单的投保人（同一页面来源）
-  业务员: ledger["业务员"] || agent.name || "",
+  立案号: pick(ledger["立案号"], caseNo),
+  出险人: pick(ledger["出险人"], claimant),
+  出险地点: pick(ledger["出险地点"], getv("治疗医院"), getv("医院名称"), getv("出险地点")).replace(/[。．.，,；;、]+$/, ""),
+  理赔类型: pick(ledger["理赔类型"], checked.length ? (checked.length === 1 && checked[0].includes("医疗") ? "医疗" : "非医疗") : ""),
+  案件类型: pick(ledger["案件类型"], (getv("案件类型").match(/普通|简易/) || [])[0]),
+  投保人: pick(holder && holder.姓名, polHolder),          // 插件在投保人页取；这里用本案保单的投保人（同一页面来源）
+  业务员: pick(ledger["业务员"], (caseAgent.match(/[\u4e00-\u9fa5]{2,4}$/) || [])[0], agent.name),
 };
 const ledgerMissing = Object.keys(ledgerFields).filter((k) => !String(ledgerFields[k] || "").trim());
 
