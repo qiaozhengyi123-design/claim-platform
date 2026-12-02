@@ -20,6 +20,16 @@ $register = ($c.register -ne $false)
 # 上一轮没跑完就跳过（锁超过 90 分钟视为残留）
 if (Test-Path $Lock) { if (((Get-Date) - (Get-Item $Lock).LastWriteTime).TotalMinutes -lt 90) { exit 0 } }
 Set-Content $Lock (Get-Date -Format o)
+# 049：上一轮初审进程已经不在了却还挂着控制权票据（进程被强停时 finally 走不到），先清掉，否则这一轮「控制权被占用，未开工」
+try {
+    $alive = @(Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" | Where-Object { $_.CommandLine -like '*07初审-一键*' })
+    $db = 'C:\Users\qzy\Desktop\智能体平台总工作区\电脑调度.sqlite3'
+    $py = 'C:\Users\qzy\.dsh\dsh-runtimes\dsh-primary-runtime\dependencies\python\python.exe'
+    if ($alive.Count -eq 0 -and (Test-Path $db) -and (Test-Path $py)) {
+        $n = & $py -c "import sqlite3,sys;c=sqlite3.connect(sys.argv[1]);r=c.execute('DELETE FROM jobs WHERE active=1 AND task LIKE ?',('07初审%',));c.commit();print(r.rowcount)" $db 2>&1
+        if ("$n" -match '^[1-9]') { Add-Content $LocalLog "$(Get-Date -Format s) 清掉残留控制权票据 $n 个" -Encoding UTF8 }
+    }
+} catch {}
 $started = (Get-Date).ToUniversalTime().ToString('o')
 $env:CLAIM_PLATFORM_ROOT = $Root      # 采集脚本按这个找网页插件的取值函数
 try {

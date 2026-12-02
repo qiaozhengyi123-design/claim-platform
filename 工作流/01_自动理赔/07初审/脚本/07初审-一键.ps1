@@ -50,10 +50,24 @@ function Q([string[]]$a) {
     $o = & $Py $Queue @a 2>&1 | Out-String
     [pscustomobject]@{ code = $LASTEXITCODE; text = $o.Trim() }
 }
-function Ego([string]$mjs) {
+# 049：每次调 ego 都限时（默认 8 分钟，刷列表 5 分钟），超时强停。以前 ego 卡住整个脚本就卡死，
+# finally 走不到，控制权票据一直挂着 active，后面每轮都「控制权被占用，未开工」
+function Ego([string]$mjs, [int]$TimeoutSec = 480) {
     $url = 'file:///' + ($mjs -replace '\\', '/')
-    $o = & $Ego nodejs -e "await import('$url')" 2>&1 | Out-String
-    [pscustomobject]@{ code = $LASTEXITCODE; text = $o.Trim() }
+    $out = [IO.Path]::GetTempFileName(); $err = [IO.Path]::GetTempFileName()
+    $code = 1
+    try {
+        $p = Start-Process -FilePath $Ego -ArgumentList @('nodejs', '-e', ('"await import(' + "'" + $url + "'" + ')"')) -NoNewWindow -PassThru -RedirectStandardOutput $out -RedirectStandardError $err
+        $null = $p.Handle   # PS5 不先取句柄 ExitCode 会是空
+        if (-not $p.WaitForExit($TimeoutSec * 1000)) {
+            & taskkill.exe /T /F /PID $p.Id 2>&1 | Out-Null
+            Say ('ego 超过 ' + $TimeoutSec + ' 秒没结束，已强停：' + (Split-Path $mjs -Leaf))
+            $code = 124
+        } else { $p.WaitForExit(); $code = $p.ExitCode }
+    } catch { Say ('ego 启动失败：' + $_.Exception.Message) }
+    $text = ''
+    foreach ($f in @($out, $err)) { try { $text += (Get-Content -LiteralPath $f -Raw -Encoding utf8) + "`n" } catch {} ; Remove-Item -LiteralPath $f -ErrorAction SilentlyContinue }
+    [pscustomobject]@{ code = $code; text = $text.Trim() }
 }
 function LatestFile([string]$Dir, [string]$Pattern) {
     $f = Get-ChildItem -LiteralPath $Dir -Filter $Pattern -File -ErrorAction SilentlyContinue |
@@ -250,7 +264,7 @@ try {
     # ---------- 1. 只刷列表 ----------
     if ($ListOnly) {
         if (-not (Step-Check)) { throw 'TICKET_LOST' }
-        $o = Ego $ListMjs
+        $o = Ego $ListMjs 300
         Say ('列表刷新 exit=' + $o.code)
         $o.text -split "`n" | Where-Object { $_ -match 'LIST_' } | ForEach-Object { Say $_.Trim() }
     }
