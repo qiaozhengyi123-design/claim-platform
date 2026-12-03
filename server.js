@@ -9521,6 +9521,26 @@ function bujianLedgerStatus() {
     return { error: /EBUSY|EPERM/.test(String(e.code || e.message)) ? '台账被占用，读不了' : '读台账失败：' + String(e.message || e).slice(0, 60) };
   }
 }
+// 上次检查/跑一轮的时间（2026-12-03 用户要求：卡片时间显示"上次检查"，不是"最新案件时间"）
+function chushenLastRun() {
+  try {
+    const f = path.join(DATA, '自动初审-上次开跑.txt');
+    if (fs.existsSync(f)) {
+      const s = fs.readFileSync(f, 'utf8').trim();
+      const t = Date.parse(s);
+      if (Number.isFinite(t)) return new Date(t).toISOString();
+    }
+  } catch (e) { /* ignore */ }
+  try {
+    const rec = readJson(CHUSHEN_LOG_FILE, []);
+    const last = Array.isArray(rec) && rec.length ? rec[rec.length - 1] : null;
+    if (last && last.at) {
+      const t = Date.parse(last.at);
+      if (Number.isFinite(t)) return new Date(t).toISOString();
+    }
+  } catch (e) { /* ignore */ }
+  return null;
+}
 function chushenStats() {
   // 初审结果分三类：通过（全绿）/ 待定（有待核、缺项）/ 补件（有命中）
   const st = { 通过: 0, 待定: 0, 补件: 0 };
@@ -9636,7 +9656,7 @@ function deskWorkflowsRaw() {
   const runs = [...RUNS.values()];
   const list = [
     { id: 'chushen', kind: 'chushen', name: '自动初审 · 保单层/理赔层对比', desc: '打开后每 10 分钟看一次初审列表，新案自动初审、登记台账', icon: 'shield', builtin: true,
-      lastAt: cases[0] ? new Date(cases[0].mtime).toISOString() : null, count: cases.length, badge: cases.length ? '' : '等第一件', stats: chushenStats(),
+      lastAt: chushenLastRun() || (cases[0] ? new Date(cases[0].mtime).toISOString() : null), count: cases.length, badge: cases.length ? '' : '等第一件', stats: chushenStats(),
       currentCase: chushenProgress(),
       on: chushenConfig().enabled, toggle: true },
     { id: 'autopay', kind: 'autopay', name: '资料确认 · 自动付款', desc: `每 ${ap.intervalMin} 分钟查一次，有件就付`, icon: 'clock', builtin: true,
