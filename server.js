@@ -9472,7 +9472,7 @@ function chushenCaseDirs() {
     let mtime = 0;
     try { mtime = fs.statSync(file).mtimeMs; } catch (e) { return null; }
     return { caseNo: d.name.slice(3), dir, file, mtime };
-  }).filter(Boolean).sort((a, b) => b.mtime - a.mtime);
+  }).filter(Boolean).sort((a, b) => String(b.caseNo).localeCompare(String(a.caseNo)));  // 2026-12-03 用户要求：按立案号从大到小排，批阅时好找
 }
 // 066：批阅时改图片类型——存 单据类型更正.json（对比台-CLI 读它，以后重跑也认），并马上用本地数据重算这一件（不碰内网）
 const DOC_TYPES = ['发票', '费用清单', '门诊病历', '诊断证明', '出院小结', '入院记录', '病案首页', '住院病历', '医嘱单', '检查报告',
