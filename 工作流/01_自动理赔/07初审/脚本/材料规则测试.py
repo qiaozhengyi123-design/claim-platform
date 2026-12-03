@@ -101,6 +101,26 @@ checks.append(("身份证号一致、名字没认出→通过", ocr_rule({"身�
 checks.append(("认到别人的身份证→待核不判命中", ocr_rule({"姓名": "李四", "身份证号": "110101196501010012", "出生日期": "1965-01-01", "性别": "男"})["状态"] == "待核"))
 checks.append(("四项都对→通过", ocr_rule({"姓名": "张三", "性别": "男", "出生日期": "1990-01-01", "身份证号": "110101199001010015"})["状态"] == "通过"))
 
+# ---- 067 ----
+def run2(pages, inputs, events=()):
+    payload = {"规则输入": dict({"age": 30, "id_type": "身份证"}, **inputs), "理赔层": list(events),
+               "单据识别": {"逐页": [dict(p, 清晰=p.get("清晰", True)) for p in pages]},
+               "影像": {"分类明细": [{"分类": "身份证明类", "页数": 2}, {"分类": "转账银行卡/存折", "页数": 1}]}}
+    out = E.compare(payload)
+    return {r["编号"]: r for r in out["规则"]}, out
+r, _ = run2([{"类型": "发票"}, {"类型": "门诊病历"}, {"类型": "未识别", "清晰": False}], {"accident_cause": "面部裂伤缝针"})
+checks.append(("理赔层写了裂伤缝针→事故证明通过、不卡清晰度", st(r, "C-材料-事故证明") == "通过" and st(r, "C-单据-清晰") == "通过"))
+r, _ = run2([{"类型": "发票"}], {}, events=[{"event_name": "被狗咬伤"}])
+checks.append(("事件名写了狗咬→按意外查", st(r, "C-材料-事故证明") == "通过"))
+r, _ = run2([{"类型": "发票"}, {"类型": "费用清单"}, {"类型": "出院小结"}, {"类型": "检查报告"}], {"claim_checked": ["重大疾病", "住院医疗"], "medical_kind": "住院医疗"})
+checks.append(("申请重疾缺病理报告→待核", st(r, "C-材料-重疾") == "待核" and "病理报告" in r["C-材料-重疾"]["说明"]))
+r, _ = run2([{"类型": "发票"}, {"类型": "费用清单"}, {"类型": "出院小结"}, {"类型": "病理报告"}], {"claim_checked": ["重大疾病"], "medical_kind": "住院医疗"})
+checks.append(("申请重疾有出院记录+病理报告→通过", st(r, "C-材料-重疾") == "通过"))
+checks.append(("没申请重疾不出这条", "C-材料-重疾" not in run2([{"类型": "发票"}], {"medical_kind": "住院医疗"})[0]))
+checks.append(("只剩医院核对待核→按通过；还有别的待核或缺项就不算",
+               E.only_hospital_pending([{"编号": "C-医院-1"}], []) and not E.only_hospital_pending([{"编号": "C-医院-1"}, {"编号": "R4"}], [])
+               and not E.only_hospital_pending([{"编号": "C-医院-1"}], [{"编号": "S-列表-1"}])))
+
 passed = 0
 for name, ok in checks:
     print(("  ✓ " if ok else "  ✗ ") + name)

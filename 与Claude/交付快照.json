@@ -1,7 +1,7 @@
 {
-  "last_task_id": "066",
-  "next_task_file": "与Claude/任务单/066-图片批注与影像一致性.json",
-  "status": "066 等 DSH 应用、覆盖运行目录、6 件 -CompareOnly 复跑、试图片批注",
+  "last_task_id": "067",
+  "next_task_file": "与Claude/任务单/067-批注第二轮.json",
+  "status": "067 等 DSH 应用、11 件 --redo 重认 + -CompareOnly 对照",
   "need_new_session": false,
-  "updated_at": "2026-12-03T18:40:00+07:00"
+  "updated_at": "2026-12-03T20:30:00+07:00"
 }

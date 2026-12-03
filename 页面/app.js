@@ -1409,7 +1409,7 @@
           <span>你的复核：</span>
           <button class="button small ${d.review && d.review.verdict === 'right' ? 'primary' : ''}" data-rv="right">结论对</button>
           <button class="button small ${d.review && d.review.verdict === 'wrong' ? 'danger-btn' : ''}" data-rv="wrong">结论不对</button>
-          <span class="rv-tip">不对的话，点下面判错的那条规则，写上你的判断</span>
+          <span class="rv-tip">先点判错的规则、改认错的图，最后点「结论对 / 结论不对」，这件就关掉回列表</span>
           <textarea id="rvNote" rows="1" placeholder="补充一句（可不填）">${escapeHtml((d.review && d.review.note) || '')}</textarea>
         </div>` : ''}
         <div class="dt-top"><span class="wf-chip big">${escapeHtml(d.level || '')}</span>${counts}</div>
@@ -1432,18 +1432,18 @@
       if (tag) { if (w) tag.textContent = '你的判断：' + (w.mine || '这条判错了'); else tag.remove(); }
     });
     paint();
-    const save = async (verdict) => {
+    const save = async (verdict, close) => {
       try {
         await api('/api/review', { method: 'POST', body: JSON.stringify({ case: d.title, verdict, wrong: [...wrong.values()], note: $('#rvNote').value.trim() }) });
         $$('[data-rv]', box).forEach((b) => b.classList.remove('primary', 'danger-btn'));
         const btn = box.querySelector(`[data-rv="${verdict}"]`);
         if (btn) btn.classList.add(verdict === 'wrong' ? 'danger-btn' : 'primary');
         toast(verdict === 'wrong' ? '已记下：结论不对' : '已记下：结论对');
-        const row = document.querySelector(`.wf-row[data-key="${CSS.escape(d.title)}"]`);
-        if (row && deskOpen) openDeskResults(deskOpen);
+        if (close) closeModal();   // 067：点了「结论对 / 结论不对」就关掉这件，回列表批下一件（点规则标判错不关）
+        if (deskOpen) openDeskResults(deskOpen);
       } catch (e) { toast(e.message); }
     };
-    $$('[data-rv]', box).forEach((b) => { b.onclick = () => save(b.dataset.rv); });
+    $$('[data-rv]', box).forEach((b) => { b.onclick = () => save(b.dataset.rv, true); });
     // 066：图片类型认错了，下拉改成对的 → 存更正、按本地数据重判这一件、刷新详情
     // 每张图两行：类型（下拉）+ 名称（自己写，如「门诊清单第1页」）。改类型会重判这一件；只写名称不用重判
     const sendImg = async (file, retype) => {

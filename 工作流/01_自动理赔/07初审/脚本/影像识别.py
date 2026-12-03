@@ -215,6 +215,36 @@ def invoices_from(pages):
     return rows
 
 
+def doc_page(engine, index, cat, data):
+    """一页单据：认字 → 分类抠字段；发票认不出院名就转向重认；发票扫二维码。（067 拆出来，--redo 也用）"""
+    # 017 反馈平均 14 秒/页、慢的 20 秒：病历/报告只要认类型和关键词，缩到 1024；费用类要抠金额，保持 1280
+    lines, score = ocr_page(engine, data, MAX_SIDE if "费用" in cat else DOC_SIDE)
+    rec = page_record(index, cat, lines, score)
+    kind0 = rec["识别"].get("类型")
+    if not rec["识别"].get("医院") and (kind0 == "发票" or ("费用" in cat and kind0 in ("未识别", "空白页"))):
+        # 065/067：用户批文「发票摆正以后左下角是第六人民医院」——横着拍的票认不出医院（甚至认不出是发票），
+        # 转三个方向再认一次：认出医院就用；原来连发票都没认出、转过来认出是发票，就整页用转过来的结果
+        for turn in (0, 2, 1):
+            l2, s2 = ocr_page(engine, data, MAX_SIDE, rotate=turn)
+            r2 = page_record(index, cat, l2, s2)
+            names = 单据规则.hospitals("\n".join(l2))
+            if kind0 != "发票" and r2["识别"].get("类型") == "发票":
+                rec = r2
+            elif not names:
+                continue
+            if names:
+                rec["识别"]["医院"] = names[0]
+                if len(names) > 1:
+                    rec["识别"]["医院候选"] = names
+            rec["识别"]["转向重认"] = True
+            for k, v in r2["识别"].items():   # 转正后认出的金额/号码，原来没认到的补上
+                rec["识别"].setdefault(k, v)
+            break
+    if rec["识别"].get("类型") == "发票" or "费用" in cat:
+        apply_qr(rec["识别"], qr_decode(data))
+    return rec
+
+
 def run_docs(engine, bundle, out_dir, host, case_no, extra_pages=()):
     picks = doc_image_urls(bundle, host)
     if not picks:
@@ -227,25 +257,7 @@ def run_docs(engine, bundle, out_dir, host, case_no, extra_pages=()):
         try:
             data = fetch(url)
             (img_dir / ("单据-%02d.jpg" % index)).write_bytes(data)
-            # 017 反馈平均 14 秒/页、慢的 20 秒：病历/报告只要认类型和关键词，缩到 1024；费用类要抠金额，保持 1280
-            lines, score = ocr_page(engine, data, MAX_SIDE if "费用" in cat else DOC_SIDE)
-            rec = page_record(index, cat, lines, score)
-            if rec["识别"].get("类型") == "发票" and not rec["识别"].get("医院"):
-                # 065：用户批文「发票摆正以后左下角是第六人民医院」——横着拍的票认不出医院，转三个方向再认一次，取认出医院的那次
-                for turn in (0, 2, 1):
-                    l2, s2 = ocr_page(engine, data, MAX_SIDE, rotate=turn)
-                    r2 = page_record(index, cat, l2, s2)
-                    names = 单据规则.hospitals("\n".join(l2))
-                    if names:
-                        rec["识别"]["医院"] = names[0]
-                        if len(names) > 1:
-                            rec["识别"]["医院候选"] = names
-                        rec["识别"]["医院来源"] = "转向后认出"
-                        for k, v in r2["识别"].items():   # 转正后认出的金额/号码，原来没认到的补上
-                            rec["识别"].setdefault(k, v)
-                        break
-            if rec["识别"].get("类型") == "发票" or "费用" in cat:
-                apply_qr(rec["识别"], qr_decode(data))
+            rec = doc_page(engine, index, cat, data)
             pages.append(rec)
         except Exception as exc:
             pages.append({"序号": index, "类别": cat, "错误": str(exc)[:200]})
@@ -439,6 +451,49 @@ def page_text(image_path, names=()):
     return {"机器类型": kind, "可信度": round(score, 3), "行": [] if kind in NO_TEXT_TYPES else masked_lines(lines, names)}
 
 
+def redo_docs(case_dir):
+    """067：老案子用已存在本机的图片（案件目录\影像\）重新认一遍，不联网、不打开案件。
+    用新规则重出 单据识别-<号>.json 和 费用发票明细-<号>.json（别的脚本写的发票明细不覆盖），之后 -CompareOnly 重算即可。"""
+    out = Path(case_dir)
+    docs = sorted(out.glob("单据识别-*.json"), key=lambda f: f.stat().st_mtime)
+    if not docs:
+        print("NO_DOC_FILE")
+        return 3
+    case_no = docs[-1].stem.replace("单据识别-", "")
+    old = json.loads(docs[-1].read_text(encoding="utf-8-sig"))
+    from rapidocr import RapidOCR
+    engine = RapidOCR()
+    started, pages, redone = time.time(), [], 0
+    for p in old.get("逐页") or []:
+        img = out / "影像" / str(p.get("图片") or "")
+        if not p.get("图片") or not img.is_file():
+            pages.append(p)
+            continue
+        data = img.read_bytes()
+        if str(p.get("类别", "")).startswith("身份证明"):
+            lines, score = ocr_page(engine, data)
+            rec = page_record(p.get("序号"), p.get("类别"), lines, score)
+        else:
+            rec = doc_page(engine, p.get("序号"), p.get("类别") or "", data)
+        rec["图片"] = p["图片"]
+        pages.append(rec)
+        redone += 1
+    (out / ("单据识别-%s.json" % case_no)).write_text(json.dumps({
+        "模型": "本地 RapidOCR + 单据规则（--redo 用本机图片重认）", "识别时间": datetime.now().isoformat(timespec="seconds"),
+        "张数": len(pages), "用时秒": round(time.time() - started), "逐页": pages}, ensure_ascii=False, indent=2), encoding="utf-8")
+    invoices = invoices_from([p for p in pages if "识别" in p])
+    inv_file = out / ("费用发票明细-%s.json" % case_no)
+    foreign = inv_file.is_file() and "影像" not in str(json.loads(inv_file.read_text(encoding="utf-8-sig")).get("来源", ""))
+    if invoices and not foreign:
+        inv_file.write_text(json.dumps({"来源": "影像识别.py（本地 OCR，--redo）", "发票": invoices}, ensure_ascii=False, indent=2), encoding="utf-8")
+    kinds = {}
+    for p in pages:
+        k = (p.get("识别") or {}).get("类型", "失败")
+        kinds[k] = kinds.get(k, 0) + 1
+    print("REDO_OK=%s 重认=%d/%d 发票=%d 用时=%ds 类型=%s" % (case_no, redone, len(pages), len(invoices), time.time() - started, json.dumps(kinds, ensure_ascii=False)))
+    return 0
+
+
 def main(argv=None):
     for stream in (sys.stdout, sys.stderr):
         try:
@@ -453,9 +508,12 @@ def main(argv=None):
     parser.add_argument("--selftest", action="store_true")
     parser.add_argument("--page-text", help="066：只认这一张图，输出打码后的文字（JSON）")
     parser.add_argument("--names", default="", help="要打码的人名，逗号隔开")
+    parser.add_argument("--redo", help="067：案件目录。用本机已存图片重认，不联网")
     args = parser.parse_args(argv)
     if args.selftest:
         return selftest()
+    if args.redo:
+        return redo_docs(args.redo)
     if args.page_text:
         print(json.dumps(page_text(args.page_text, [n for n in args.names.split(",") if n]), ensure_ascii=False))
         return 0

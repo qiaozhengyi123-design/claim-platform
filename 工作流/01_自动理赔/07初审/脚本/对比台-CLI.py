@@ -522,6 +522,11 @@ def apply_extra(inputs, extra):
         inputs["claim_type"] = str(extra["claim_type"]).strip()
     if str(extra.get("medical_kind") or "").strip():
         inputs["medical_kind"] = str(extra["medical_kind"]).strip()   # 意外伤害医疗 / 住院医疗，决定要哪些材料
+    # 067：申请了哪些责任（重疾要查病理报告）、出险原因文字（理赔层写明受伤就按意外）
+    if isinstance(extra.get("claim_checked"), list):
+        inputs["claim_checked"] = [str(x) for x in extra["claim_checked"]]
+    if str(extra.get("accident_cause") or "").strip():
+        inputs["accident_cause"] = str(extra["accident_cause"]).strip()
     if str(extra.get("policy_used") or "").strip():
         inputs["policy_used"] = str(extra["policy_used"]).strip()
     return inputs

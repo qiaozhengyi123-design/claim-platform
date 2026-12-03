@@ -554,6 +554,11 @@ def analyze_docs(pages):
             "狂犬": rabies}
 
 
+def only_hospital_pending(waits, gaps):
+    """067：除了「发票收款单位与理赔层医院一致」待核，别的全过了（没有命中、没有缺项）。"""
+    return bool(waits) and not gaps and all(r.get("编号") == "C-医院-1" for r in waits)
+
+
 def compare(payload):
     """把标准 payload 做一次保单层/理赔层对比。
 
@@ -839,23 +844,7 @@ def compare(payload):
         add("R1", "案件", "案件分类（自付金额）", "待核",
             "缺输入：%s；07 初审页不含该字段，需补采集" % shown(miss))
 
-    miss = need(["age", "gender", "occupation_code"])
-    code = inputs.get("occupation_code")
-    special = is_special_occupation(code)
-    work_unit = (inputs.get("work_unit") or "").strip()
-    if not special and not work_unit:
-        miss = miss + ["work_unit"]
-    if miss:
-        pass   # 065：用户批文「初审页本来就没工作单位，不要再判断这条了」——缺数据就不出这条
-    else:
-        try:
-            outcome = check_occupation(inputs["age"], inputs["gender"], code, work_unit)
-            note = "；".join(_cmp_issues(outcome)) or "未发现问题"
-            if special:
-                note = "特定职业（工作单位可写无）；" + note
-            add("R2", "案件", "职业与年龄匹配", _cmp_verdict(outcome), note, _cmp_issues(outcome))
-        except Exception as exc:
-            add("R2", "案件", "职业与年龄匹配", "待核", "无法判定：%s" % exc)
+    # 067：R2 职业与年龄匹配整条删掉（用户三次批文：初审页本来就没工作单位，不要判这条）
 
     miss = need(["address"])
     if miss:
@@ -1189,12 +1178,17 @@ def compare(payload):
     hospitalized = (bool(seen(*INPATIENT_TYPES))
                     or any("住院" in _cmp_text(row.get("treatment_status")) for row in event_rows)
                     or any(isinstance(inv, dict) and inv.get("住院") for inv in invoice_records))
+    # 067：理赔层（出险原因、事件名）写了猫抓狗咬/划伤割伤裂伤摔伤/缝针这类，直接按意外（用户批文：看意外大多从理赔层就能判断）
+    claim_text = " ".join([_cmp_text(inputs.get("accident_cause"))] + [_cmp_text(r.get("event_name")) for r in event_rows])
+    obvious_injury = bool(re.search(r"猫抓|狗咬|犬咬|猫咬|咬伤|抓伤|划伤|切伤|割伤|裂伤|摔伤|擦伤|挫伤|扭伤|缝针|缝合|外伤", claim_text))
     # 065：打狂犬疫苗/免疫球蛋白 = 猫抓狗咬 = 意外（用户 2026-12-03）
     rabies = docs["狂犬"] or any(isinstance(inv, dict) and (inv.get("狂犬") or any(k in ("狂犬", "免疫球蛋白") for k in (inv.get("明细") or [])))
                                 for inv in invoice_records)
     kind_raw = _cmp_text(inputs.get("medical_kind"))
     if rabies and "住院" not in kind_raw:
         kind, kind_note = "意外伤害医疗", "（打了狂犬疫苗/免疫球蛋白，按猫抓狗咬算意外）" if "意外" not in kind_raw else ""
+    elif obvious_injury and "住院" not in kind_raw:
+        kind, kind_note = "意外伤害医疗", "（理赔层写明了受伤，按意外）" if "意外" not in kind_raw else ""
     elif "意外" in kind_raw:
         kind, kind_note = "意外伤害医疗", ""
     elif "住院" in kind_raw:
@@ -1289,6 +1283,8 @@ def compare(payload):
     if kind == "意外伤害医疗":
         if rabies:
             put("C-材料-事故证明", "事故证明", "通过", "打了狂犬疫苗/免疫球蛋白，是猫抓狗咬，算意外，不用看意外经过")
+        elif obvious_injury:
+            put("C-材料-事故证明", "事故证明", "通过", "理赔层写明了受伤（%s），一看就是意外，不用再看意外经过" % claim_text.strip()[:30])
         elif "交通" in docs["事故经过"]:
             put("C-材料-事故证明", "事故证明", "待核",
                 "病历写明交通事故：按理要事故认定书和三方赔付批单，多数没上传，需电话核实")
@@ -1312,6 +1308,19 @@ def compare(payload):
             add("C-医保-分割单", "材料", "医保报销或分割单", "通过", "医保没报，有分割单")
         else:
             add("C-医保-分割单", "材料", "医保报销或分割单", "待核", "住院发票医保没报、也没见分割单：需电话核实医保为何没报")
+
+    # 5B. 重疾（067，用户 0542 批文）：申请了重疾，癌症这类必须有出入院记录和病理报告；病理报告单独认出来列明
+    checked = [str(x) for x in (inputs.get("claim_checked") or [])]
+    if any(("重疾" in x or "重大疾病" in x) for x in checked):
+        need_parts = []
+        if not seen("出院小结", "入院记录", "病案首页", "住院病历"):
+            need_parts.append("出入院记录")
+        if not seen("病理报告"):
+            need_parts.append("病理报告")
+        if need_parts:
+            put("C-材料-重疾", "重疾资料", "待核", "申请了重疾：缺 %s（癌症必须有出入院记录和病理报告；病理报告常夹在检查报告里，人工翻一下）" % "、".join(need_parts))
+        else:
+            put("C-材料-重疾", "重疾资料", "通过", "已见：" + seen_text(seen("出院小结", "入院记录", "病案首页", "住院病历", "病理报告")))
 
     # 6. 银行卡
     if image_has("银行卡", "存折") or seen("银行卡"):
@@ -1384,9 +1393,9 @@ def compare(payload):
                 r4.update({"状态": "通过", "说明": "户口本 %d 页，被保人是子女辈（不是孙辈）" % hukou_pages})
 
     if docs["页数"]:
-        if rabies:
+        if rabies or obvious_injury:
             add("C-单据-清晰", "材料", "影像清晰度", "通过",
-                "猫抓狗咬：材料有就行，不卡清晰度" + ("（%d 页偏模糊）" % len(docs["模糊页"]) if docs["模糊页"] else ""))
+                ("猫抓狗咬" if rabies else "理赔层写明受伤的意外") + "：材料有就行，不卡清晰度" + ("（%d 页偏模糊）" % len(docs["模糊页"]) if docs["模糊页"] else ""))
         else:
             add("C-单据-清晰", "材料", "影像清晰度", "待核" if docs["模糊页"] else "通过",
                 ("%d 页看不清：%s" % (len(docs["模糊页"]), "、".join(docs["模糊页"][:5]))) if docs["模糊页"] else "%d 页都能看清" % docs["页数"])
@@ -1437,6 +1446,11 @@ def compare(payload):
             len(policy_rows), len(event_rows), stats["规则总数"], stats["命中"],
             stats["待核"], stats["缺项"], stats["数据缺项"],
         )
+    elif only_hospital_pending(waits, gaps):
+        # 067：用户口径「如果全部维度只有这一条（医院核对）是待定，那结论是通过」
+        level = "通过"
+        conclusion = ("保单 %d 条、事件 %d 条；%d 条规则只剩「发票收款单位与理赔层医院一致」待核，按口径判通过"
+                      "（医院名多半在发票左下角章里没认出来，抽空扫一眼）。") % (len(policy_rows), len(event_rows), stats["规则总数"])
     elif waits or gaps:
         level = "基本通过但信息不全"
         conclusion = (
