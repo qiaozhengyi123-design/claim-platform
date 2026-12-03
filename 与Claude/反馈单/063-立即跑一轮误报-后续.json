@@ -1,0 +1,28 @@
+{
+  "任务号": "063 后续：立即跑一轮仍报没注册",
+  "用户原话": "我自己开的也一样 你看下错误日志 上报 不用你改",
+  "日志原文（数据\\计划任务调用日志.txt）": [
+    "[2026-12-03T08:45:50.778Z] /Run claims-chushen-watch → 退出码 1：错误: 系统找不到指定的路径。",
+    "    /Query → 退出码 1：错误: 系统找不到指定的路径。",
+    "    exe=C:\\WINDOWS\\System32\\schtasks.exe cwd=...平台目录 SystemRoot=C:\\WINDOWS",
+    "[2026-12-03T08:57:43.322Z] 同上",
+    "[2026-12-03T08:57:44.675Z] 同上（这条是用户自己双击启动的平台写的）"
+  ],
+  "关键事实": {
+    "任务确实存在": "schtasks /Query /TN claims-chushen-watch 在 PowerShell/cmd 里成功，TaskName、Next Run Time、Task To Run（wscript.exe ...初审-值守.vbs）都正常，vbs 文件存在",
+    "用户双击的平台也失败": "所以不是 DSH 沙箱的问题",
+    "node 调用 schtasks 一律失败": "spawnSync / execSync / cmd 中转 / powershell 中转，全部报「错误: 系统找不到指定的路径」，退出码 1",
+    "但 schtasks /? 从 node 调是成功的": "同一个 exe，/ ? 能跑、/Query 报错 → 说明 exe 能启动，是 /Query 这一步要访问什么被拒",
+    "cwd 无关": "System32、平台目录、用户目录、继承——都是同样错误",
+    "任务名无关": "英文名 claims-chushen-watch 和原来的中文名都失败"
+  },
+  "我的猜测（供参考，没验证成功）": [
+    "schtasks /Query 可能要开控制台句柄或访问任务库，node 的管道 stdio 环境下打不开；我这边想用文件重定向验证，被 DSH 沙箱 EPERM 挡住了（我启动的平台带沙箱，但我没法在无沙箱环境复现）",
+    "或者 schtasks 需要某个环境变量/权限，node 子进程拿不到"
+  ],
+  "建议": [
+    "**首选：绕过 schtasks**——「立即跑一轮」直接 spawnSync('wscript.exe', [初审-值守.vbs 路径]) 跑一轮，不经过计划任务；反正计划任务每 10 分钟本来就会跑",
+    "次选：改用 PowerShell 脚本调 schtasks（用 -File 跑一个 .ps1，而不是 node 直接 spawn）",
+    "如果一定要保留 schtasks：把 /Query 换成读取任务 XML（schtasks /Query /XML）或者用 COM (Schedule.Service) 查"
+  ]
+}
