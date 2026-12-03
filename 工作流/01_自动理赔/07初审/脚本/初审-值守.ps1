@@ -75,14 +75,15 @@ try {
     if ($register) {
         $RetryFile = Join-Path $Root '数据\台账补采.json'
         $retry = @{}
-        try { (Get-Content $RetryFile -Raw -Encoding UTF8 | ConvertFrom-Json).PSObject.Properties | ForEach-Object { $retry[$_.Name] = [int]$_.Value } } catch {}
+        try { (Get-Content $RetryFile -Raw -Encoding UTF8 | ConvertFrom-Json).PSObject.Properties | Where-Object { $_.Name } | ForEach-Object { $retry[$_.Name] = [int]$_.Value } } catch {}
         $listTxt = ''
         $lst = Get-ChildItem -Path (Join-Path $Base '原始') -Filter '案件清单-07-*.json' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
         if ($lst) { $listTxt = Get-Content -LiteralPath $lst.FullName -Raw -Encoding UTF8 }
         $redo = @(Get-ChildItem -Path (Join-Path $Base '原始') -Filter 'Ego-07-登记字段-*.json' -Recurse -ErrorAction SilentlyContinue |
             Where-Object { $_.LastWriteTime -ge (Get-Date).Date.AddDays(-2) } | ForEach-Object {
                 $no = $_.BaseName -replace '^Ego-07-登记字段-', ''
-                if ($sentMap.ContainsKey($no) -or ($retry[$no] -ge 2) -or ($listTxt -notmatch [regex]::Escape($no))) { return }
+                # 058：立案号不像样的（比如采集失败留下的「Ego-07-登记字段-.json」）跳过——空键会让重采计数存不下来，同一件每轮都重采
+                if ($no -notmatch '^LA\d{10,}$' -or $sentMap.ContainsKey($no) -or ($retry[$no] -ge 2) -or ($listTxt -notmatch [regex]::Escape($no))) { return }
                 try { $lj = Get-Content -LiteralPath $_.FullName -Raw -Encoding UTF8 | ConvertFrom-Json } catch { return }
                 if (@($lj.missing).Count -gt 0) { $no }
             } | Select-Object -First 3)
@@ -91,6 +92,7 @@ try {
             & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $Base '07初审-一键.ps1') -CaseNo $no -Force -NoAlert 2>&1 | Out-Null
             $done += [ordered]@{ case_no = $no; ok = $true; ledger = '缺项重采第 ' + $retry[$no] + ' 次' }
         }
+        $retry.Remove('')
         $retry | ConvertTo-Json | Set-Content $RetryFile -Encoding UTF8
     }
     # 051：今天跑过但当时没登记的件（比如当时缺业务员、后来手动重采补齐了），7 项齐了也补交给填表程序
@@ -98,7 +100,7 @@ try {
         Get-ChildItem -Path (Join-Path $Base '原始') -Filter 'Ego-07-登记字段-*.json' -Recurse -ErrorAction SilentlyContinue |
             Where-Object { $_.LastWriteTime -ge (Get-Date).Date.AddDays(-2) } | ForEach-Object {   # 055：今天 → 近 3 天
                 $no = $_.BaseName -replace '^Ego-07-登记字段-', ''
-                if ($sentMap.ContainsKey($no)) { return }
+                if ($no -notmatch '^LA\d{10,}$' -or $sentMap.ContainsKey($no)) { return }
                 try { $lj = Get-Content -LiteralPath $_.FullName -Raw -Encoding UTF8 | ConvertFrom-Json } catch { return }
                 if (@($lj.missing).Count -gt 0) { return }
                 $f = $lj.fields

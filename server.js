@@ -9326,9 +9326,13 @@ function chushenHandleReport(body) {
   const log = readJson(CHUSHEN_LOG_FILE, []);
   log.push(entry);
   writeJson(CHUSHEN_LOG_FILE, log.slice(-500));
-  const failed = cases.filter((c) => !c.ok).length;
-  const missed = cases.filter((c) => /缺|漏|没取到/.test(c.ledger));
-  if (cases.length) feishuToSelf(`自动初审跑完 ${cases.length} 件` + (failed ? `，${failed} 件没跑成` : '') + (missed.length ? `；⚠️ ${missed.length} 件采集漏了信息、台账没登记（${missed.map((c) => '尾号' + c.case_no.slice(-4) + '：' + c.ledger.replace(/（.*$/, '')).join('；').slice(0, 200)}），已记下来，修好后会自动补登这几件` : '') + '。结果在工作台「自动初审」卡片里。');
+  // 058：后台重采/补登不算「跑完 N 件」，只有新跑的件或有漏项才发飞书（昨晚每 10 分钟发一次就是因为把重采也算进去了）
+  const fresh = cases.filter((c) => !/^缺项重采|^补登/.test(c.ledger));
+  const backfill = cases.filter((c) => /^补登/.test(c.ledger)).length;
+  const failed = fresh.filter((c) => !c.ok).length;
+  const missed = fresh.filter((c) => /采集漏了|没取到/.test(c.ledger));
+  if (backfill && !fresh.length) feishuToSelf(`📒 台账补登了 ${backfill} 件（之前缺项、重采后齐了）。`);
+  if (fresh.length) feishuToSelf(`自动初审跑完 ${fresh.length} 件` + (backfill ? `，另补登台账 ${backfill} 件` : '') + (failed ? `，${failed} 件没跑成` : '') + (missed.length ? `；⚠️ ${missed.length} 件采集漏了信息、台账没登记（${missed.map((c) => '尾号' + c.case_no.slice(-4) + '：' + c.ledger.replace(/（.*$/, '')).join('；').slice(0, 200)}），已记下来，修好后会自动补登这几件` : '') + '。结果在工作台「自动初审」卡片里。');
   // 采集漏项记进仓库（只记尾号和缺的字段名，不含客户信息），Claude 拿来修采集
   if (missed.length) {
     const f = path.join(ROOT, '与Claude', '复核', `采集漏项-${String(entry.at).slice(0, 10)}.json`);
@@ -9642,7 +9646,7 @@ function deskWorkflowsRaw() {
       lastAt: autopayState.lastAt || (apLog.length ? apLog[apLog.length - 1].at : null), badge: ap.enabled ? (autopayState.running ? '正在跑' : '自动中') : '已暂停', on: ap.enabled, toggle: true },
   ];
   const fl = fillerInfo();
-  const flMiss = (readJson(CHUSHEN_LOG_FILE, []).slice(-1)[0] || { cases: [] }).cases.filter((c) => /缺|漏|没取到/.test(c.ledger)).length;
+  const flMiss = (readJson(CHUSHEN_LOG_FILE, []).slice(-1)[0] || { cases: [] }).cases.filter((c) => /采集漏了|没取到/.test(c.ledger)).length;
   list.push({ id: 'filler', kind: 'filler', name: '自动填表 · 登记台账', desc: '平台开着就在跑：自动初审 7 项齐了自动写进台账；手动办件照旧用插件复制', icon: 'flow', builtin: true,
     lastAt: fl.done[0] ? new Date(fl.done[0].mtime).toISOString() : null,
     stats: [fl.running ? { tone: 'ok', label: '在跑' } : { tone: 'bad', label: fillerState.error ? '找不到程序' : '没在跑' },
@@ -9695,7 +9699,7 @@ function deskResults(id, opts = {}) {
   if (id === 'filler') {
     const fl = fillerInfo();
     const miss = [];
-    for (const e of readJson(CHUSHEN_LOG_FILE, []).slice(-50).reverse()) for (const c of e.cases || []) if (/缺|漏|没取到/.test(c.ledger)) miss.push({ key: 'm' + e.at + c.case_no, title: c.case_no, at: e.at, tone: 'bad', summary: c.ledger + '（请先手动登记）', level: '采集漏项' });
+    for (const e of readJson(CHUSHEN_LOG_FILE, []).slice(-50).reverse()) for (const c of e.cases || []) if (/采集漏了|没取到/.test(c.ledger)) miss.push({ key: 'm' + e.at + c.case_no, title: c.case_no, at: e.at, tone: 'bad', summary: c.ledger + '（请先手动登记）', level: '采集漏项' });
     return [
       ...fl.pending.map((f) => ({ key: 'p' + f.name, title: f.name.replace(/\.txt$/i, ''), at: new Date(f.mtime).toISOString(), tone: 'warn', summary: '排队等写入（台账要在 WPS 里打开）', level: '排队' })),
       ...miss.slice(0, 30),

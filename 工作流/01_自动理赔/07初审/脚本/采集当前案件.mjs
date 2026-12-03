@@ -606,7 +606,7 @@ const same = io2.code && ry.code && io2.code === ry.code;
 const occ = { source: "保单信息及保全信息/保单详情/客户信息详情", policy: policyNo, capturedAt: new Date().toISOString(), 投保人: { 姓名: holder.姓名 || "", 职业代码: ho.code, 职业名称: ho.name, 职业等级: ho.level, 工作单位: holder.工作单位 || "" }, 被保人: { 姓名: insured.姓名 || "", 职业代码: io2.code, 职业名称: io2.name, 职业等级: io2.level, 工作单位: insured.工作单位 || "" }, 理赔层职业: { 代码: ry.code, 名称: ry.name, 工作单位: "" }, 批改记录: io, 是否一致: same ? "是" : (io2.code && ry.code ? "否" : "待核"), 不一致说明: same ? "被保人职业与理赔层一致" : "被保人职业 " + (io2.code || "-") + "-" + (io2.name || "-") + " vs 理赔层 " + (ry.code || "-") + "-" + (ry.name || "-") };
 await writeFile(DIR + "/Ego-07-保单职业-" + caseNo + ".json", JSON.stringify(occ, null, 2), "utf8");
 
-await writeFile(DIR + "/Ego-07-登记字段-" + caseNo + ".json", JSON.stringify({ capturedAt: new Date().toISOString(), fields: ledgerFields, missing: ledgerMissing, placeSource: ledger.__placeSource || "" }, null, 2), "utf8");
+if (caseNo) await writeFile(DIR + "/Ego-07-登记字段-" + caseNo + ".json", JSON.stringify({ capturedAt: new Date().toISOString(), fields: ledgerFields, missing: ledgerMissing, placeSource: ledger.__placeSource || "" }, null, 2), "utf8");
 log("登记字段 " + (7 - ledgerMissing.length) + "/7" + (ledgerMissing.length ? " 缺 " + ledgerMissing.join("、") : ""));
 log("耗时 " + (Date.now() - T0) + "ms");
 console.log("CASE=" + caseNo);
