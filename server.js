@@ -9264,19 +9264,27 @@ function chushenConfig() { return { enabled: false, intervalMin: 10, max: 5, reg
 // 057：叫计划任务马上跑一轮。schtasks 输出是 GBK，原来按 UTF-8 读成乱码；找不到任务时说人话
 // 2026-12-03：schtasks 是 ANSI 程序，Node 直接传中文任务名会乱码（报「系统找不到指定的路径」）。
 // 改成通过 PowerShell 传，PowerShell 处理中文命令行正常。
-function schtasksRun(name) {
+// 063：任务名已是英文，直接调 System32\schtasks.exe（不再经 PowerShell 中转）；
+// 「系统找不到指定的路径」不等于没注册——先 /Query 确认真没有才说没注册；每次失败的原始输出写 数据\计划任务调用日志.txt
+function schtasksExec(args) {
   const { spawnSync } = require('child_process');
-  const ps = `schtasks /Run /TN '${String(name).replace(/'/g, "''")}'`;
-  const r = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], { windowsHide: true });
-  if (r.status === 0) return { ok: true };
+  const exe = path.join(process.env.SystemRoot || process.env.windir || 'C:\\Windows', 'System32', 'schtasks.exe');
+  const r = spawnSync(exe, args, { windowsHide: true, cwd: process.env.SystemRoot || 'C:\\Windows', env: process.env });
   let text = '';
+  try { text = new TextDecoder('gbk').decode(Buffer.concat([r.stdout || Buffer.alloc(0), r.stderr || Buffer.alloc(0)])); }
+  catch (e) { text = String(r.stdout || '') + String(r.stderr || ''); }
+  return { status: r.status, text: (text.trim() || String(r.error || '')).trim(), exe };
+}
+function schtasksRun(name) {
+  const run = schtasksExec(['/Run', '/TN', String(name)]);
+  if (run.status === 0) return { ok: true };
+  const query = schtasksExec(['/Query', '/TN', String(name)]);
   try {
-    const buf = Buffer.concat([r.stdout || Buffer.alloc(0), r.stderr || Buffer.alloc(0)]);
-    text = new TextDecoder('gbk').decode(buf);
-  } catch (e) { text = String(r.stdout || '') + String(r.stderr || ''); }
-  text = text.trim() || String(r.error || '');
-  if (/找不到|cannot find|does not exist/i.test(text)) return { ok: false, error: `计划任务「${name}」没注册（可能被删了或电脑重装过）：让 DSH 重新跑对应的「注册…计划任务.ps1」` };
-  return { ok: false, error: `计划任务「${name}」叫不起来：${text.slice(0, 160)}` };
+    fs.appendFileSync(path.join(DATA, '计划任务调用日志.txt'),
+      `[${nowIso()}] /Run ${name} → 退出码 ${run.status}：${run.text}\n    /Query → 退出码 ${query.status}：${query.text.split(/\r?\n/).slice(0, 4).join(' | ')}\n    exe=${run.exe} cwd=${process.cwd()} SystemRoot=${process.env.SystemRoot || '（空）'}\n`, 'utf8');
+  } catch (e) { /* 日志写不了不影响 */ }
+  if (query.status !== 0 && /找不到|cannot find|does not exist/i.test(query.text)) return { ok: false, error: `计划任务「${name}」没注册（可能被删了或电脑重装过）：让 DSH 重新跑对应的「注册…计划任务.ps1」` };
+  return { ok: false, error: `计划任务「${name}」叫不起来（任务是在的）：${run.text.slice(0, 160)}。原始输出已记到 数据\\计划任务调用日志.txt` };
 }
 // 自动填表（042）：平台一开就把填表 exe 拉起来（最小化），挂了再拉；收件夹里的整包卡住就飞书提醒
 const FILLER_CFG = path.join(DATA, '自动填表.json');
