@@ -429,12 +429,24 @@ def load_docs(path):
     pages = data.get("逐页") if isinstance(data, dict) else None
     if not isinstance(pages, list):
         raise ValueError("单据识别文件没有 逐页 列表：%s" % path)
+    # 066：用户在工作台批阅时改过的图片类型（单据类型更正.json：{图片文件名: 正确类型}），以用户的为准
+    fix = {}
+    fix_path = Path(path).parent / "单据类型更正.json"
+    if fix_path.is_file():
+        try:
+            fix = {str(k): str(v) for k, v in (_load_json(fix_path) or {}).items() if v}
+        except Exception:
+            fix = {}
     rows = []
     for p in pages:
         r = (p or {}).get("识别") or {}
-        if r:
-            rows.append(dict(r, 图片=(p or {}).get("图片")))
-    return {"来源": data.get("模型"), "逐页": rows}
+        img = (p or {}).get("图片")
+        if r or img in fix:
+            row = dict(r, 图片=img)
+            if img in fix and fix[img] != row.get("类型"):
+                row.update({"类型": fix[img], "机器类型": row.get("类型") or "未识别", "人工更正": True, "清晰": True})
+            rows.append(row)
+    return {"来源": data.get("模型"), "逐页": rows, "人工更正页数": sum(1 for r in rows if r.get("人工更正"))}
 
 
 def load_policy_occ(path):

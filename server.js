@@ -9318,18 +9318,19 @@ function fillerWatch() {
   } else if (!stuck.length) fillerState.stuckAlerted = '';
 }
 function chushenHandleReport(body) {
-  const cases = Array.isArray(body.cases) ? body.cases.map((c) => ({ case_no: String(c.case_no || ''), ok: !!c.ok, ledger: String(c.ledger || '') })) : [];
+  const cases = Array.isArray(body.cases) ? body.cases.map((c) => ({ case_no: String(c.case_no || ''), ok: !!c.ok, ledger: String(c.ledger || ''), gone: !!c.gone })) : [];
   const entry = { at: String(body.at || nowIso()), ok: body.ok !== false, result: String(body.result || '').slice(0, 300), cases };
   const log = readJson(CHUSHEN_LOG_FILE, []);
   log.push(entry);
   writeJson(CHUSHEN_LOG_FILE, log.slice(-500));
   // 058：后台重采/补登不算「跑完 N 件」，只有新跑的件或有漏项才发飞书（昨晚每 10 分钟发一次就是因为把重采也算进去了）
-  const fresh = cases.filter((c) => !/^缺项重采|^补登/.test(c.ledger));
+  const gone = cases.filter((c) => c.gone).length;   // 066：已不在待办的不算失败，也不算「跑完」
+  const fresh = cases.filter((c) => !c.gone && !/^缺项重采|^补登/.test(c.ledger));
   const backfill = cases.filter((c) => /^补登/.test(c.ledger)).length;
   const failed = fresh.filter((c) => !c.ok).length;
   const missed = fresh.filter((c) => /采集漏了|没取到/.test(c.ledger));
   if (backfill && !fresh.length) feishuToSelf(`📒 台账补登了 ${backfill} 件（之前缺项、重采后齐了）。`);
-  if (fresh.length) feishuToSelf(`自动初审跑完 ${fresh.length} 件` + (backfill ? `，另补登台账 ${backfill} 件` : '') + (failed ? `，${failed} 件没跑成` : '') + (missed.length ? `；⚠️ ${missed.length} 件采集漏了信息、台账没登记（${missed.map((c) => '尾号' + c.case_no.slice(-4) + '：' + c.ledger.replace(/（.*$/, '')).join('；').slice(0, 200)}），已记下来，修好后会自动补登这几件` : '') + '。结果在工作台「自动初审」卡片里。');
+  if (fresh.length) feishuToSelf(`自动初审跑完 ${fresh.length} 件` + (backfill ? `，另补登台账 ${backfill} 件` : '') + (failed ? `，${failed} 件没跑成` : '') + (gone ? `（另 ${gone} 件已不在待办，跳过）` : '') + (missed.length ? `；⚠️ ${missed.length} 件采集漏了信息、台账没登记（${missed.map((c) => '尾号' + c.case_no.slice(-4) + '：' + c.ledger.replace(/（.*$/, '')).join('；').slice(0, 200)}），已记下来，修好后会自动补登这几件` : '') + '。结果在工作台「自动初审」卡片里。');
   // 采集漏项记进仓库（只记尾号和缺的字段名，不含客户信息），Claude 拿来修采集
   if (missed.length) {
     const f = path.join(ROOT, '与Claude', '复核', `采集漏项-${String(entry.at).slice(0, 10)}.json`);
@@ -9472,6 +9473,80 @@ function chushenCaseDirs() {
     try { mtime = fs.statSync(file).mtimeMs; } catch (e) { return null; }
     return { caseNo: d.name.slice(3), dir, file, mtime };
   }).filter(Boolean).sort((a, b) => b.mtime - a.mtime);
+}
+// 066：批阅时改图片类型——存 单据类型更正.json（对比台-CLI 读它，以后重跑也认），并马上用本地数据重算这一件（不碰内网）
+const DOC_TYPES = ['发票', '费用清单', '门诊病历', '诊断证明', '出院小结', '入院记录', '病案首页', '住院病历', '医嘱单', '检查报告',
+  '事故证明', '户口本', '身份证', '出生证明', '情况说明', '银行卡', '医保结算单', '分割单', '申请声明类', '空白页', '未识别'];
+function chushenLatest(dir, prefix) {
+  let best = null;
+  try {
+    for (const f of fs.readdirSync(dir)) {
+      if (!f.startsWith(prefix) || !f.endsWith('.json')) continue;
+      const m = fs.statSync(path.join(dir, f)).mtimeMs;
+      if (!best || m > best.m) best = { f: path.join(dir, f), m };
+    }
+  } catch (e) { /* ignore */ }
+  return best && best.f;
+}
+function chushenRecompute(d) {
+  // 和 07初审-一键.ps1 的 Do-Compare 同一套参数，只用案件目录里已有的数据
+  const input = chushenLatest(d.dir, 'Ego-07-真实-');
+  if (!input) return { ok: false, error: '这件没有本地采集数据，重算不了' };
+  const args = [path.join(CHUSHEN_BASE, '对比台-CLI.py'), '--input', input, '--out', d.dir];
+  for (const [flag, prefix] of [['--extra', 'Ego-07-补采2-'], ['--policy-occ', 'Ego-07-保单职业-'], ['--images', 'Ego-07-影像-'], ['--ocr', '影像OCR字段-'],
+    ['--material', '影像材料识别-'], ['--expense', 'Ego-07-补充证据-'], ['--invoices', '费用发票明细-'], ['--docs', '单据识别-']]) {
+    const f = chushenLatest(d.dir, prefix);
+    if (f) args.push(flag, f);
+  }
+  const py = findPythonPath();
+  if (!py) return { ok: false, error: '找不到 python' };
+  const r = require('child_process').spawnSync(py, args, { cwd: CHUSHEN_BASE, timeout: 90000, windowsHide: true, encoding: 'utf8', env: { ...process.env, PYTHONIOENCODING: 'utf-8' } });
+  return r.status === 0 ? { ok: true } : { ok: false, error: '重算失败：' + String(r.stderr || r.stdout || r.error || '').trim().slice(-200) };
+}
+function chushenFixImage(caseNo, file, machine, mine, name) {
+  const d = chushenCaseDirs().find((x) => x.caseNo === caseNo);
+  if (!d) return { ok: false, error: '找不到这件的案件目录' };
+  if (!/^[\w\u4e00-\u9fa5.-]+$/.test(file)) return { ok: false, error: '图片名不对' };
+  const fixFile = path.join(d.dir, '单据类型更正.json');
+  const fix = readJson(fixFile, {});
+  const before = fix[file] || '';
+  if (!mine || mine === machine) delete fix[file]; else fix[file] = mine;
+  writeJson(fixFile, fix);
+  // 记进复核：类型 + 名称（如「门诊清单第1页」）+ 打码后的认字，随复核记录推给 Claude 改识别规则
+  const rv = reviewAll()[caseNo] || { verdict: 'wrong', wrong: [], note: '' };
+  const old = (rv.images || []).find((x) => x.file === file) || {};
+  const images = (rv.images || []).filter((x) => x.file !== file);
+  const entry = { file, machine, mine: fix[file] || machine, name: name.slice(0, 40), text: old.text };
+  const keep = fix[file] || entry.name;
+  if (keep) images.push(entry);
+  reviewSave(caseNo, { verdict: rv.verdict || 'wrong', wrong: rv.wrong || [], note: rv.note || '', images });
+  const privateTypes = ['身份证', '户口本', '出生证明', '银行卡', '申请声明类', '情况说明'];
+  if (keep && !entry.text && !/^身份证明-/.test(file) && ![machine, entry.mine].some((t) => privateTypes.includes(t))) chushenImageText(d, caseNo, file);
+  return (fix[file] || '') !== before ? chushenRecompute(d) : { ok: true };   // 只改名称不用重算
+}
+// 066：后台认这张图的字（本机 RapidOCR），打码后补进复核记录；身份证/户口本/银行卡这类一个字都不留（脚本里定的）
+function chushenImageText(d, caseNo, file) {
+  const ocrPy = ['C:\\Users\\qzy\\Tools\\rapidocr\\Scripts\\python.exe'].find((x) => fs.existsSync(x)) || findPythonPath();
+  const img = path.join(d.dir, '影像', file);
+  if (!ocrPy || !fs.existsSync(img)) return;
+  const names = new Set();
+  try {
+    const lf = readJson(path.join(d.dir, `Ego-07-登记字段-${caseNo}.json`), {});
+    for (const k of ['出险人', '投保人', '业务员']) if (lf.fields && lf.fields[k]) names.add(String(lf.fields[k]));
+    const bundle = readJson(path.join(d.dir, `接口包-${caseNo}.json`), {});
+    const reg = (((bundle.registerDetail || {}).data || {}).registerInfoDTO) || {};
+    for (const k of ['rgtantname', 'customername', 'insuredname']) if (reg[k]) names.add(String(reg[k]));
+  } catch (e) { /* 拿不到名字也照样按标签打码 */ }
+  const script = path.join(ROOT, '工作流', '01_自动理赔', '07初审', '脚本', '影像识别.py');
+  require('child_process').execFile(ocrPy, [script, '--page-text', img, '--names', [...names].join(',')],
+    { timeout: 120000, windowsHide: true, encoding: 'utf8', env: { ...process.env, PYTHONIOENCODING: 'utf-8' } }, (err, stdout) => {
+      let out = null;
+      try { out = JSON.parse(String(stdout || '').trim().split(/\r?\n/).pop()); } catch (e) { return; }
+      const rv = reviewAll()[caseNo];
+      if (!rv || !out) return;
+      const images = (rv.images || []).map((x) => (x.file === file ? { ...x, text: out.行 || [], ocrType: out.机器类型 || '' } : x));
+      reviewSave(caseNo, { ...rv, images });
+    });
 }
 // 工作台布局：顺序、移出、改名（只是工作台上的入口；流程本身在工作流库里）
 const DESK_FILE = path.join(DATA, '工作台.json');
@@ -9759,13 +9834,17 @@ function deskDetail(id, key) {
     let images = [];
     try {
       const doc = readJson(path.join(d.dir, `单据识别-${key}.json`), null);
+      const fix = readJson(path.join(d.dir, '单据类型更正.json'), {});
       images = ((doc && doc.逐页) || []).map((p) => {
         const rec = p.识别 || {};
-        const bad = p.错误 || !rec.类型 || rec.类型 === '未识别' || rec.清晰 === false;
-        return { n: p.序号, type: rec.类型 || (p.错误 ? '识别出错' : '未识别'), clear: rec.清晰 !== false && !p.错误, tone: bad ? 'bad' : 'ok', file: p.图片 || '' };
+        const machine = rec.类型 || (p.错误 ? '识别出错' : '未识别');
+        const mine = fix[p.图片 || ''] || '';
+        const note = ((reviewAll()[key] || {}).images || []).find((x) => x.file === (p.图片 || ''));
+        const bad = !mine && (p.错误 || !rec.类型 || rec.类型 === '未识别' || rec.清晰 === false);
+        return { n: p.序号, type: mine || machine, machine, fixed: !!mine, name: (note && note.name) || '', clear: !!mine || (rec.清晰 !== false && !p.错误), tone: bad ? 'bad' : 'ok', file: p.图片 || '' };
       });
     } catch (e) { /* 没有逐页识别 */ }
-    return { title: key, kind: 'chushen', level: r.结论级别 || '', conclusion: r.结论 || '', counts: chushenCounts(r), sections, images, review: reviewAll()[key] || null };
+    return { title: key, kind: 'chushen', level: r.结论级别 || '', conclusion: r.结论 || '', counts: chushenCounts(r), sections, images, docTypes: DOC_TYPES, review: reviewAll()[key] || null };
   }
   if (id === 'finbot') {
     const e = readJson(FINBOT_LOG, []).find((x) => x.at === key);
@@ -10806,8 +10885,16 @@ const server = http.createServer(async (req, res) => {
       const body = await readBody(req);
       const caseNo = String(body.case || '').trim();
       if (!caseNo) return sendJson(res, 400, { ok: false, error: '缺立案号' });
-      reviewSave(caseNo, { verdict: body.verdict === 'wrong' ? 'wrong' : 'right', wrong: Array.isArray(body.wrong) ? body.wrong.slice(0, 50) : [], note: String(body.note || '').slice(0, 2000) });
+      reviewSave(caseNo, { verdict: body.verdict === 'wrong' ? 'wrong' : 'right', wrong: Array.isArray(body.wrong) ? body.wrong.slice(0, 50) : [], note: String(body.note || '').slice(0, 2000),
+        images: (reviewAll()[caseNo] || {}).images || [] });   // 066：图片类型更正另存，别被整件批阅覆盖掉
       return sendJson(res, 200, { ok: true });
+    }
+    if (pathname === '/api/review/image' && req.method === 'POST') {
+      const body = await readBody(req);
+      const mine = String(body.mine || '');
+      if (mine && !DOC_TYPES.includes(mine)) return sendJson(res, 400, { ok: false, error: '类型不对' });
+      const r = chushenFixImage(String(body.case || '').trim(), String(body.file || ''), String(body.machine || ''), mine, String(body.name || '').trim());
+      return r.ok ? sendJson(res, 200, { ok: true }) : sendJson(res, 500, { ok: false, error: r.error });
     }
     if (pathname === '/api/desk/layout' && req.method === 'POST') {
       const body = await readBody(req);

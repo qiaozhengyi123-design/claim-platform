@@ -998,7 +998,18 @@ def compare(payload):
             note += "；不一致：" + "、".join(mismatched)
         if missing:
             note += "；缺字段：" + "、".join(missing)
-        status = "命中" if mismatched else ("待核" if missing else "通过")
+        # 065 反馈（用户批文「是一致的」「不缺」）：OCR 常认错名字/日期，未成年案还常认到监护人的身份证。
+        # 身份证号对上了就算同一个人；对不上或认不全只给待核（AI/OCR 认出的东西不直接判命中）
+        if "身份证号" in matched:
+            status = "通过"
+            if mismatched or missing:
+                note = "身份证号一致，按同一人算；" + note
+        elif mismatched or missing:
+            status = "待核"
+            if "身份证号" in mismatched:
+                note += "（认到的可能是别人的身份证，如监护人/申请人的，或 OCR 认错，人工看一眼）"
+        else:
+            status = "通过"
         add("C-影像-1", "案件", "影像与页面客户信息一致性", status, note)
         rules[-1].update({
             "一致项数": consistent,

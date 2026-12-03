@@ -199,8 +199,12 @@ function Do-Case([string]$no) {
             $rec.steps += [ordered]@{ step = 'open'; code = $o1.code; out = $o1.text }
             if ($o1.code -ne 0) {
                 $tail = (($o1.text -split "`n") | Select-Object -Last 3) -join ' | '
-                Say ('打开案件失败 exit=' + $o1.code + ' ' + $tail)
                 $rec.ok = $false
+                if ($o1.code -eq 5 -and $o1.text -match 'CASE_NOT_FOUND_IN_LIST') {
+                    # 066：清单抓完到开跑之间这件已被办走/领走，不算失败，记「已不在待办」跳过
+                    $rec.gone = $true
+                    Say ('案件 ' + $no + ' 已不在初审列表（可能已办走），跳过')
+                } else { Say ('打开案件失败 exit=' + $o1.code + ' ' + $tail) }
                 return $rec
             }
             Say '打开案件 OK'
@@ -306,7 +310,8 @@ try {
     try { [ordered]@{ running = $false; total = $targets.Count; pendingAll = [Math]::Max(0, $pendingAll - $targets.Count); at = (Get-Date).ToString('o') } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $Base '自动初审-进度.json') -Encoding utf8 } catch {}
     $run.results = $results
     $okN = @($results | Where-Object { $_.ok }).Count
-    if ($targets.Count -gt 0) { Say ('本批完成：' + $okN + '/' + $targets.Count + ' 件成功') }
+    $goneN = @($results | Where-Object { $_.gone }).Count
+    if ($targets.Count -gt 0) { Say ('本批完成：' + $okN + '/' + $targets.Count + ' 件成功' + $(if ($goneN) { '（另 ' + $goneN + ' 件已不在待办，跳过）' } else { '' })) }
 } finally {
     if ($held -and $ticket) { Q @('release', $ticket) | Out-Null; Say '票据已交还' }
     if ($resumed) { Q @('pause') | Out-Null; Say '控制队列已恢复暂停' }

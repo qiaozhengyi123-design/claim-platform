@@ -364,6 +364,9 @@ def selftest():
         {"subTypeName": "事件1-费用类", "otherInfos": [{"urlInfos": [{"url": "/c"}]}]}]}}}
     urls = id_image_urls(bundle, "https://core.example")
     checks = [
+        ("打码：人名、证件、数字都盖掉，标题和关键词行留着", masked_lines(["某县人民医院门诊收费票据", "姓名张三 性别男", "张三 门诊号 12345",
+                                                     "西药费 12.50", "备注：随便写写"], names=["张三"]) == ["某县人民医院门诊收费票据", "姓名某某", "某某门诊号99999", "西药费99.99", "备注：随便写写"]),
+        ("打码：第 8 行以后没关键词的行不要", masked_lines([""] * 8 + ["随便一行", "费用合计 30.00"]) == ["费用合计99.99"]),
         ("姓名", f.get("姓名") == "张三"),
         ("性别", f.get("性别") == "男"),
         ("出生日期补零", f.get("出生日期") == "1990-01-01"),
@@ -399,6 +402,43 @@ def selftest():
     return 0 if passed == len(checks) else 1
 
 
+# 066：用户批注图片类型时，把这张图认出的字打码后随复核推给 Claude（仓库公开，只留认类型用得上的行）
+NO_TEXT_TYPES = ("身份证", "户口本", "出生证明", "银行卡", "申请声明类", "情况说明")   # 这几类满纸都是个人信息，一个字都不发
+TYPE_HINTS = ("理赔申请", "声明", "情况说明", "出生医学证明", "分割单", "病案首页", "常住人口", "户口", "户主", "居民身份证",
+              "银联", "借记卡", "结算", "票据", "发票", "医疗收费", "医嘱", "费用", "明细", "清单", "项目", "单价", "数量", "规格",
+              "诊断", "证明", "出院", "入院", "门诊", "急诊", "病历", "病程", "报告", "检查", "检验", "住院", "床号", "事故",
+              "受伤", "狂犬", "疫苗", "免疫球蛋白", "合计", "小计", "小票", "缴费", "收费", "处方", "医院", "卫生院", "卫生室", "中心")
+PII_HINTS = ("姓名", "患者", "病人", "身份证", "证件", "电话", "手机", "住址", "地址", "联系人", "卡号", "账号", "医保编号",
+             "个人编号", "社保", "参保人", "收款人", "复核", "开票人", "经办", "医师", "医生", "签名", "交款人", "缴款人", "付款人")
+
+
+def masked_lines(lines, names=()):
+    """只留前 8 行（标题）和带「认类型关键词」的行；人名、带个人信息标签的行、数字全打码。"""
+    out = []
+    for i, raw in enumerate(lines):
+        line = re.sub(r"\s+", "", str(raw))
+        if not line or not (i < 8 or any(k in line for k in TYPE_HINTS)):
+            continue
+        for name in names:
+            if name and len(name) >= 2:
+                line = line.replace(name, "某某")
+        hit = next((k for k in PII_HINTS if k in line), None)
+        if hit:
+            line = line[:line.index(hit) + len(hit)] + "某某"   # 标签留着，后面的内容不要
+        line = re.sub(r"\d", "9", line)[:40]
+        if line not in out:
+            out.append(line)
+    return out[:30]
+
+
+def page_text(image_path, names=()):
+    from rapidocr import RapidOCR
+    data = Path(image_path).read_bytes()
+    lines, score = ocr_page(RapidOCR(), data, MAX_SIDE)
+    kind = 单据规则.classify("\n".join(lines))
+    return {"机器类型": kind, "可信度": round(score, 3), "行": [] if kind in NO_TEXT_TYPES else masked_lines(lines, names)}
+
+
 def main(argv=None):
     for stream in (sys.stdout, sys.stderr):
         try:
@@ -411,9 +451,14 @@ def main(argv=None):
     parser.add_argument("--host", default="https://core.minshenglife.com", help="图片相对地址的前缀")
     parser.add_argument("--no-docs", action="store_true", help="只做身份证，不做单据")
     parser.add_argument("--selftest", action="store_true")
+    parser.add_argument("--page-text", help="066：只认这一张图，输出打码后的文字（JSON）")
+    parser.add_argument("--names", default="", help="要打码的人名，逗号隔开")
     args = parser.parse_args(argv)
     if args.selftest:
         return selftest()
+    if args.page_text:
+        print(json.dumps(page_text(args.page_text, [n for n in args.names.split(",") if n]), ensure_ascii=False))
+        return 0
     if not args.input or not args.out:
         parser.error("需要 --input 和 --out")
     bundle = json.loads(Path(args.input).read_text(encoding="utf-8-sig"))

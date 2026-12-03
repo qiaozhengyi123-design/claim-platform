@@ -66,7 +66,8 @@ try {
     $done = @()
     foreach ($r in $cases) {
         $no = [string]$r.case_no
-        $item = [ordered]@{ case_no = $no; ok = [bool]$r.ok; ledger = '' }
+        $item = [ordered]@{ case_no = $no; ok = [bool]$r.ok; ledger = ''; gone = [bool]$r.gone }
+        if ($r.gone) { $item.ledger = '已不在待办（可能已办走），跳过' }
         if ($r.ok -and $register) {
             $lf = Join-Path $Base ("原始\案件-$no\Ego-07-登记字段-$no.json")
             if ($sentMap.ContainsKey($no)) { $item.ledger = '已登记过' }

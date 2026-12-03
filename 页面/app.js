@@ -1392,9 +1392,16 @@
     }).join('');
     const images = (d.images || []).length ? `<section class="dt-sec ${d.images.some((i) => i.tone === 'bad') ? 'has-bad' : 'all-ok'}">
         <h3>影像逐页<span>${d.images.filter((i) => i.tone === 'bad').length ? d.images.filter((i) => i.tone === 'bad').length + ' 页认不出或不清晰' : '全部认出且清晰'}</span></h3>
-        <div class="dt-imgs">${d.images.map((im) => `<a class="dt-img tone-${im.tone}" href="/api/desk/image?case=${encodeURIComponent(d.title)}&file=${encodeURIComponent(im.file)}" target="_blank" rel="noopener">
+        ${d.kind === 'chushen' ? '<p class="rv-tip">图片认错了：图下面第一行选对的类型（这一件马上重判），第二行写名称如「门诊清单第1页」（可不填）；都会推给 Claude 改识别</p>' : ''}
+        <div class="dt-imgs">${d.images.map((im) => `<div class="dt-img-box"><a class="dt-img tone-${im.tone}${im.fixed ? ' img-fixed' : ''}" href="/api/desk/image?case=${encodeURIComponent(d.title)}&file=${encodeURIComponent(im.file)}" target="_blank" rel="noopener">
           ${im.file ? `<img loading="lazy" src="/api/desk/image?case=${encodeURIComponent(d.title)}&file=${encodeURIComponent(im.file)}" alt="">` : ''}
-          <span>第 ${im.n} 页 · ${escapeHtml(im.type)}${im.clear ? '' : ' · 不清晰'}</span></a>`).join('')}</div>
+          <span>第 ${im.n} 页 · ${escapeHtml(im.type)}${im.fixed ? '（你改的，机器认成' + escapeHtml(im.machine) + '）' : ''}${im.clear ? '' : ' · 不清晰'}</span></a>
+          ${d.kind === 'chushen' && im.file && d.docTypes ? `<select class="dt-img-type" data-file="${escapeHtml(im.file)}" data-machine="${escapeHtml(im.machine || im.type)}">
+            ${[...new Set([im.machine || im.type, ...d.docTypes])].map((t) => `<option value="${escapeHtml(t)}" ${t === im.type ? 'selected' : ''}>${t === (im.machine || im.type) ? '机器认的：' : ''}${escapeHtml(t)}</option>`).join('')}
+          </select>
+          <input class="dt-img-name" data-file="${escapeHtml(im.file)}" list="dtImgNames" maxlength="40" placeholder="名称，如 门诊清单第1页（可不填）" value="${escapeHtml(im.name || '')}">` : ''}</div>`).join('')}</div>
+        <datalist id="dtImgNames">${['门诊清单第1页', '住院清单第1页', '电子发票明细第1页', '缴费小票', '门诊病历第1页', '诊断证明', '病案首页第1页', '入院记录第1页', '出院记录第1页', '疫苗接种单', '检查报告']
+          .map((x) => `<option value="${x}">`).join('')}</datalist>
       </section>` : '';
     openModal(`<div class="modal-head"><h2>${escapeHtml(d.title)}</h2><button class="modal-close" data-close>×</button></div>
       <div class="dt">
@@ -1437,6 +1444,30 @@
       } catch (e) { toast(e.message); }
     };
     $$('[data-rv]', box).forEach((b) => { b.onclick = () => save(b.dataset.rv); });
+    // 066：图片类型认错了，下拉改成对的 → 存更正、按本地数据重判这一件、刷新详情
+    // 每张图两行：类型（下拉）+ 名称（自己写，如「门诊清单第1页」）。改类型会重判这一件；只写名称不用重判
+    const sendImg = async (file, retype) => {
+      const sel = box.querySelector(`.dt-img-type[data-file="${CSS.escape(file)}"]`);
+      const inp = box.querySelector(`.dt-img-name[data-file="${CSS.escape(file)}"]`);
+      if (!sel) return;
+      const mine = sel.value === sel.dataset.machine ? '' : sel.value;
+      sel.disabled = true;
+      try {
+        await api('/api/review/image', { method: 'POST', body: JSON.stringify({ case: d.title, file, machine: sel.dataset.machine, mine, name: inp ? inp.value.trim() : '' }) });
+        if (retype) {
+          toast(mine ? `已改成「${mine}」，这一件已按你改的重新判过` : '已改回机器认的类型，这一件已重新判过');
+          openDeskDetail(wf, d.title);
+          if (deskOpen) openDeskResults(deskOpen);
+        } else { toast('名称记下了'); sel.disabled = false; }
+      } catch (e) { toast(e.message); sel.disabled = false; }
+    };
+    $$('.dt-img-type', box).forEach((sel) => { sel.onchange = () => sendImg(sel.dataset.file, true); });
+    $$('.dt-img-name', box).forEach((inp) => {
+      let last = inp.value;
+      const commit = () => { if (inp.value.trim() !== last.trim()) { last = inp.value; sendImg(inp.dataset.file, false); } };
+      inp.onchange = commit;
+      inp.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); inp.blur(); } };
+    });
     $$('.dt-row', box).forEach((row) => {
       row.title = '点一下：标记这条判错了';
       row.onclick = () => {
