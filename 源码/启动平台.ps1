@@ -27,6 +27,14 @@ function KillPort {
 # ① 窗口已经开着：直接关掉重开（2026-12-02 改：vbs 的 AppActivate 不可靠，用户双击后说"没反应"；关掉重开保证一定看到窗口）
 $wins = @(Get-Process -Name '自动理赔平台' -ErrorAction SilentlyContinue)
 if (@($wins | Where-Object { $_.MainWindowHandle -ne 0 }).Count) { L '①窗口已开着，关掉重开'; $wins | Stop-Process -Force -ErrorAction SilentlyContinue; Start-Sleep -Milliseconds 800 }
+# 060：刚关掉的窗口留下的 WebView2 后台进程还占着 数据\WebView2，马上再开新窗口会闪退（「关掉后第二三次打开偶尔闪退」）。
+# 窗口没开着时，把还挂着本平台数据目录的 msedgewebview2 清掉再开
+if (-not @($wins | Where-Object { $_.MainWindowHandle -ne 0 }).Count) {
+    try {
+        $wv = @(Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe'" | Where-Object { $_.CommandLine -like ('*' + (Join-Path $Root '数据\WebView2') + '*') })
+        if ($wv.Count) { L ('清掉残留 WebView2 进程 ' + $wv.Count + ' 个'); $wv | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }; Start-Sleep -Milliseconds 800 }
+    } catch {}
+}
 if ($wins.Count) { L ('①有 ' + $wins.Count + ' 个没窗口的残留进程，关掉'); $wins | Stop-Process -Force -ErrorAction SilentlyContinue; Start-Sleep -Milliseconds 800 }
 
 # ② 服务在跑：看是不是旧代码 / 卡死

@@ -9630,13 +9630,13 @@ function watchTick() {
   const last = Date.parse(autopayState.lastAt || 0) || 0;
   const silentMin = (Date.now() - Math.max(last, watchState.startedAt)) / 60000;
   if (ap.enabled && ap.runner !== 'platform' && silentMin > 15 && !watchState.payAlerted) {
-    watchState.payAlerted = feishuToSelf('⚠️ 自动付款 15 分钟没报结果：计划任务「理赔-资料确认值守」可能没在跑（电脑锁屏/休眠也会停）。没付的件会在恢复后接着付。').ok;
+    watchState.payAlerted = feishuToSelf('⚠️ 自动付款 15 分钟没报结果：计划任务 claims-autopay-watch 可能没在跑（电脑锁屏/休眠也会停）。没付的件会在恢复后接着付。').ok;
   } else if (silentMin <= 15 && watchState.payAlerted) { feishuToSelf('✅ 自动付款恢复了。'); watchState.payAlerted = false; }
   const cl = readJson(CHUSHEN_LOG_FILE, []);
   const csLast = Math.max(Date.parse((cl[cl.length - 1] || {}).at || 0) || 0, watchState.startedAt);
   const csSilent = (Date.now() - csLast) / 60000;
   if (chushenConfig().enabled && csSilent > 40 && !watchState.csAlerted) {
-    watchState.csAlerted = feishuToSelf('⚠️ 自动初审 40 分钟没报结果：计划任务「理赔-初审值守」可能没在跑，或卡在某一件上（电脑锁屏/休眠也会停）。').ok;
+    watchState.csAlerted = feishuToSelf('⚠️ 自动初审 40 分钟没报结果：计划任务 claims-chushen-watch 可能没在跑，或卡在某一件上（电脑锁屏/休眠也会停）。').ok;
   } else if (csSilent <= 40 && watchState.csAlerted) { feishuToSelf('✅ 自动初审恢复了。'); watchState.csAlerted = false; }
 }
 function deskWorkflowsRaw() {
