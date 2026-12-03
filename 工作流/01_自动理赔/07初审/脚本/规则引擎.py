@@ -440,6 +440,8 @@ def analyze_invoices(records):
         cash = _invoice_amount(item.get("现金支付"))
         account = _invoice_amount(item.get("个人账户支付"))
         payee = _cmp_text(item.get("收款单位"))
+        # 065：一张票上常有两个院名（用户批文「治疗医院边上还有一个医院名称」），哪个对上都算
+        names = [x for x in dict.fromkeys([payee] + [_cmp_text(c) for c in (item.get("收款单位候选") or [])]) if x]
         duplicated = bool(number) and number in seen
         if number and not duplicated:
             seen.add(number)
@@ -449,6 +451,7 @@ def analyze_invoices(records):
                 "个人账户支付": account,
                 "金额合计": _invoice_amount(item.get("金额合计") or item.get("合计") or item.get("金额")),
                 "收款单位": payee,
+                "院名": names,
             })
         elif duplicated:
             duplicate_numbers.append(number)
@@ -483,6 +486,7 @@ def analyze_invoices(records):
         "重复尾号": tails,
         "重复发票": sorted(set(duplicate_numbers)),
         "收款单位": [row["收款单位"] for row in unique if row["收款单位"]],
+        "院名组": [row["院名"] for row in unique if row["院名"]],
         "逐张": detail,
     }
 
@@ -507,6 +511,7 @@ def analyze_docs(pages):
     has_total_list = False
     causes = []
     grandchild = False
+    rabies = False
     for p in pages:
         t = _cmp_text(p.get("类型")) or "未识别"
         types[t] = types.get(t, 0) + 1
@@ -522,6 +527,7 @@ def analyze_docs(pages):
         if p.get("事故经过"):
             causes.append(p["事故经过"])
         grandchild = grandchild or bool(p.get("孙辈"))
+        rabies = rabies or bool(p.get("狂犬"))
         m = re.search(r"第\s*(\d+)\s*页.*?共\s*(\d+)\s*页", _cmp_text(p.get("页码")))
         if t in NO_PAGE_CHECK:
             continue
@@ -544,7 +550,8 @@ def analyze_docs(pages):
         return _org_match(a, b) or _org_match(b, a) or difflib.SequenceMatcher(None, a, b).ratio() >= 0.6
     no_record = sorted(h for h in invoice_hospitals if not any(same_hospital(h, r) for r in record_hospitals))
     return {"类型计数": types, "模糊页": unclear, "缺页": gaps, "有发票无病历": no_record,
-            "有总清单": has_total_list, "页数": len(pages), "事故经过": causes, "孙辈": grandchild}
+            "有总清单": has_total_list, "页数": len(pages), "事故经过": causes, "孙辈": grandchild,
+            "狂犬": rabies}
 
 
 def compare(payload):
@@ -839,8 +846,7 @@ def compare(payload):
     if not special and not work_unit:
         miss = miss + ["work_unit"]
     if miss:
-        add("R2", "案件", "职业与年龄匹配", "待核",
-            "缺输入：%s；07 初审页不含这些字段" % shown(miss))
+        pass   # 065：用户批文「初审页本来就没工作单位，不要再判断这条了」——缺数据就不出这条
     else:
         try:
             outcome = check_occupation(inputs["age"], inputs["gender"], code, work_unit)
@@ -1040,8 +1046,9 @@ def compare(payload):
             rules[-1].update({"匹配张数": 0, "总张数": len(payees)})
         else:
             placeholder = any(("其他医院" in h) or ("不存在" in h) for h in hospitals)
-            matched = sum(1 for payee in payees if any(_org_match(payee, item) for item in hospitals))
-            total_payees = len(payees)
+            groups = invoice_analysis.get("院名组") or [[p] for p in payees]
+            matched = sum(1 for names in groups if any(_org_match(n, item) for n in names for item in hospitals))
+            total_payees = len(groups)
             if placeholder and not matched:
                 add("C-医院-1", "理赔层", "发票收款单位与理赔层医院一致", "待核",
                     "理赔层医院为“其他医院”占位（代码表无此医院），无法核对发票单位")
@@ -1171,8 +1178,13 @@ def compare(payload):
     hospitalized = (bool(seen(*INPATIENT_TYPES))
                     or any("住院" in _cmp_text(row.get("treatment_status")) for row in event_rows)
                     or any(isinstance(inv, dict) and inv.get("住院") for inv in invoice_records))
+    # 065：打狂犬疫苗/免疫球蛋白 = 猫抓狗咬 = 意外（用户 2026-12-03）
+    rabies = docs["狂犬"] or any(isinstance(inv, dict) and (inv.get("狂犬") or any(k in ("狂犬", "免疫球蛋白") for k in (inv.get("明细") or [])))
+                                for inv in invoice_records)
     kind_raw = _cmp_text(inputs.get("medical_kind"))
-    if "意外" in kind_raw:
+    if rabies and "住院" not in kind_raw:
+        kind, kind_note = "意外伤害医疗", "（打了狂犬疫苗/免疫球蛋白，按猫抓狗咬算意外）" if "意外" not in kind_raw else ""
+    elif "意外" in kind_raw:
         kind, kind_note = "意外伤害医疗", ""
     elif "住院" in kind_raw:
         kind, kind_note = "住院医疗", ""
@@ -1234,6 +1246,8 @@ def compare(payload):
     if kind == "意外伤害医疗":
         if seen(*RECORD_TYPES):
             put("C-材料-病历", "门诊病历", "通过", "已见（逐页识别）：" + seen_text(seen(*RECORD_TYPES)))
+        elif rabies:
+            put("C-材料-病历", "门诊病历", "通过", "猫抓狗咬：有打疫苗的单据就行")
         elif image_has("病历", "诊断", "事故证明") and not docs["页数"]:
             put("C-材料-病历", "门诊病历", "通过", "已见病历/事故证明类影像（未逐页确认）")
         else:
@@ -1262,7 +1276,9 @@ def compare(payload):
 
     # 4. 事故证明（只意外伤害医疗）：入/出院记录或门诊病历开头写的受伤经过
     if kind == "意外伤害医疗":
-        if "交通" in docs["事故经过"]:
+        if rabies:
+            put("C-材料-事故证明", "事故证明", "通过", "打了狂犬疫苗/免疫球蛋白，是猫抓狗咬，算意外，不用看意外经过")
+        elif "交通" in docs["事故经过"]:
             put("C-材料-事故证明", "事故证明", "待核",
                 "病历写明交通事故：按理要事故认定书和三方赔付批单，多数没上传，需电话核实")
         elif docs["事故经过"]:
@@ -1345,13 +1361,34 @@ def compare(payload):
             put("C-材料-关系", "关系证明", "命中" if age_val is not None else "待核",
                 "未成年缺关系证明（户口本首页+被保人页，或出生证明）" if age_val is not None else "年龄没取到，无法判断要不要关系证明")
 
+        # 065：R4 跟关系证明走（用户批文）——孙辈一律待核（爷爷有几个儿子就证明不了是谁的孩子）；
+        # 有出生证明能看清被保人和父母→通过；户口本上被保人是子女辈→通过
+        r4 = next((r for r in rules if r["编号"] == "R4"), None)
+        if r4 and r4["状态"] == "待核" and docs["页数"]:
+            if docs["孙辈"]:
+                r4["说明"] = "户口本上被保人是孙辈：爷爷/外公可能不止一个子女，证明不了是谁的孩子，人工看"
+            elif birth:
+                r4.update({"状态": "通过", "说明": "有出生证明，能看清被保人和父母"})
+            elif hukou_pages >= 2:
+                r4.update({"状态": "通过", "说明": "户口本 %d 页，被保人是子女辈（不是孙辈）" % hukou_pages})
+
     if docs["页数"]:
-        add("C-单据-清晰", "材料", "影像清晰度", "待核" if docs["模糊页"] else "通过",
-            ("%d 页看不清：%s" % (len(docs["模糊页"]), "、".join(docs["模糊页"][:5]))) if docs["模糊页"] else "%d 页都能看清" % docs["页数"])
+        if rabies:
+            add("C-单据-清晰", "材料", "影像清晰度", "通过",
+                "猫抓狗咬：材料有就行，不卡清晰度" + ("（%d 页偏模糊）" % len(docs["模糊页"]) if docs["模糊页"] else ""))
+        else:
+            add("C-单据-清晰", "材料", "影像清晰度", "待核" if docs["模糊页"] else "通过",
+                ("%d 页看不清：%s" % (len(docs["模糊页"]), "、".join(docs["模糊页"][:5]))) if docs["模糊页"] else "%d 页都能看清" % docs["页数"])
         add("C-单据-缺页", "材料", "多页单据是否缺页", "待核" if docs["缺页"] else "通过",
             "；".join(docs["缺页"][:5]) if docs["缺页"] else "带页码的单据页码连续")
-        add("C-单据-对应", "材料", "发票与病历对应", "待核" if docs["有发票无病历"] else "通过",
-            ("这些医院有发票但没见病历：" + "、".join(docs["有发票无病历"])) if docs["有发票无病历"] else "每家开票医院都有对应病历")
+        outpatient_ok = not hospitalized and (seen("门诊病历", "诊断证明") or rabies)
+        if docs["有发票无病历"] and outpatient_ok:
+            # 065：用户批文「不是住院不需要病历，有门诊病历或者诊断证明就行」
+            add("C-单据-对应", "材料", "发票与病历对应", "通过",
+                "门诊：有门诊病历/诊断证明就行" if not rabies or seen("门诊病历", "诊断证明") else "猫抓狗咬：有打疫苗的单据就行")
+        else:
+            add("C-单据-对应", "材料", "发票与病历对应", "待核" if docs["有发票无病历"] else "通过",
+                ("这些医院有发票但没见病历：" + "、".join(docs["有发票无病历"])) if docs["有发票无病历"] else "每家开票医院都有对应病历")
         rules[-1]["单据类型"] = docs["类型计数"]
 
     # ---- 九、统计与结论 ----

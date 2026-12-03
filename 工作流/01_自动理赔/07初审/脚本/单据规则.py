@@ -23,6 +23,10 @@ TYPE_RULES = [
     ("身份证", lambda s: "公民身份号码" in s or "居民身份证" in s or "签发机关" in s),
     ("银行卡", lambda s: any(k in s for k in ("银联", "UnionPay", "借记卡", "储蓄卡"))),
     ("医保结算单", lambda s: "结算" in s and any(k in s for k in ("个人支付", "个人现金", "报销合计", "先行自付"))),
+    # 065：电子票据的明细页、缴费明细小票（用户批文：「材料 7.8 就是费用清单」「上面写清钱花在啥项目上可以当清单」）
+    # 有项目明细表头（数量+单价/规格）就算清单；真发票有现金/账户/统筹三个金额，在 classify 开头已先认成发票
+    ("费用清单", lambda s: any(k in s for k in ("缴费明细", "收费明细", "费用明细", "项目明细", "处方明细", "明细清单"))
+                         or ("数量" in s and ("单价" in s or "规格" in s) and ("项目" in s or "名称" in s))),
     ("发票", lambda s: any(k in s for k in ("票据代码", "收费票据", "电子票据", "医疗收费", "发票"))),
     # 020 反馈：长期/临时医嘱单（带住院号、床号，要排在住院病历前面）
     # 出院记录里也有「出院医嘱」，所以只认「长期医嘱/临时医嘱」字样，且不是出院记录
@@ -95,7 +99,7 @@ _UNITS = ("mg", "ml", "g*", "片", "粒", "支", "盒", "瓶", "袋", "次", "�
 def _looks_like_list(s):
     money = len(re.findall(r"\d+\.\d{2}(?!\d)", s))
     units = sum(s.lower().count(u) for u in _UNITS)
-    return money >= 8 and units >= 4
+    return money >= 4 and units >= 2   # 065：付款小票只有几行，原来要 8 个金额太严
 
 
 # 医疗收费票据上的费用大类（用户 2026-12-01：没清单的案子，至少从发票看钱花在哪类上）
@@ -140,8 +144,11 @@ def invoice_fields(text):
     m = re.search(r"[（(]小写[)）][:：]?[¥￥]?(\d[\d,]*\.\d{2})", s)
     if m:
         out["金额合计"] = float(m.group(1).replace(",", ""))
-    if hospital(s):
-        out["医院"] = hospital(s)
+    names = hospitals(s)
+    if names:
+        out["医院"] = names[0]
+    if len(names) > 1:
+        out["医院候选"] = names
     items = fee_items(text)
     if items:
         out["费用构成"] = items
@@ -151,9 +158,41 @@ def invoice_fields(text):
     return out
 
 
+_ORG = r"[\u4e00-\u9fff]{2,20}?(?:社区卫生服务中心|卫生服务中心|卫生服务站|疾病预防控制中心|疾控中心|医院|卫生院|卫生室|诊所|医疗中心|门诊部|保健院)"
+
+
+_ORG_NOISE = ("票据", "发票", "收款单位", "单位", "名称", "机构", "收费", "备注", "章")
+
+
+def hospitals(text):
+    """票面上所有医疗机构名（去重）。收款单位（章）后面那个排第一。
+    065：用户批文「治疗医院边上还有一个医院名称」——一张票上常有两个名字，原来只取第一个，对不上就判不一致。"""
+    s = _flat(text)
+    out = []
+
+    def keep(name):
+        for noise in _ORG_NOISE:   # 没标点隔开时会把前面的标题字连进来，如「医疗收费票据某县医院」
+            if noise in name:
+                name = name.split(noise)[-1]
+        if len(name) >= 4 and name not in out:
+            out.append(name)
+
+    m = re.search(r"收款单位[（(]?章?[)）]?[:：]?(" + _ORG + ")", s)
+    if m:
+        keep(m.group(1))
+    for m in re.finditer("(" + _ORG + ")", s):
+        keep(m.group(1))
+    return out
+
+
 def hospital(text):
-    m = re.search(r"([\u4e00-\u9fff]{2,20}?(?:医院|卫生院|诊所|医疗中心))", _flat(text))
-    return m.group(1) if m else ""
+    names = hospitals(text)
+    return names[0] if names else ""
+
+
+def rabies(text):
+    """猫抓狗咬：打狂犬疫苗或免疫球蛋白（用户 2026-12-03：这类必定是意外，材料有就行）。"""
+    return bool(re.search(r"狂犬|免疫球蛋白", _flat(text)))
 
 
 def accident_cause(text):
@@ -168,7 +207,9 @@ def accident_cause(text):
 
 def grandchild_on_hukou(text):
     """户口本被保人页写的是孙子/孙女/外孙这一辈：按理要出生证明，实际补情况说明。"""
-    return bool(re.search(r"(外?孙子|外?孙女|孙媳|外孙)", _flat(text)))
+    s = _flat(text)
+    # 065：「与户主关系」那一栏常常只认出一个「孙」字
+    return bool(re.search(r"(外?孙子|外?孙女|孙媳|外孙)", s) or re.search(r"户主关系[:：]?外?孙", s))
 
 
 def page_marker(text):
@@ -208,6 +249,13 @@ def selftest():
         ("分割单", classify("医疗费用报销分割单 已报销金额 剩余金额") == "分割单"),
         ("病历里的受伤经过", accident_cause("患者于2小时前骑电动车与汽车相撞") == "交通" and accident_cause("不慎摔伤右腕") == "意外" and accident_cause("反复腰痛3年加重1周") == ""),
         ("户口本孙辈", grandchild_on_hukou("户主或与户主关系 孙女") and not grandchild_on_hukou("户主或与户主关系 长女")),
+        ("户口本关系栏只认出一个孙字", grandchild_on_hukou("户主或与户主关系 孙") and not grandchild_on_hukou("户主或与户主关系 子")),
+        ("一张票两个医院名都留着", invoice_fields("医疗收费票据 某县第六人民医院 门诊 西药费 10.00 收款单位(章)：某县中医院").get("医院候选") == ["某县中医院", "某县第六人民医院"]),
+        ("卫生室/社区中心也认", hospital("收款单位：某村卫生室") == "某村卫生室" and hospital("某区某街道社区卫生服务中心 收费") == "某区某街道社区卫生服务中心"),
+        ("狂犬/免疫球蛋白", rabies("人用狂犬病疫苗 1 支") and rabies("狂犬病人免疫球蛋白") and not rabies("破伤风")),
+        ("电子票据明细页当清单", classify("医疗收费电子票据 项目名称 规格 数量 单价 金额 头孢 1盒 12.00") == "费用清单"),
+        ("缴费明细小票当清单", classify("门诊缴费明细 挂号费 1.00 狂犬疫苗 98.00 合计 99.00") == "费用清单"),
+        ("付款小票几行也算清单", classify("阿莫西林 0.25g*24粒 1盒 15.00 15.00 布洛芬 0.2g*20片 1盒 8.60 8.60") == "费用清单"),
     ]
     passed = 0
     for name, ok in checks:

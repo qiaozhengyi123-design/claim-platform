@@ -65,13 +65,15 @@ def fetch(url, timeout=30):
         return resp.read()
 
 
-def ocr_page(engine, data, side=None):
-    """返回（文字行, 平均可信度）。side：缩到的长边像素，默认 MAX_SIDE。"""
+def ocr_page(engine, data, side=None, rotate=None):
+    """返回（文字行, 平均可信度）。side：缩到的长边像素，默认 MAX_SIDE。rotate：0/1/2 = 顺时针 90/180/逆时针 90。"""
     import cv2
     import numpy as np
     img = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
     if img is None:
         return [], 0.0
+    if rotate is not None:
+        img = cv2.rotate(img, (cv2.ROTATE_90_CLOCKWISE, cv2.ROTATE_180, cv2.ROTATE_90_COUNTERCLOCKWISE)[rotate])
     h, w = img.shape[:2]
     scale = (side or MAX_SIDE) / max(h, w)
     if scale < 1:
@@ -111,6 +113,8 @@ def page_record(index, cat, lines, score):
         rec["事故经过"] = 单据规则.accident_cause(text)
     if kind == "户口本":
         rec["孙辈"] = 单据规则.grandchild_on_hukou(text)
+    if 单据规则.rabies(text):
+        rec["狂犬"] = True   # 065：打狂犬疫苗/免疫球蛋白 = 猫抓狗咬 = 意外
     return {"序号": index, "类别": cat, "图片": "单据-%02d.jpg" % index, "可信度": round(score, 3), "识别": rec}
 
 
@@ -202,6 +206,7 @@ def invoices_from(pages):
         if r.get("类型") != "发票":
             continue
         rows.append({"序号": len(rows) + 1, "发票号码": r.get("发票号码", ""), "收款单位": r.get("医院", ""),
+                     "收款单位候选": r.get("医院候选", []), "狂犬": bool(r.get("狂犬")),
                      "金额合计": r.get("金额合计", 0), "现金支付": r.get("现金支付", 0),
                      "个人账户支付": r.get("个人账户支付", 0), "统筹支付": r.get("统筹支付", 0),
                      "住院": bool(r.get("住院")), "费用构成": r.get("费用构成", {}), "明细": r.get("明细", []), "来源图片": p["图片"],
@@ -225,6 +230,20 @@ def run_docs(engine, bundle, out_dir, host, case_no, extra_pages=()):
             # 017 反馈平均 14 秒/页、慢的 20 秒：病历/报告只要认类型和关键词，缩到 1024；费用类要抠金额，保持 1280
             lines, score = ocr_page(engine, data, MAX_SIDE if "费用" in cat else DOC_SIDE)
             rec = page_record(index, cat, lines, score)
+            if rec["识别"].get("类型") == "发票" and not rec["识别"].get("医院"):
+                # 065：用户批文「发票摆正以后左下角是第六人民医院」——横着拍的票认不出医院，转三个方向再认一次，取认出医院的那次
+                for turn in (0, 2, 1):
+                    l2, s2 = ocr_page(engine, data, MAX_SIDE, rotate=turn)
+                    r2 = page_record(index, cat, l2, s2)
+                    names = 单据规则.hospitals("\n".join(l2))
+                    if names:
+                        rec["识别"]["医院"] = names[0]
+                        if len(names) > 1:
+                            rec["识别"]["医院候选"] = names
+                        rec["识别"]["医院来源"] = "转向后认出"
+                        for k, v in r2["识别"].items():   # 转正后认出的金额/号码，原来没认到的补上
+                            rec["识别"].setdefault(k, v)
+                        break
             if rec["识别"].get("类型") == "发票" or "费用" in cat:
                 apply_qr(rec["识别"], qr_decode(data))
             pages.append(rec)

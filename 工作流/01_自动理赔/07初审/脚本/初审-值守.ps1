@@ -17,6 +17,18 @@ $max = if ($c.max) { [int]$c.max } else { 5 }
 $inbox = if ($c.ledgerInbox) { [string]$c.ledgerInbox } else { Join-Path ([Environment]::GetFolderPath('Desktop')) '智能体平台总工作区\台账收件' }
 $register = ($c.register -ne $false)
 
+# 065：登记台账的「案件类型」跟初审判断走（R1 按发票自费算出的简易/普通，用户 2026-12-03）；判不出来才用初审页上显示的
+function LedgerLines($no, $f) {
+    $type = [string]$f.'案件类型'
+    try {
+        $res = Get-Content -LiteralPath (Join-Path $Base "原始\案件-$no\对比结果.json") -Raw -Encoding UTF8 | ConvertFrom-Json
+        $r1 = @($res.'规则' | Where-Object { $_.'编号' -eq 'R1' -and $_.'案件类型' })[0]
+        if ($r1 -and ([string]$r1.'案件类型') -match '(普通|简易)') { $type = $Matches[1] }
+    } catch {}
+    $vals = [ordered]@{ '立案号' = $f.'立案号'; '出险人' = $f.'出险人'; '出险地点' = $f.'出险地点'; '理赔类型' = $f.'理赔类型'; '案件类型' = $type; '投保人' = $f.'投保人'; '业务员' = $f.'业务员' }
+    return @('CLAIM_ASSISTANT_V1') + @($vals.Keys | ForEach-Object { "$_=" + ([string]$vals[$_] -replace '\s', '') })
+}
+
 # 064：计划任务每分钟叫一次。没人点「立即跑一轮」（平台放的标记）、离上次开跑又不到间隔，就直接退出
 $Flag = Join-Path $Root '数据\立即跑一轮-初审.flag'
 $Stamp = Join-Path $Root '数据\自动初审-上次开跑.txt'
@@ -69,7 +81,7 @@ try {
                 if (@($lj.missing).Count -gt 0) { $item.ledger = '采集漏了 ' + (@($lj.missing) -join '、') + '（重采一次还缺），没登记' }
                 else {
                     $f = $lj.fields
-                    $lines = @('CLAIM_ASSISTANT_V1') + (@('立案号', '出险人', '出险地点', '理赔类型', '案件类型', '投保人', '业务员') | ForEach-Object { "$_=" + ([string]$f.$_ -replace '\s', '') })
+                    $lines = LedgerLines $no $f
                     New-Item -ItemType Directory -Force -Path $inbox | Out-Null
                     [IO.File]::WriteAllText((Join-Path $inbox "$no.txt"), ($lines -join "`r`n"), (New-Object System.Text.UTF8Encoding($false)))
                     $sentMap[$no] = (Get-Date -Format s)
@@ -113,7 +125,7 @@ try {
                 try { $lj = Get-Content -LiteralPath $_.FullName -Raw -Encoding UTF8 | ConvertFrom-Json } catch { return }
                 if (@($lj.missing).Count -gt 0) { return }
                 $f = $lj.fields
-                $lines = @('CLAIM_ASSISTANT_V1') + (@('立案号', '出险人', '出险地点', '理赔类型', '案件类型', '投保人', '业务员') | ForEach-Object { "$_=" + ([string]$f.$_ -replace '\s', '') })
+                $lines = LedgerLines $no $f
                 New-Item -ItemType Directory -Force -Path $inbox | Out-Null
                 [IO.File]::WriteAllText((Join-Path $inbox "$no.txt"), ($lines -join "`r`n"), (New-Object System.Text.UTF8Encoding($false)))
                 $sentMap[$no] = (Get-Date -Format s)
