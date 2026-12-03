@@ -9548,6 +9548,93 @@ function chushenImageText(d, caseNo, file) {
       reviewSave(caseNo, { ...rv, images });
     });
 }
+// 068：重审——用新规则把批过的件再审一遍，看批注改进有没有见效。
+// 每件两步：①影像识别.py --redo 用本机已存图片重认（不联网、不碰内网）②本地重算。后台排队一件件来，不卡平台。
+const REREVIEW_FILE = path.join(DATA, '批注对照.json');
+const rereview = { running: false, queue: [], current: '', done: 0, total: 0, startedAt: '', mode: 'full', errors: [] };
+function rereviewStart(cases, mode) {
+  const add = cases.filter((c) => c && !rereview.queue.includes(c) && c !== rereview.current);
+  rereview.queue.push(...add);
+  if (!rereview.running) {
+    Object.assign(rereview, { running: true, done: 0, total: rereview.queue.length, startedAt: nowIso(), mode: mode === 'quick' ? 'quick' : 'full', errors: [] });
+    rereviewLoop();
+  } else rereview.total += add.length;
+  return add.length;
+}
+async function rereviewLoop() {
+  while (rereview.queue.length) {
+    const caseNo = rereview.queue.shift();
+    rereview.current = caseNo;
+    const d = chushenCaseDirs().find((x) => x.caseNo === caseNo);
+    try {
+      if (!d) throw new Error('找不到案件目录');
+      if (rereview.mode === 'full') {
+        const ocrPy = ['C:\\Users\\qzy\\Tools\\rapidocr\\Scripts\\python.exe'].find((x) => fs.existsSync(x)) || findPythonPath();
+        const script = path.join(ROOT, '工作流', '01_自动理赔', '07初审', '脚本', '影像识别.py');
+        const r = await new Promise((resolve) => require('child_process').execFile(ocrPy, [script, '--redo', d.dir],
+          { timeout: 30 * 60000, windowsHide: true, encoding: 'utf8', maxBuffer: 4 * 1024 * 1024, env: { ...process.env, PYTHONIOENCODING: 'utf-8' } },
+          (err, out, errOut) => resolve({ ok: !err, text: String(out || '') + String(errOut || '') })));
+        if (!r.ok && !/NO_DOC_FILE/.test(r.text)) rereview.errors.push(`尾号${caseNo.slice(-4)} 重认图没成：${r.text.trim().slice(-120)}`);
+      }
+      const c = chushenRecompute(d);
+      if (!c.ok) rereview.errors.push(`尾号${caseNo.slice(-4)} ${c.error}`);
+      const all = readJson(REREVIEW_FILE, {});
+      all[caseNo] = rereviewCompare(caseNo, d);
+      writeJson(REREVIEW_FILE, all);
+    } catch (e) { rereview.errors.push(`尾号${caseNo.slice(-4)} ${e.message || e}`); }
+    rereview.done++;
+  }
+  rereview.running = false;
+  rereview.current = '';
+  rereviewExport();
+  const sum = rereviewSummary();
+  feishuToSelf(`🔁 重审完了 ${rereview.done} 件：你标过的规则 ${sum.rulesFixed}/${sum.rules} 条现在对了，你改过的图 ${sum.imgsFixed}/${sum.imgs} 张现在认对了。` + (rereview.errors.length ? `${rereview.errors.length} 件出了问题。` : '') + '详细在工作台「自动初审」→「批注对照」。');
+}
+// 你当时说的话里带这些字，说明你要它卡严（不该通过）；其余默认你是说「应该通过」
+const EXPECT_STRICT = /不行|不能通过|没法证明|无法证明|证明不了|严查|要卡|该命中|该补件|太松/;
+function rereviewCompare(caseNo, d) {
+  const rv = reviewAll()[caseNo] || {};
+  const res = readJson(d.file, {});
+  const now = new Map((res.规则 || []).map((r) => [r.编号, r]));
+  const rules = (rv.wrong || []).map((w) => {
+    const cur = now.get(w.code);
+    const strict = EXPECT_STRICT.test(w.mine || '');
+    let result;
+    if (!cur) result = w.code === 'R2' ? '已按你说的删掉这条' : '这条现在不出了';
+    else if (strict ? cur.状态 !== '通过' : cur.状态 === '通过') result = '改对了';
+    else if (cur.状态 === w.machine) result = '没变';
+    else result = '变了，看一眼';
+    return { code: w.code, label: w.label, machine: w.machine, mine: w.mine || '', now: cur ? cur.状态 : '（不出了）', nowNote: cur ? String(cur.说明 || '').slice(0, 120) : '', result };
+  });
+  const doc = readJson(path.join(d.dir, `单据识别-${caseNo}.json`), {});
+  const pageType = new Map(((doc.逐页) || []).map((p) => [p.图片, (p.识别 || {}).类型 || '未识别']));
+  const imgs = (rv.images || []).filter((x) => x.mine && x.mine !== x.machine).map((x) => {
+    const nowType = pageType.get(x.file) || '（找不到这张）';
+    return { file: x.file, name: x.name || '', machine: x.machine, mine: x.mine, now: nowType, result: nowType === x.mine ? '现在认对了' : '还认错' };
+  });
+  return { case: caseNo, at: nowIso(), verdict: rv.verdict || '', level: res.结论级别 || '', rules, imgs };
+}
+function rereviewSummary() {
+  const all = Object.values(readJson(REREVIEW_FILE, {}));
+  const rules = all.flatMap((x) => x.rules || []);
+  const imgs = all.flatMap((x) => x.imgs || []);
+  const fixed = (r) => r.result === '改对了' || /删掉/.test(r.result);
+  return { cases: all.length, rules: rules.length, rulesFixed: rules.filter(fixed).length, rulesSame: rules.filter((r) => r.result === '没变').length,
+    imgs: imgs.length, imgsFixed: imgs.filter((x) => x.result === '现在认对了').length };
+}
+function rereviewExport() {
+  // 推给 Claude 的版本不带你写的批注原文（可能有人名），只有尾号、规则号、前后状态、改没改对
+  try {
+    const all = Object.values(readJson(REREVIEW_FILE, {}));
+    const day = new Date().toISOString().slice(0, 10);
+    writeJson(path.join(REVIEW_SHARE_DIR, `批注对照-${day}.json`), {
+      时间: nowIso(), 汇总: rereviewSummary(), 出错: rereview.errors.map((e) => e.replace(/LA\d+/g, 'LA…')),
+      逐件: all.map((x) => ({ 尾号: x.case.slice(-4), 结论级别: x.level, 规则: x.rules.map((r) => ({ 编号: r.code, 当时: r.machine, 现在: r.now, 结果: r.result, 要严: EXPECT_STRICT.test(r.mine) })),
+        图片: x.imgs.map((i) => ({ 图片: i.file, 当时机器: i.machine, 你改成: i.mine, 现在机器: i.now, 结果: i.result })) })),
+    });
+    reviewPushSoon();
+  } catch (e) { /* 导出失败不影响 */ }
+}
 // 工作台布局：顺序、移出、改名（只是工作台上的入口；流程本身在工作流库里）
 const DESK_FILE = path.join(DATA, '工作台.json');
 function deskLayout() { const v = readJson(DESK_FILE, {}); return { order: v.order || [], hidden: v.hidden || [], shown: v.shown || [], names: v.names || {} }; }
@@ -10888,6 +10975,19 @@ const server = http.createServer(async (req, res) => {
       reviewSave(caseNo, { verdict: body.verdict === 'wrong' ? 'wrong' : 'right', wrong: Array.isArray(body.wrong) ? body.wrong.slice(0, 50) : [], note: String(body.note || '').slice(0, 2000),
         images: (reviewAll()[caseNo] || {}).images || [] });   // 066：图片类型更正另存，别被整件批阅覆盖掉
       return sendJson(res, 200, { ok: true });
+    }
+    if (pathname === '/api/chushen/rereview' && req.method === 'GET') {
+      const all = readJson(REREVIEW_FILE, {});
+      return sendJson(res, 200, { ok: true, state: { ...rereview, queue: rereview.queue.length }, summary: rereviewSummary(),
+        cases: Object.values(all).sort((a, b) => String(b.case).localeCompare(String(a.case))) });
+    }
+    if (pathname === '/api/chushen/rereview' && req.method === 'POST') {
+      const body = await readBody(req);
+      let cases = Array.isArray(body.cases) ? body.cases.map(String) : [];
+      if (body.allReviewed) cases = Object.keys(reviewAll()).filter((c) => chushenCaseDirs().some((d) => d.caseNo === c));
+      if (!cases.length) return sendJson(res, 400, { ok: false, error: '没有批过的件可以重审' });
+      const n = rereviewStart(cases, body.mode);
+      return sendJson(res, 200, { ok: true, added: n, msg: `已排上 ${n} 件重审` + (rereview.mode === 'full' ? '（重认图，一件几分钟，跑完飞书告诉你）' : '（只重算，很快）') });
     }
     if (pathname === '/api/review/image' && req.method === 'POST') {
       const body = await readBody(req);

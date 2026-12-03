@@ -1,7 +1,7 @@
 {
-  "last_task_id": "067",
-  "next_task_file": "与Claude/任务单/067-批注第二轮.json",
-  "status": "067 等 DSH 应用、11 件 --redo 重认 + -CompareOnly 对照",
+  "last_task_id": "068",
+  "next_task_file": "与Claude/任务单/068-重审与批注对照.json",
+  "status": "067+068 等 DSH 一起应用；批注对照跑一遍看改进",
   "need_new_session": false,
-  "updated_at": "2026-12-03T20:30:00+07:00"
+  "updated_at": "2026-12-03T21:10:00+07:00"
 }

@@ -1239,7 +1239,7 @@
     box.classList.remove('hidden');
     const actions = wf.kind === 'autopay'
       ? `<button class="button primary" data-act="run">立即跑一次</button>`
-      : wf.kind === 'chushen' ? `<button class="button primary" data-act="csrun">立即跑一轮</button><button class="button" data-act="csclear" title="把列表里现在这些件都清掉（不删结果，点「显示已批阅/已清」还能看到）">清空列表</button><button class="button ghost" data-act="csall"></button>`
+      : wf.kind === 'chushen' ? `<button class="button primary" data-act="csrun">立即跑一轮</button><button class="button" data-act="csclear" title="把列表里现在这些件都清掉（不删结果，点「显示已批阅/已清」还能看到）">清空列表</button><button class="button ghost" data-act="csall"></button><button class="button" data-act="cscmp" title="把你批过的件用新规则再审一遍，看你标的问题改好没有">批注对照</button>`
       : wf.kind === 'flow' ? `<button class="button" data-act="edit">打开流程</button>` : '';
     box.innerHTML = `<header class="wf-head" title="再点一下收起，回到工作流列表">
         <span class="wf-back">${icon('arrow-right', 16)}</span>
@@ -1279,6 +1279,7 @@
             toast(`已清掉 ${keys.length} 件`); await load();
           }
           if (act === 'csall') { showAll = !showAll; await load(); }
+          if (act === 'cscmp') openRereview();
           if (act === 'edit') openFlow(wf.id);
         } catch (error) { toast(error.message); }
       };
@@ -1376,6 +1377,45 @@
     draw();
   }
 
+  // 068：批注对照——你批过的件用新规则再审一遍，对着你当时的批注看改好没有
+  let rereviewTimer = null;
+  async function openRereview() {
+    clearTimeout(rereviewTimer);
+    let r;
+    try { r = await api('/api/chushen/rereview'); } catch (e) { toast(e.message); return; }
+    const st = r.state, sm = r.summary;
+    const tone = (res) => (/改对了|删掉|认对了/.test(res) ? 'ok' : res === '没变' || res === '还认错' ? 'bad' : 'warn');
+    const rows = (r.cases || []).map((c) => `<section class="dt-sec">
+        <h3>${escapeHtml(c.case)}<span>${escapeHtml(c.level || '')} · ${c.verdict === 'wrong' ? '你当时批：结论不对' : c.verdict === 'right' ? '你当时批：结论对' : ''}</span></h3>
+        ${(c.rules || []).map((x) => `<div class="dt-row tone-${tone(x.result)}"><span class="wf-dot"></span>
+          <div><strong>${escapeHtml(x.label || x.code)}</strong><p>当时机器：${escapeHtml(x.machine || '')} → 现在：${escapeHtml(x.now)}　你说：${escapeHtml(x.mine)}</p>${x.nowNote ? `<p class="dt-sub">${escapeHtml(x.nowNote)}</p>` : ''}</div>
+          <span class="wf-chip tone-${tone(x.result)}">${escapeHtml(x.result)}</span></div>`).join('')}
+        ${(c.imgs || []).map((x) => `<div class="dt-row tone-${tone(x.result)}"><span class="wf-dot"></span>
+          <div><strong>图 ${escapeHtml(x.file)}${x.name ? '（' + escapeHtml(x.name) + '）' : ''}</strong><p>当时机器认成 ${escapeHtml(x.machine)}，你改成 ${escapeHtml(x.mine)}，现在机器认成 ${escapeHtml(x.now)}</p></div>
+          <span class="wf-chip tone-${tone(x.result)}">${escapeHtml(x.result)}</span></div>`).join('')}
+        ${!(c.rules || []).length && !(c.imgs || []).length ? '<p class="dt-none">这件你没标判错的规则、也没改图</p>' : ''}
+      </section>`).join('');
+    openModal(`<div class="modal-head"><h2>批注对照</h2><button class="modal-close" data-close>×</button></div>
+      <div class="dt">
+        <div class="rv-bar">
+          ${st.running ? `<span>正在重审 ${st.done}/${st.total}：${escapeHtml(st.current || '')}（${st.mode === 'full' ? '重认图，一件几分钟' : '只重算'}）</span>`
+            : `<button class="button small primary" id="rrFull" title="用本机存的图片按新规则重认、再重算；不碰内网；一件几分钟，跑完飞书告诉你">重审全部批过的件</button>
+               <button class="button small" id="rrQuick" title="不重认图，只按新规则重算，几秒一件">只重算（快）</button>`}
+          <span class="rv-tip">你标过的规则：${sm.rulesFixed}/${sm.rules} 条现在对了，${sm.rulesSame} 条没变；你改过的图：${sm.imgsFixed}/${sm.imgs} 张现在认对了</span>
+        </div>
+        ${(st.errors || []).length ? `<p class="dt-conc">出问题的：${escapeHtml(st.errors.join('；'))}</p>` : ''}
+        ${rows || '<p class="dt-none">还没重审过。点上面的按钮开始。</p>'}
+      </div>`, 'modal-wide');
+    const go = async (mode) => {
+      try { const x = await api('/api/chushen/rereview', { method: 'POST', body: JSON.stringify({ allReviewed: true, mode }) }); toast(x.msg); openRereview(); }
+      catch (e) { toast(e.message); }
+    };
+    const f = $('#rrFull'), q = $('#rrQuick');
+    if (f) f.onclick = () => go('full');
+    if (q) q.onclick = () => go('quick');
+    if (st.running) rereviewTimer = setTimeout(() => { if ($('#modalBox') && $('#modalBox').textContent.includes('批注对照')) openRereview(); }, 8000);
+  }
+
   async function openDeskDetail(wf, key) {
     let d;
     try { d = (await api(`/api/desk/detail?id=${encodeURIComponent(wf.id)}&key=${encodeURIComponent(key)}`)).detail; } catch (error) { toast(error.message); return; }
@@ -1411,6 +1451,7 @@
           <button class="button small ${d.review && d.review.verdict === 'wrong' ? 'danger-btn' : ''}" data-rv="wrong">结论不对</button>
           <span class="rv-tip">先点判错的规则、改认错的图，最后点「结论对 / 结论不对」，这件就关掉回列表</span>
           <textarea id="rvNote" rows="1" placeholder="补充一句（可不填）">${escapeHtml((d.review && d.review.note) || '')}</textarea>
+          <button class="button small" id="rvRedo" title="用本机存的图片按新规则重认、重判这一件（不碰内网），几分钟">用新规则重审</button>
         </div>` : ''}
         <div class="dt-top"><span class="wf-chip big">${escapeHtml(d.level || '')}</span>${counts}</div>
         ${d.conclusion ? `<p class="dt-conc">${escapeHtml(d.conclusion)}</p>` : ''}
@@ -1444,6 +1485,11 @@
       } catch (e) { toast(e.message); }
     };
     $$('[data-rv]', box).forEach((b) => { b.onclick = () => save(b.dataset.rv, true); });
+    const redoBtn = $('#rvRedo', box);
+    if (redoBtn) redoBtn.onclick = async () => {
+      try { const r = await api('/api/chushen/rereview', { method: 'POST', body: JSON.stringify({ cases: [d.title], mode: 'full' }) }); toast(r.msg + '；好了在「批注对照」里看'); }
+      catch (e) { toast(e.message); }
+    };
     // 066：图片类型认错了，下拉改成对的 → 存更正、按本地数据重判这一件、刷新详情
     // 每张图两行：类型（下拉）+ 名称（自己写，如「门诊清单第1页」）。改类型会重判这一件；只写名称不用重判
     const sendImg = async (file, retype) => {
