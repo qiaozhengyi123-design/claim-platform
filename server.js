@@ -9261,6 +9261,16 @@ const CHUSHEN_CFG_FILE = path.join(DATA, '自动初审.json');
 const CHUSHEN_LOG_FILE = path.join(DATA, '自动初审记录.json');
 const LEDGER_SENT_FILE = path.join(DATA, '台账登记-已发.json');
 function chushenConfig() { return { enabled: false, intervalMin: 10, max: 5, register: true, ...readJson(CHUSHEN_CFG_FILE, {}) }; }
+// 057：叫计划任务马上跑一轮。schtasks 输出是 GBK，原来按 UTF-8 读成乱码；找不到任务时说人话
+function schtasksRun(name) {
+  const r = require('child_process').spawnSync('schtasks', ['/Run', '/TN', name], { windowsHide: true });
+  if (r.status === 0) return { ok: true };
+  let text = '';
+  try { text = new TextDecoder('gbk').decode(Buffer.concat([r.stdout || Buffer.alloc(0), r.stderr || Buffer.alloc(0)])); } catch (e) { text = String(r.stdout || '') + String(r.stderr || ''); }
+  text = text.trim() || String(r.error || '');
+  if (/找不到|cannot find|does not exist/i.test(text)) return { ok: false, error: `计划任务「${name}」没注册（可能被删了或电脑重装过）：让 DSH 重新跑对应的「注册…计划任务.ps1」` };
+  return { ok: false, error: `计划任务「${name}」叫不起来：${text.slice(0, 120)}` };
+}
 // 自动填表（042）：平台一开就把填表 exe 拉起来（最小化），挂了再拉；收件夹里的整包卡住就飞书提醒
 const FILLER_CFG = path.join(DATA, '自动填表.json');
 const FILLER_EXE_NAME = 'CaseClipboardAssistant.exe';
@@ -10839,8 +10849,8 @@ const server = http.createServer(async (req, res) => {
     if (pathname === '/api/autopay/run' && req.method === 'POST') {
       if (autopayConfig().runner === 'platform') { autopayRunOnce('手动'); return sendJson(res, 200, { ok: true }); }
       // 叫计划任务马上跑一轮（计划任务在系统里跑，不受平台沙箱影响）
-      const r = require('child_process').spawnSync('schtasks', ['/Run', '/TN', '理赔-资料确认值守'], { encoding: 'utf8', windowsHide: true });
-      return r.status === 0 ? sendJson(res, 200, { ok: true }) : sendJson(res, 500, { ok: false, error: '计划任务没注册或叫不起来：' + String(r.stdout || r.stderr || r.error || '').trim().slice(0, 120) });
+      const r = schtasksRun('理赔-资料确认值守');
+      return r.ok ? sendJson(res, 200, { ok: true }) : sendJson(res, 500, { ok: false, error: r.error });
     }
 
     // —— 飞书机器人模块 ——
@@ -10885,8 +10895,8 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, { ok: true, enabled: chushenConfig().enabled });
     }
     if (pathname === '/api/chushen/run' && req.method === 'POST') {
-      const r = require('child_process').spawnSync('schtasks', ['/Run', '/TN', '理赔-初审值守'], { encoding: 'utf8', windowsHide: true });
-      return r.status === 0 ? sendJson(res, 200, { ok: true }) : sendJson(res, 500, { ok: false, error: '计划任务没注册或叫不起来：' + String(r.stdout || r.stderr || r.error || '').trim().slice(0, 120) });
+      const r = schtasksRun('理赔-初审值守');
+      return r.ok ? sendJson(res, 200, { ok: true }) : sendJson(res, 500, { ok: false, error: r.error });
     }
     if (pathname === '/api/chushen/report' && req.method === 'POST') {
       chushenHandleReport(await readBody(req));
