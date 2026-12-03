@@ -18,6 +18,15 @@ ElseIf rc = 0 Then
     If wmi.ExecQuery("SELECT * FROM Win32_Process WHERE Name='自动理赔平台.exe'").Count > 0 Then Exit For
   Next
   If tries > 3 Then
-    sh.Popup "平台窗口程序连试三次都没起来（后台服务是好的）。请把这句话和 数据\启动日志.txt 最后几行发给维护的人。", 0, "自动理赔搭建平台", 48
+    ' 059：窗口程序起不来就用 Edge 的「应用窗口」打开平台（没有地址栏，和原窗口差不多），保证能用
+    edge = ""
+    For Each c In Array(sh.ExpandEnvironmentStrings("%ProgramFiles(x86)%") & "\Microsoft\Edge\Application\msedge.exe", sh.ExpandEnvironmentStrings("%ProgramFiles%") & "\Microsoft\Edge\Application\msedge.exe")
+      If edge = "" And fso.FileExists(c) Then edge = c
+    Next
+    If edge <> "" Then
+      sh.Run """" & edge & """ --app=http://127.0.0.1:8772/", 1, False
+    Else
+      sh.Popup "平台窗口程序连试三次都没起来（后台服务是好的）。请用浏览器打开 http://127.0.0.1:8772 ，并把 数据\启动日志.txt 最后几行发给维护的人。", 0, "自动理赔搭建平台", 48
+    End If
   End If
 End If

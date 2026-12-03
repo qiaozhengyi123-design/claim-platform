@@ -15,6 +15,8 @@ function Pop($msg) { $null = $sh.Popup($msg, 0, '自动理赔搭建平台', 48) 
 function L($m) { try { Add-Content $Log2 ('[启动平台 ' + (Get-Date -Format 'HH:mm:ss') + '] ' + $m) -Encoding UTF8 } catch {} }
 New-Item -ItemType Directory -Force -Path (Split-Path $Log) | Out-Null
 L '---- 双击快捷方式'
+# 059：WebView2 数据目录缺了窗口程序一打开就崩（clr.dll 0xC0000005，DSH 查到的），开窗前先建好
+foreach ($d in @((Join-Path $env:LOCALAPPDATA 'Microsoft\EdgeWebView'), (Join-Path $Root '数据\WebView2'))) { try { New-Item -ItemType Directory -Force -Path $d | Out-Null } catch { L ('建目录失败：' + $d) } }
 function Up { try { $c = New-Object Net.Sockets.TcpClient; $ok = $c.ConnectAsync('127.0.0.1', $Port).Wait(800) -and $c.Connected; $c.Close(); $ok } catch { $false } }
 function KillPort {
     $pids = (netstat -ano | Select-String "LISTENING" | Select-String ":$Port\s") | ForEach-Object { ($_ -split '\s+')[-1] } | Sort-Object -Unique
