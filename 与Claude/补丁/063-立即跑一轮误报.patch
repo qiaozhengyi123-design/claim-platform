@@ -1,0 +1,64 @@
+From 4a4a630e16d17568a102e769db014342f40f0e5c Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Thu, 3 Dec 2026 14:14:36 +0700
+Subject: [PATCH] =?UTF-8?q?063=20=E3=80=8C=E7=AB=8B=E5=8D=B3=E8=B7=91?=
+ =?UTF-8?q?=E4=B8=80=E8=BD=AE=E3=80=8D=E8=AF=AF=E6=8A=A5=E6=B2=A1=E6=B3=A8?=
+ =?UTF-8?q?=E5=86=8C=EF=BC=9A=E7=9B=B4=E6=8E=A5=E8=B0=83=20schtasks.exe?=
+ =?UTF-8?q?=EF=BC=8CQuery=20=E7=A1=AE=E8=AE=A4=E6=89=8D=E8=AF=B4=E6=B2=A1?=
+ =?UTF-8?q?=E6=B3=A8=E5=86=8C=EF=BC=8C=E5=A4=B1=E8=B4=A5=E5=8E=9F=E6=96=87?=
+ =?UTF-8?q?=E5=86=99=E6=97=A5=E5=BF=97?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01AHKv93zq9pDsDJb5uEJeFV
+---
+ server.js | 28 ++++++++++++++++++----------
+ 1 file changed, 18 insertions(+), 10 deletions(-)
+
+diff --git a/server.js b/server.js
+index 9f54525..7596af3 100644
+--- a/server.js
++++ b/server.js
+@@ -9264,19 +9264,27 @@ function chushenConfig() { return { enabled: false, intervalMin: 10, max: 5, reg
+ // 057：叫计划任务马上跑一轮。schtasks 输出是 GBK，原来按 UTF-8 读成乱码；找不到任务时说人话
+ // 2026-12-03：schtasks 是 ANSI 程序，Node 直接传中文任务名会乱码（报「系统找不到指定的路径」）。
+ // 改成通过 PowerShell 传，PowerShell 处理中文命令行正常。
+-function schtasksRun(name) {
++// 063：任务名已是英文，直接调 System32\schtasks.exe（不再经 PowerShell 中转）；
++// 「系统找不到指定的路径」不等于没注册——先 /Query 确认真没有才说没注册；每次失败的原始输出写 数据\计划任务调用日志.txt
++function schtasksExec(args) {
+   const { spawnSync } = require('child_process');
+-  const ps = `schtasks /Run /TN '${String(name).replace(/'/g, "''")}'`;
+-  const r = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], { windowsHide: true });
+-  if (r.status === 0) return { ok: true };
++  const exe = path.join(process.env.SystemRoot || process.env.windir || 'C:\\Windows', 'System32', 'schtasks.exe');
++  const r = spawnSync(exe, args, { windowsHide: true, cwd: process.env.SystemRoot || 'C:\\Windows', env: process.env });
+   let text = '';
++  try { text = new TextDecoder('gbk').decode(Buffer.concat([r.stdout || Buffer.alloc(0), r.stderr || Buffer.alloc(0)])); }
++  catch (e) { text = String(r.stdout || '') + String(r.stderr || ''); }
++  return { status: r.status, text: (text.trim() || String(r.error || '')).trim(), exe };
++}
++function schtasksRun(name) {
++  const run = schtasksExec(['/Run', '/TN', String(name)]);
++  if (run.status === 0) return { ok: true };
++  const query = schtasksExec(['/Query', '/TN', String(name)]);
+   try {
+-    const buf = Buffer.concat([r.stdout || Buffer.alloc(0), r.stderr || Buffer.alloc(0)]);
+-    text = new TextDecoder('gbk').decode(buf);
+-  } catch (e) { text = String(r.stdout || '') + String(r.stderr || ''); }
+-  text = text.trim() || String(r.error || '');
+-  if (/找不到|cannot find|does not exist/i.test(text)) return { ok: false, error: `计划任务「${name}」没注册（可能被删了或电脑重装过）：让 DSH 重新跑对应的「注册…计划任务.ps1」` };
+-  return { ok: false, error: `计划任务「${name}」叫不起来：${text.slice(0, 160)}` };
++    fs.appendFileSync(path.join(DATA, '计划任务调用日志.txt'),
++      `[${nowIso()}] /Run ${name} → 退出码 ${run.status}：${run.text}\n    /Query → 退出码 ${query.status}：${query.text.split(/\r?\n/).slice(0, 4).join(' | ')}\n    exe=${run.exe} cwd=${process.cwd()} SystemRoot=${process.env.SystemRoot || '（空）'}\n`, 'utf8');
++  } catch (e) { /* 日志写不了不影响 */ }
++  if (query.status !== 0 && /找不到|cannot find|does not exist/i.test(query.text)) return { ok: false, error: `计划任务「${name}」没注册（可能被删了或电脑重装过）：让 DSH 重新跑对应的「注册…计划任务.ps1」` };
++  return { ok: false, error: `计划任务「${name}」叫不起来（任务是在的）：${run.text.slice(0, 160)}。原始输出已记到 数据\\计划任务调用日志.txt` };
+ }
+ // 自动填表（042）：平台一开就把填表 exe 拉起来（最小化），挂了再拉；收件夹里的整包卡住就飞书提醒
+ const FILLER_CFG = path.join(DATA, '自动填表.json');
+-- 
+2.43.0
+

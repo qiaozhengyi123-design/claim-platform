@@ -1,7 +1,7 @@
 {
-  "last_task_id": "019",
-  "next_task_file": "",
-  "status": "待命：与 ge 已彻底脱钩（2026-12-01），协作只走 CC + Git；无待办任务",
+  "last_task_id": "061",
+  "next_task_file": "与Claude/任务单/062-git通道.json",
+  "status": "062 装 git 通道（需人工做一次），063 起由通道自动转给后台 DSH",
   "need_new_session": false,
-  "updated_at": "2026-12-01T09:30:00+08:00"
+  "updated_at": "2026-12-03T14:30:00+07:00"
 }
