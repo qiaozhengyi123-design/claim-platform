@@ -1194,11 +1194,11 @@
   function deskMenuItems(wf) {
     const items = [{ label: '查看结果', onClick: () => openDeskResults(wf) }];
     if (wf.kind === 'autopay') {
-      items.push({ label: '立即跑一次', onClick: async () => { try { await api('/api/autopay/run', { method: 'POST', body: '{}' }); toast('已开始跑一轮'); } catch (e) { toast(e.message); } } });
+      items.push({ label: '立即跑一次', onClick: async () => { try { const r = await api('/api/autopay/run', { method: 'POST', body: '{}' }); toast(r.msg || '已排上'); } catch (e) { toast(e.message); } } });
       items.push({ label: wf.on ? '暂停自动' : '开启自动', onClick: async () => { try { await api('/api/autopay', { method: 'POST', body: JSON.stringify({ enabled: !wf.on }) }); renderDesk(); } catch (e) { toast(e.message); } } });
     }
     if (wf.kind === 'chushen') {
-      items.push({ label: '立即跑一轮', onClick: async () => { try { await api('/api/chushen/run', { method: 'POST', body: '{}' }); toast('已开始跑一轮，跑完飞书告诉你'); } catch (e) { toast(e.message); } } });
+      items.push({ label: '立即跑一轮', onClick: async () => { try { const r = await api('/api/chushen/run', { method: 'POST', body: '{}' }); toast(r.msg || '已排上'); } catch (e) { toast(e.message); } } });
     }
     if (wf.kind === 'flow') items.push({ label: '编辑流程', onClick: () => openFlow(wf.id) });
     items.push({ label: '改名', onClick: () => renameDeskItem(wf) });
@@ -1269,8 +1269,8 @@
         const act = b.dataset.act;
         try {
           if (act === 'toggle') { await api('/api/autopay', { method: 'POST', body: JSON.stringify({ enabled: !wf.on }) }); toast(wf.on ? '自动付款已暂停' : '自动付款已开启'); renderDesk(); }
-          if (act === 'run') { await api('/api/autopay/run', { method: 'POST', body: '{}' }); toast('已开始跑一轮，付了会飞书告诉你'); }
-          if (act === 'csrun') { await api('/api/chushen/run', { method: 'POST', body: '{}' }); toast('已开始跑一轮，跑完飞书告诉你'); }
+          if (act === 'run') { const r = await api('/api/autopay/run', { method: 'POST', body: '{}' }); toast(r.msg || '已排上'); }
+          if (act === 'csrun') { const r = await api('/api/chushen/run', { method: 'POST', body: '{}' }); toast(r.msg || '已排上'); }
           if (act === 'csclear') {
             const keys = $$('#deskResultList .wf-row').map((r) => r.dataset.key);
             if (!keys.length) return toast('列表已经是空的');

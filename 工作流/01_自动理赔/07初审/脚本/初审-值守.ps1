@@ -17,9 +17,18 @@ $max = if ($c.max) { [int]$c.max } else { 5 }
 $inbox = if ($c.ledgerInbox) { [string]$c.ledgerInbox } else { Join-Path ([Environment]::GetFolderPath('Desktop')) '智能体平台总工作区\台账收件' }
 $register = ($c.register -ne $false)
 
-# 上一轮没跑完就跳过（锁超过 90 分钟视为残留）
+# 064：计划任务每分钟叫一次。没人点「立即跑一轮」（平台放的标记）、离上次开跑又不到间隔，就直接退出
+$Flag = Join-Path $Root '数据\立即跑一轮-初审.flag'
+$Stamp = Join-Path $Root '数据\自动初审-上次开跑.txt'
+$every = if ($c.intervalMin) { [double]$c.intervalMin } else { 10 }
+$due = -not (Test-Path $Stamp) -or (((Get-Date) - (Get-Item $Stamp).LastWriteTime).TotalMinutes -ge ($every - 0.5))
+if (-not (Test-Path $Flag) -and -not $due) { exit 0 }
+
+# 上一轮没跑完就跳过（锁超过 90 分钟视为残留；标记留着，等这轮跑完下一分钟再跑）
 if (Test-Path $Lock) { if (((Get-Date) - (Get-Item $Lock).LastWriteTime).TotalMinutes -lt 90) { exit 0 } }
 Set-Content $Lock (Get-Date -Format o)
+Remove-Item $Flag -Force -ErrorAction SilentlyContinue
+Set-Content $Stamp (Get-Date -Format o)
 # 049：上一轮初审进程已经不在了却还挂着控制权票据（进程被强停时 finally 走不到），先清掉，否则这一轮「控制权被占用，未开工」
 try {
     $alive = @(Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" | Where-Object { $_.CommandLine -like '*07初审-一键*' })

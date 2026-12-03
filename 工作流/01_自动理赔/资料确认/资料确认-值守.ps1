@@ -12,11 +12,19 @@ $LocalLog = Join-Path $Root '数据\自动付款-值守日志.txt'
 try { $enabled = (Get-Content $Cfg -Raw -Encoding UTF8 | ConvertFrom-Json).enabled } catch { $enabled = $true }
 if ($enabled -eq $false) { exit 0 }
 
-# 上一轮还没跑完就跳过（锁超过 20 分钟视为残留）
+# 064：计划任务每分钟叫一次。没人点「立即跑一次」（平台放的标记）、离上次开跑又不到 5 分钟，就直接退出
+$Flag = Join-Path $Root '数据\立即跑一轮-付款.flag'
+$Stamp = Join-Path $Root '数据\自动付款-上次开跑.txt'
+$due = -not (Test-Path $Stamp) -or (((Get-Date) - (Get-Item $Stamp).LastWriteTime).TotalMinutes -ge 4.5)
+if (-not (Test-Path $Flag) -and -not $due) { exit 0 }
+
+# 上一轮还没跑完就跳过（锁超过 20 分钟视为残留；标记留着，等这轮跑完下一分钟再跑）
 if (Test-Path $Lock) {
     if (((Get-Date) - (Get-Item $Lock).LastWriteTime).TotalMinutes -lt 20) { exit 0 }
 }
 Set-Content $Lock (Get-Date -Format o)
+Remove-Item $Flag -Force -ErrorAction SilentlyContinue
+Set-Content $Stamp (Get-Date -Format o)
 $started = (Get-Date).ToUniversalTime().ToString('o')
 try {
     $js = (Join-Path $Here '资料确认-付款.mjs') -replace '\\', '/'

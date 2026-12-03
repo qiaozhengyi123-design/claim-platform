@@ -1,7 +1,7 @@
 {
-  "last_task_id": "061",
-  "next_task_file": "与Claude/任务单/062-git通道.json",
-  "status": "062 装 git 通道（需人工做一次），063 起由通道自动转给后台 DSH",
+  "last_task_id": "064",
+  "next_task_file": "与Claude/任务单/064-立即跑一轮改标记文件.json",
+  "status": "064 等 DSH 应用补丁、重新注册两个计划任务、用户点一次验收",
   "need_new_session": false,
-  "updated_at": "2026-12-03T14:30:00+07:00"
+  "updated_at": "2026-12-03T17:10:00+07:00"
 }
