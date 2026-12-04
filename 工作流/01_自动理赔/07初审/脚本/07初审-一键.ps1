@@ -16,7 +16,9 @@ param(
     [switch]$SkipImages,
     [switch]$NoAlert,
     [switch]$Api,
-    [switch]$Cloud
+    [switch]$Cloud,
+    [switch]$SetSimple,     # 071：初审判成简易、页面还是普通 → 点简易案件圆点、修改、保存（不提交）。用户 2026-12-04 授权
+    [switch]$SimpleProbe    # 071：只读看一眼案件类型圆点和 修改/保存/提交 按钮，不点
 )
 $ErrorActionPreference = 'Continue'
 try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}
@@ -31,6 +33,7 @@ $CapMjs = Join-Path $Base '采集当前案件.mjs'
 $ListMjs = Join-Path $Base '07初审-采集列表.mjs'
 $ImgMjs = Join-Path $Base '07初审-采集影像.mjs'
 $BackMjs = Join-Path $Base '07初审-回列表.mjs'
+$SimpleMjs = Join-Path $Base '07初审-设简易案件.mjs'
 $ApiMjs = Join-Path $Base '接口拉取_只读.mjs'
 $ApiPy = Join-Path $Base '接口对比.py'
 $OcrScript = Join-Path $Base '影像识别.py'
@@ -253,6 +256,24 @@ function Do-Case([string]$no) {
         $rec.steps += [ordered]@{ step = 'compare'; ok = $cmp.ok; msg = $cmp.msg }
         $rec.compare = $cmp
         $rec.ok = [bool]$cmp.ok
+        if ($cmp.ok -and -not $CompareOnly -and ($SetSimple -or $SimpleProbe)) {
+            # 071：页面还开着，按初审判断把案件类型改成简易（点圆点 → 修改 → 保存；绝不点提交）
+            $isSimple = $false
+            try {
+                $res = Get-Content -LiteralPath (Join-Path $dir '对比结果.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+                $r1 = @($res.'规则' | Where-Object { $_.'编号' -eq 'R1' -and $_.'案件类型' })[0]
+                $isSimple = [bool]($r1 -and ([string]$r1.'案件类型') -match '简易')
+            } catch { }
+            if ($SimpleProbe -or $isSimple) {
+                $sreq = @{ case_no = $no; mode = $(if ($SimpleProbe) { 'probe' } else { 'apply' }) }
+                [IO.File]::WriteAllText((Join-Path $Base '_请求-简易.json'), ($sreq | ConvertTo-Json), (New-Object System.Text.UTF8Encoding($false)))
+                $os = Ego $SimpleMjs 420   # 每步等转圈停；脚本里每步最多 3 分钟保底
+                $line = @(($os.text -split "`n") | Where-Object { $_ -match '^SIMPLE_' } | Select-Object -Last 1)[0]
+                if (-not $line) { $line = 'SIMPLE_FAIL 没输出（exit=' + $os.code + '）' }
+                $rec.steps += [ordered]@{ step = 'set_simple'; ok = [bool]($line -match '^SIMPLE_(OK|SKIP|PROBE)'); msg = $line }
+                Say ('案件类型：' + $line)
+            }
+        }
         $recPath = Join-Path $dir ('运行记录-' + (Get-Date).ToString('yyyyMMdd-HHmmss') + '.json')
         $rec | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $recPath -Encoding utf8
         if ($cmp.ok) { Say ('对比 OK：' + $cmp.msg + ' → ' + $cmp.conclusion) } else { Say ('对比失败：' + $cmp.msg) }
