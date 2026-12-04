@@ -1,7 +1,7 @@
 {
-  "last_task_id": "071",
-  "next_task_file": "与Claude/任务单/071-自动改简易案件.json",
-  "status": "067–071 等 DSH 按顺序应用；071 先只读探页面",
+  "last_task_id": "072",
+  "next_task_file": "与Claude/任务单/072-批注对照修认图.json",
+  "status": "072 等 DSH 应用并再跑批注对照；070/071 待反馈",
   "need_new_session": false,
-  "updated_at": "2026-12-04T08:40:00+07:00"
+  "updated_at": "2026-12-04T09:50:00+07:00"
 }

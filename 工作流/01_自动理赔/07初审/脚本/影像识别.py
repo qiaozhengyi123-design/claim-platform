@@ -144,8 +144,11 @@ def page_record(index, cat, lines, score, layout=None):
     text = "\n".join(lines)
     kind = 单据规则.classify(text)
     by_title = 单据规则.title_type((layout or {}).get("标题"))
+    odd_title = "" if by_title else next((x for x in (layout or {}).get("标题") or [] if 单据规则.looks_like_title(x)), "")
     if by_title:
         kind = by_title   # 069：有标题就按标题定（用户口径），正文关键词只在没标题时兜底
+    elif odd_title and kind not in STRONG_OWN:
+        kind = "未识别"    # 072：有像标题的字但不在标题表里（如「医用高值耗材黏贴页」），不硬猜，也不当续页
     rec = {"类型": kind, "清晰": bool(score >= CLEAR_SCORE and len(text) > 20),
            "页码": 单据规则.page_marker(text), "有合计行": ("合计" in text or "总计" in text)}
     if kind == "发票":
@@ -163,6 +166,8 @@ def page_record(index, cat, lines, score, layout=None):
         rec["类型来源"] = "标题" if by_title else "正文"
         if layout.get("标题"):
             rec["标题"] = layout["标题"][0][:30]
+        if odd_title:
+            rec["陌生标题"] = odd_title[:30]
         rec["表格度"] = layout.get("表格度", 0.0)
     return {"序号": index, "类别": cat, "图片": "单据-%02d.jpg" % index, "可信度": round(score, 3), "识别": rec}
 
@@ -312,8 +317,11 @@ STRONG_OWN = ("发票", "身份证", "户口本", "银行卡", "出生证明")  
 
 
 def link_continuations(pages):
-    """069：用户口径「页码一般连续；某页标题读出是病案首页，下一页没标题，大概率是病案首页续页（续页表格多）」。
-    没读到标题的页，紧挨着同一类别里上一份有类型的单据，就当它的续页，类型照搬；正文特征很硬的（发票、证件、银行卡）不动。"""
+    """069/072：用户口径「页码一般连续；某页标题读出是病案首页，下一页没标题，大概率是病案首页续页（续页表格多）」。
+    没读到标题的页，紧挨着同一类别里上一份有类型的单据，满足下面任一条才当它的续页、类型照搬：
+      自己认不出（未识别）；自己认的和上一份一样；自己只认成笼统的「住院病历」而上一份是住院类单据；
+      印着第 2 页及以后；上一份是病案首页且这页表格很多。
+    072 批注对照教训：自己认出了别的具体类型（检查报告、医嘱单等）就别硬接；有陌生标题的页也不接。"""
     last = None
     for p in pages:
         r = p.get("识别")
@@ -323,13 +331,20 @@ def link_continuations(pages):
         cat = p.get("类别", "")
         own = r.get("类型") or "未识别"
         marker = str(r.get("页码") or "")
-        if r.get("类型来源") != "标题" and last and last[0] == cat and p.get("序号") == last[2] + 1 \
-                and own not in STRONG_OWN and not (own == "空白页" and not r.get("表格度")) and not marker.startswith("第1页"):
-            if own != last[1]:
-                r["机器原判"] = own
-            r["类型"] = last[1]
-            r["类型来源"] = "续页（接第 %s 张图%s）" % (last[3], "，" + marker if marker else "")
-            r["续页"] = True
+        m = re.match(r"第(\d+)页", marker)
+        later_page = bool(m and int(m.group(1)) >= 2)
+        if r.get("类型来源") != "标题" and not r.get("陌生标题") and last and last[0] == cat and p.get("序号") == last[2] + 1 \
+                and own not in STRONG_OWN and not marker.startswith("第1页"):
+            fits = (own in ("未识别",) or own == last[1] or later_page
+                    or (own == "住院病历" and last[1] in 单据规则.INPATIENT_TYPES)
+                    or (last[1] == "病案首页" and (r.get("表格度") or 0) >= 0.5)
+                    or (own == "空白页" and (r.get("表格度") or 0) > 0))
+            if fits:
+                if own != last[1]:
+                    r["机器原判"] = own
+                r["类型"] = last[1]
+                r["类型来源"] = "续页（接第 %s 张图%s）" % (last[3], "，" + marker if marker else "")
+                r["续页"] = True
         kind = r.get("类型") or "未识别"
         if kind not in ("未识别", "空白页"):
             head = last[3] if (r.get("续页") and last) else p.get("序号")
@@ -471,6 +486,14 @@ def _link_demo(first_page=False):
     return [x["识别"]["类型"] for x in link_continuations(pages)]
 
 
+def _link_demo2():
+    def p(i, kind, src="正文", extra=None):
+        return {"序号": i, "类别": "事件1-病历类", "识别": dict({"类型": kind, "类型来源": src}, **(extra or {}))}
+    pages = [p(1, "医嘱单", "标题"), p(2, "检查报告"), p(3, "入院记录", "标题"), p(4, "住院病历"),
+             p(5, "住院病历", "标题"), p(6, "未识别", extra={"陌生标题": "医用高值耗材黏贴页"})]
+    return [x["识别"]["类型"] for x in link_continuations(pages)]
+
+
 def selftest():
     lines = ["姓名张三", "性别男民族汉", "出生1990年1月1日", "住址河南省洛阳市偃师区", "某村1号", "公民身份号码", "110101199001010015"]
     f = parse_id_card(lines)
@@ -481,11 +504,15 @@ def selftest():
     checks = [
         ("版面：上方中间那行是标题", layout_of(["某县人民医院", "住院病案首页", "姓名", "性别"], [[[300, 20], [500, 20], [500, 50], [300, 50]], [[320, 60], [480, 60], [480, 90], [320, 90]], [[50, 300], [100, 300], [100, 320], [50, 320]], [[150, 300], [200, 300], [200, 320], [150, 320]]], 800, 1100)["标题"] == ["某县人民医院", "住院病案首页"]),
         ("版面：竖排多=图横着", layout_of(["门诊收费票据", "现金支付"], [[[10, 10], [40, 10], [40, 300], [10, 300]], [[60, 10], [90, 10], [90, 200], [60, 200]]], 800, 1100)["竖排"] == 1.0),
-        ("续页：病案首页下一张没标题→病案首页续页", _link_demo() == ["病案首页", "病案首页", "病案首页", "发票", "费用清单", "费用清单"]),
+        ("续页：病案首页下一张认不出→病案首页续页；认出别的具体类型的不接", _link_demo() == ["病案首页", "病案首页", "检查报告", "发票", "费用清单", "门诊病历"]),
         ("续页：标了第1页的不接上一份", _link_demo(first_page=True)[2] == "检查报告"),
-        ("打码：人名、证件、数字都盖掉，标题和关键词行留着", masked_lines(["某县人民医院门诊收费票据", "姓名张三 性别男", "张三 门诊号 12345",
+        ("续页：自己认出别的具体类型就不硬接（072 批注：检查报告接在医嘱单后面）", _link_demo2()[1] == "检查报告"),
+        ("续页：入院记录后面笼统的住院病历页接成入院记录", _link_demo2()[3] == "入院记录"),
+        ("续页：有陌生标题（耗材黏贴页）的不接", _link_demo2()[5] == "未识别"),
+        ("打码：人名、证件、数字都盖掉，标题行留着", masked_lines(["某县人民医院门诊收费票据", "姓名张三 性别男", "张三 门诊号 12345",
                                                      "西药费 12.50", "备注：随便写写"], names=["张三"]) == ["某县人民医院门诊收费票据", "姓名某某", "某某门诊号99999", "西药费99.99", "备注：随便写写"]),
-        ("打码：第 8 行以后没关键词的行不要", masked_lines([""] * 8 + ["随便一行", "费用合计 30.00"]) == ["费用合计99.99"]),
+        ("打码：第 6 行以后只留关键词", masked_lines([""] * 6 + ["随便一行", "检验者：王某某 核对者：李某 检验日期 2026"]) == ["…检验…"]),
+        ("打码：检验者/核对者后面的名字盖掉", masked_lines(["检验者：王小明核对者：李四"]) == ["检验者某某"] and masked_lines(["报告医生：王小明"]) == ["报告医生某某"]),
         ("姓名", f.get("姓名") == "张三"),
         ("性别", f.get("性别") == "男"),
         ("出生日期补零", f.get("出生日期") == "1990-01-01"),
@@ -528,15 +555,23 @@ TYPE_HINTS = ("理赔申请", "声明", "情况说明", "出生医学证明", "�
               "诊断", "证明", "出院", "入院", "门诊", "急诊", "病历", "病程", "报告", "检查", "检验", "住院", "床号", "事故",
               "受伤", "狂犬", "疫苗", "免疫球蛋白", "合计", "小计", "小票", "缴费", "收费", "处方", "医院", "卫生院", "卫生室", "中心")
 PII_HINTS = ("姓名", "患者", "病人", "身份证", "证件", "电话", "手机", "住址", "地址", "联系人", "卡号", "账号", "医保编号",
-             "个人编号", "社保", "参保人", "收款人", "复核", "开票人", "经办", "医师", "医生", "签名", "交款人", "缴款人", "付款人")
+             "个人编号", "社保", "参保人", "收款人", "复核", "开票人", "经办", "医师", "医生", "签名", "交款人", "缴款人", "付款人",
+             "检验者", "检验人", "核对者", "审核者", "审核人", "报告者", "操作者", "录入", "护士", "技师", "送检")
 
 
 def masked_lines(lines, names=()):
-    """只留前 8 行（标题）和带「认类型关键词」的行；人名、带个人信息标签的行、数字全打码。"""
+    """前 6 行（标题区）打码后留整行；后面的行只留认类型用的关键词（072：整行留会漏医生/检验员名字）。"""
     out = []
     for i, raw in enumerate(lines):
         line = re.sub(r"\s+", "", str(raw))
-        if not line or not (i < 8 or any(k in line for k in TYPE_HINTS)):
+        if not line:
+            continue
+        if i >= 6:
+            keys = [k for k in TYPE_HINTS if k in line]
+            if keys:
+                item = "…" + "、".join(keys[:4]) + "…"
+                if item not in out:
+                    out.append(item)
             continue
         for name in names:
             if name and len(name) >= 2:
@@ -544,6 +579,9 @@ def masked_lines(lines, names=()):
         hit = next((k for k in PII_HINTS if k in line), None)
         if hit:
             line = line[:line.index(hit) + len(hit)] + "某某"   # 标签留着，后面的内容不要
+        m = re.search(r"(者|人|医生|医师|护士|员|签名|签字)[:：]", line)   # 072：检验者：xx、核对者：xx、检验人：xx
+        if m:
+            line = line[:m.end()] + "某某"
         line = re.sub(r"\d", "9", line)[:40]
         if line not in out:
             out.append(line)

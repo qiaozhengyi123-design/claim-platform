@@ -9610,14 +9610,15 @@ function rereviewCompare(caseNo, d) {
   const pageType = new Map(((doc.逐页) || []).map((p) => [p.图片, (p.识别 || {}).类型 || '未识别']));
   const imgs = (rv.images || []).filter((x) => x.mine && x.mine !== x.machine).map((x) => {
     const nowType = pageType.get(x.file) || '（找不到这张）';
-    return { file: x.file, name: x.name || '', machine: x.machine, mine: x.mine, now: nowType, result: nowType === x.mine ? '现在认对了' : '还认错' };
+    const result = x.mine === '未识别' ? '你标成未识别，不计' : nowType === x.mine ? '现在认对了' : '还认错';   // 072：没有合适类型时你选了未识别，不算机器错
+    return { file: x.file, name: x.name || '', machine: x.machine, mine: x.mine, now: nowType, result };
   });
   return { case: caseNo, at: nowIso(), verdict: rv.verdict || '', level: res.结论级别 || '', rules, imgs };
 }
 function rereviewSummary() {
   const all = Object.values(readJson(REREVIEW_FILE, {}));
   const rules = all.flatMap((x) => x.rules || []);
-  const imgs = all.flatMap((x) => x.imgs || []);
+  const imgs = all.flatMap((x) => x.imgs || []).filter((x) => !/不计/.test(x.result));
   const fixed = (r) => r.result === '改对了' || /删掉/.test(r.result);
   return { cases: all.length, rules: rules.length, rulesFixed: rules.filter(fixed).length, rulesSame: rules.filter((r) => r.result === '没变').length,
     imgs: imgs.length, imgsFixed: imgs.filter((x) => x.result === '现在认对了').length };
