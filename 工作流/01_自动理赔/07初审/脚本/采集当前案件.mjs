@@ -516,9 +516,15 @@ const kindInfo = await detail.evaluate(() => {
     if ((cause.match(/\d+\s*--/g) || []).length > 1) cause = "";   // 读到的是选项列表不是选中值，宁可当没读到
     const causeShape = box ? box.innerHTML.replace(/>[^<]*</g, "><").replace(/\s+/g, " ").slice(0, 300) : "";
     const causeVue = vm ? { value: vm.value, options: (vm.options || []).length } : null;   // 排查用：选中值是代码不是客户信息
-    resolve({ checked, cause, causeShape, causeVue, eventClicked: !!evtRow });
+    // 073：「医院名称」「事故描述」也要点了事件行才有值（070 在点之前读，全是空的）
+    const textOf = (name) => {
+      const it = byLabel(name);
+      const el = it && it.querySelector("input:not([type=checkbox]):not([type=radio]),textarea");
+      return el ? String(el.value || "").trim() : "";
+    };
+    resolve({ checked, cause, causeShape, causeVue, eventClicked: !!evtRow, hospitalName: textOf("医院名称"), accidentDesc: textOf("事故描述") });
   }, 1200));
-}).catch(() => ({ checked: [], cause: "", causeShape: "", causeVue: null, eventClicked: false }));
+}).catch(() => ({ checked: [], cause: "", causeShape: "", causeVue: null, eventClicked: false, hospitalName: "", accidentDesc: "" }));
 // ---- 登记台账 7 项：直接复用网页插件（工具/外部工具/网页自动识别）的取值函数，和手动办件口径一致（041） ----
 let ledger = {};
 try {
@@ -584,8 +590,8 @@ const extra = {
   claim_type: "医疗",
   medical_kind: medicalKind,
   claim_checked: kindInfo.checked,
-  hospital_name: getv("医院名称"),      // 070：治疗医院选「本代码表中不存在的其他医院」时，真名填在这个框里
-  accident_desc: getv("事故描述"),      // 070：如「猫爪了」，理赔层写明受伤就按意外
+  hospital_name: kindInfo.hospitalName || getv("医院名称"),   // 070/073：治疗医院选「本代码表中不存在的其他医院」时，真名填在这个框里（点了事件行才有值）
+  accident_desc: kindInfo.accidentDesc || getv("事故描述"),  // 070/073：如「猫爪了」，理赔层写明受伤就按意外
   accident_cause: kindInfo.cause,
   accident_cause_shape: kindInfo.causeShape,   // 只有标签结构、不含文字，供排查字段长什么样
   accident_cause_vue: kindInfo.causeVue,
