@@ -9928,7 +9928,8 @@ function deskDetail(id, key) {
         const mine = fix[p.图片 || ''] || '';
         const note = ((reviewAll()[key] || {}).images || []).find((x) => x.file === (p.图片 || ''));
         const bad = !mine && (p.错误 || !rec.类型 || rec.类型 === '未识别' || rec.清晰 === false);
-        return { n: p.序号, type: mine || machine, machine, fixed: !!mine, name: (note && note.name) || '', clear: !!mine || (rec.清晰 !== false && !p.错误), tone: bad ? 'bad' : 'ok', file: p.图片 || '' };
+        const tag = [rec.续页 ? '续页' : '', rec.转正 ? '已转正' : ''].filter(Boolean).join('、');   // 069
+        return { n: p.序号, type: mine || machine, machine, fixed: !!mine, tag, name: (note && note.name) || '', clear: !!mine || (rec.清晰 !== false && !p.错误), tone: bad ? 'bad' : 'ok', file: p.图片 || '' };
       });
     } catch (e) { /* 没有逐页识别 */ }
     return { title: key, kind: 'chushen', level: r.结论级别 || '', conclusion: r.结论 || '', counts: chushenCounts(r), sections, images, docTypes: DOC_TYPES, review: reviewAll()[key] || null };

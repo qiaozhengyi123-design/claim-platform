@@ -65,6 +65,47 @@ def fetch(url, timeout=30):
         return resp.read()
 
 
+def layout_of(txts, boxes, w, h):
+    """069：由每行字的位置算版面——标题（上方中间的几行）、竖排比例（大于一半说明图是横着的）、表格度（短格子占比）。"""
+    items = []
+    for t, b in zip(txts or [], boxes if boxes is not None else []):
+        t = str(t).strip()
+        if not t:
+            continue
+        xs, ys = [float(p[0]) for p in b], [float(p[1]) for p in b]
+        items.append((t, min(xs), max(xs), min(ys), max(ys)))
+    long_ = [i for i in items if len(i[0]) >= 3]
+    vertical = sum(1 for _, x0, x1, y0, y1 in long_ if (y1 - y0) > 1.5 * (x1 - x0)) / len(long_) if long_ else 0.0
+    title = [i for i in items if (i[3] + i[4]) / 2 < 0.22 * h and abs((i[1] + i[2]) / 2 - w / 2) < 0.3 * w]
+    title.sort(key=lambda i: i[3])
+    short = sum(1 for i in items if len(i[0]) <= 6)
+    return {"标题": [i[0] for i in title[:3]], "竖排": round(vertical, 2),
+            "表格度": round(short / len(items), 2) if len(items) >= 15 else 0.0}
+
+
+def ocr_layout(engine, data, side=None, rotate=None):
+    """返回（文字行, 平均可信度, 版面）。"""
+    import cv2
+    import numpy as np
+    img = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
+    if img is None:
+        return [], 0.0, {"标题": [], "竖排": 0.0, "表格度": 0.0}
+    if rotate is not None:
+        img = cv2.rotate(img, (cv2.ROTATE_90_CLOCKWISE, cv2.ROTATE_180, cv2.ROTATE_90_COUNTERCLOCKWISE)[rotate])
+    h, w = img.shape[:2]
+    scale = (side or MAX_SIDE) / max(h, w)
+    if scale < 1:
+        img = cv2.resize(img, (int(w * scale), int(h * scale)), interpolation=cv2.INTER_AREA)
+        h, w = img.shape[:2]
+    result = engine(img)
+    txts = list(result.txts or [])
+    lines = [str(t).strip() for t in txts if str(t).strip()]
+    scores = [float(x) for x in (result.scores or [])]
+    boxes = getattr(result, "boxes", None)
+    lay = layout_of(txts, boxes, w, h) if boxes is not None and len(boxes) == len(txts) else {"标题": [], "竖排": 0.0, "表格度": 0.0}
+    return lines, (sum(scores) / len(scores) if scores else 0.0), lay
+
+
 def ocr_page(engine, data, side=None, rotate=None):
     """返回（文字行, 平均可信度）。side：缩到的长边像素，默认 MAX_SIDE。rotate：0/1/2 = 顺时针 90/180/逆时针 90。"""
     import cv2
@@ -99,9 +140,12 @@ def doc_image_urls(bundle, host):
     return picks
 
 
-def page_record(index, cat, lines, score):
+def page_record(index, cat, lines, score, layout=None):
     text = "\n".join(lines)
     kind = 单据规则.classify(text)
+    by_title = 单据规则.title_type((layout or {}).get("标题"))
+    if by_title:
+        kind = by_title   # 069：有标题就按标题定（用户口径），正文关键词只在没标题时兜底
     rec = {"类型": kind, "清晰": bool(score >= CLEAR_SCORE and len(text) > 20),
            "页码": 单据规则.page_marker(text), "有合计行": ("合计" in text or "总计" in text)}
     if kind == "发票":
@@ -115,6 +159,11 @@ def page_record(index, cat, lines, score):
         rec["孙辈"] = 单据规则.grandchild_on_hukou(text)
     if 单据规则.rabies(text):
         rec["狂犬"] = True   # 065：打狂犬疫苗/免疫球蛋白 = 猫抓狗咬 = 意外
+    if layout:
+        rec["类型来源"] = "标题" if by_title else "正文"
+        if layout.get("标题"):
+            rec["标题"] = layout["标题"][0][:30]
+        rec["表格度"] = layout.get("表格度", 0.0)
     return {"序号": index, "类别": cat, "图片": "单据-%02d.jpg" % index, "可信度": round(score, 3), "识别": rec}
 
 
@@ -218,8 +267,22 @@ def invoices_from(pages):
 def doc_page(engine, index, cat, data):
     """一页单据：认字 → 分类抠字段；发票认不出院名就转向重认；发票扫二维码。（067 拆出来，--redo 也用）"""
     # 017 反馈平均 14 秒/页、慢的 20 秒：病历/报告只要认类型和关键词，缩到 1024；费用类要抠金额，保持 1280
-    lines, score = ocr_page(engine, data, MAX_SIDE if "费用" in cat else DOC_SIDE)
-    rec = page_record(index, cat, lines, score)
+    side = MAX_SIDE if "费用" in cat else DOC_SIDE
+    lines, score, lay = ocr_layout(engine, data, side)
+    turned = None
+    if lay["竖排"] > 0.5:
+        # 069：大半行字是竖着的 = 图横着拍的，顺/逆时针各转一次，取认得好的那个（用户：转正后标题就能读出来）
+        best = None
+        for turn in (0, 2):
+            l2, s2, y2 = ocr_layout(engine, data, side, rotate=turn)
+            good = s2 * len(l2) * (1.5 if 单据规则.title_type(y2["标题"]) else 1.0)
+            if best is None or good > best[0]:
+                best = (good, l2, s2, y2, turn)
+        if best and best[0] > score * len(lines):
+            _, lines, score, lay, turned = best
+    rec = page_record(index, cat, lines, score, lay)
+    if turned is not None:
+        rec["识别"]["转正"] = True
     kind0 = rec["识别"].get("类型")
     if not rec["识别"].get("医院") and (kind0 == "发票" or ("费用" in cat and kind0 in ("未识别", "空白页"))):
         # 065/067：用户批文「发票摆正以后左下角是第六人民医院」——横着拍的票认不出医院（甚至认不出是发票），
@@ -245,6 +308,37 @@ def doc_page(engine, index, cat, data):
     return rec
 
 
+STRONG_OWN = ("发票", "身份证", "户口本", "银行卡", "出生证明")   # 这几类正文特征很硬（金额栏、证件号、卡号），没标题也不当续页
+
+
+def link_continuations(pages):
+    """069：用户口径「页码一般连续；某页标题读出是病案首页，下一页没标题，大概率是病案首页续页（续页表格多）」。
+    没读到标题的页，紧挨着同一类别里上一份有类型的单据，就当它的续页，类型照搬；正文特征很硬的（发票、证件、银行卡）不动。"""
+    last = None
+    for p in pages:
+        r = p.get("识别")
+        if not isinstance(r, dict) or not r:
+            last = None   # 下载/识别失败的页隔开，不跨过去接
+            continue
+        cat = p.get("类别", "")
+        own = r.get("类型") or "未识别"
+        marker = str(r.get("页码") or "")
+        if r.get("类型来源") != "标题" and last and last[0] == cat and p.get("序号") == last[2] + 1 \
+                and own not in STRONG_OWN and not (own == "空白页" and not r.get("表格度")) and not marker.startswith("第1页"):
+            if own != last[1]:
+                r["机器原判"] = own
+            r["类型"] = last[1]
+            r["类型来源"] = "续页（接第 %s 张图%s）" % (last[3], "，" + marker if marker else "")
+            r["续页"] = True
+        kind = r.get("类型") or "未识别"
+        if kind not in ("未识别", "空白页"):
+            head = last[3] if (r.get("续页") and last) else p.get("序号")
+            last = (cat, kind, p.get("序号"), head)
+        else:
+            last = None
+    return pages
+
+
 def run_docs(engine, bundle, out_dir, host, case_no, extra_pages=()):
     picks = doc_image_urls(bundle, host)
     if not picks:
@@ -262,6 +356,7 @@ def run_docs(engine, bundle, out_dir, host, case_no, extra_pages=()):
         except Exception as exc:
             pages.append({"序号": index, "类别": cat, "错误": str(exc)[:200]})
     out = Path(out_dir)
+    link_continuations(pages)
     (out / ("单据识别-%s.json" % case_no)).write_text(json.dumps({
         "模型": "本地 RapidOCR + 单据规则", "识别时间": datetime.now().isoformat(timespec="seconds"),
         "张数": len(picks), "用时秒": round(time.time() - started), "逐页": pages}, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -368,6 +463,14 @@ def run_id(engine, bundle, out_dir, host, case_no, known_name):
     return found, extra
 
 
+def _link_demo(first_page=False):
+    def p(i, kind, src="正文", marker="", cat="事件1-病历类"):
+        return {"序号": i, "类别": cat, "识别": {"类型": kind, "类型来源": src, "页码": marker}}
+    pages = [p(1, "病案首页", "标题"), p(2, "未识别"), p(3, "检查报告", marker="第1页/共1页" if first_page else ""),
+             p(4, "发票", cat="事件1-费用类"), p(5, "费用清单", "标题", cat="事件1-费用类"), p(6, "门诊病历", cat="事件1-费用类")]
+    return [x["识别"]["类型"] for x in link_continuations(pages)]
+
+
 def selftest():
     lines = ["姓名张三", "性别男民族汉", "出生1990年1月1日", "住址河南省洛阳市偃师区", "某村1号", "公民身份号码", "110101199001010015"]
     f = parse_id_card(lines)
@@ -376,6 +479,10 @@ def selftest():
         {"subTypeName": "事件1-费用类", "otherInfos": [{"urlInfos": [{"url": "/c"}]}]}]}}}
     urls = id_image_urls(bundle, "https://core.example")
     checks = [
+        ("版面：上方中间那行是标题", layout_of(["某县人民医院", "住院病案首页", "姓名", "性别"], [[[300, 20], [500, 20], [500, 50], [300, 50]], [[320, 60], [480, 60], [480, 90], [320, 90]], [[50, 300], [100, 300], [100, 320], [50, 320]], [[150, 300], [200, 300], [200, 320], [150, 320]]], 800, 1100)["标题"] == ["某县人民医院", "住院病案首页"]),
+        ("版面：竖排多=图横着", layout_of(["门诊收费票据", "现金支付"], [[[10, 10], [40, 10], [40, 300], [10, 300]], [[60, 10], [90, 10], [90, 200], [60, 200]]], 800, 1100)["竖排"] == 1.0),
+        ("续页：病案首页下一张没标题→病案首页续页", _link_demo() == ["病案首页", "病案首页", "病案首页", "发票", "费用清单", "费用清单"]),
+        ("续页：标了第1页的不接上一份", _link_demo(first_page=True)[2] == "检查报告"),
         ("打码：人名、证件、数字都盖掉，标题和关键词行留着", masked_lines(["某县人民医院门诊收费票据", "姓名张三 性别男", "张三 门诊号 12345",
                                                      "西药费 12.50", "备注：随便写写"], names=["张三"]) == ["某县人民医院门诊收费票据", "姓名某某", "某某门诊号99999", "西药费99.99", "备注：随便写写"]),
         ("打码：第 8 行以后没关键词的行不要", masked_lines([""] * 8 + ["随便一行", "费用合计 30.00"]) == ["费用合计99.99"]),
@@ -478,6 +585,7 @@ def redo_docs(case_dir):
         rec["图片"] = p["图片"]
         pages.append(rec)
         redone += 1
+    link_continuations(pages)
     (out / ("单据识别-%s.json" % case_no)).write_text(json.dumps({
         "模型": "本地 RapidOCR + 单据规则（--redo 用本机图片重认）", "识别时间": datetime.now().isoformat(timespec="seconds"),
         "张数": len(pages), "用时秒": round(time.time() - started), "逐页": pages}, ensure_ascii=False, indent=2), encoding="utf-8")

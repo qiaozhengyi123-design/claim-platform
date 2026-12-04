@@ -1435,7 +1435,7 @@
         ${d.kind === 'chushen' ? '<p class="rv-tip">图片认错了：图下面第一行选对的类型（这一件马上重判），第二行写名称如「门诊清单第1页」（可不填）；都会推给 Claude 改识别</p>' : ''}
         <div class="dt-imgs">${d.images.map((im) => `<div class="dt-img-box"><a class="dt-img tone-${im.tone}${im.fixed ? ' img-fixed' : ''}" href="/api/desk/image?case=${encodeURIComponent(d.title)}&file=${encodeURIComponent(im.file)}" target="_blank" rel="noopener">
           ${im.file ? `<img loading="lazy" src="/api/desk/image?case=${encodeURIComponent(d.title)}&file=${encodeURIComponent(im.file)}" alt="">` : ''}
-          <span>第 ${im.n} 页 · ${escapeHtml(im.type)}${im.fixed ? '（你改的，机器认成' + escapeHtml(im.machine) + '）' : ''}${im.clear ? '' : ' · 不清晰'}</span></a>
+          <span>第 ${im.n} 页 · ${escapeHtml(im.type)}${im.tag && !im.fixed ? '（' + escapeHtml(im.tag) + '）' : ''}${im.fixed ? '（你改的，机器认成' + escapeHtml(im.machine) + '）' : ''}${im.clear ? '' : ' · 不清晰'}</span></a>
           ${d.kind === 'chushen' && im.file && d.docTypes ? `<select class="dt-img-type" data-file="${escapeHtml(im.file)}" data-machine="${escapeHtml(im.machine || im.type)}">
             ${[...new Set([im.machine || im.type, ...d.docTypes])].map((t) => `<option value="${escapeHtml(t)}" ${t === im.type ? 'selected' : ''}>${t === (im.machine || im.type) ? '机器认的：' : ''}${escapeHtml(t)}</option>`).join('')}
           </select>
