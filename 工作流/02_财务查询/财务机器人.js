@@ -60,6 +60,28 @@ function parseAsk(text) {
   return { no: nos[0] || "", from, to };
 }
 
+/* ---------- 074：转发——管理员（成员页里标了「我」的人）私聊机器人「发给 张三、李四：内容」，机器人替他发 ----------
+ * 收件人可以写成员名字，也可以写机构（如「发给孟津：…」发给绑定孟津的人）；名字和机构都从平台「成员」页来。
+ * 有一个对不上就一条都不发，回告哪个没找到，免得发漏了不知道。 */
+function parseForward(text) {
+  const m = String(text || "").trim().match(/^(?:发给|转给|转发给|通知|告诉)\s*([^:：\n]+?)\s*[:：]\s*([\s\S]+)$/);
+  if (!m) return null;
+  const names = m[1].split(/[、,，;；\s]+|和/).map((x) => x.trim()).filter(Boolean);
+  const body = m[2].trim();
+  return names.length && body ? { names, body } : null;
+}
+function resolveRecipients(names, list) {
+  const to = new Map(), missing = [];
+  for (const n of names) {
+    const byName = list.filter((x) => x.open_id && x.name === n);
+    const byOrg = byName.length ? [] : list.filter((x) => x.open_id && x.org && (x.org === n || x.org.includes(n) || n.includes(x.org)));
+    const hit = byName.length ? byName : byOrg;
+    if (!hit.length) missing.push(n);
+    for (const x of hit) if (!x.me) to.set(x.open_id, x.name || x.open_id.slice(-6));
+  }
+  return { to: [...to.entries()].map(([open_id, name]) => ({ open_id, name })), missing };
+}
+
 /* ---------- 回复排版：只发用户要的这几列（2026-12-02 用户口径） ---------- */
 const FIN_KEEP = ["序号", "交易流水号", "收付费号", "业务类型", "业务号", "保单号/投保单号", "收付费方式", "交易结果", "失败原因", "金额", "银行编码", "开户行省", "开户行市", "户名", "银行账号", "系统接收时间", "交易发起时间"];
 function formatResult(ask, r) {
@@ -143,6 +165,21 @@ async function handle(ev, bin) {
   const log = readJson(LOG_FILE, []);
   const entry = { at: new Date().toISOString(), sender: ev.sender_id, text: ev.text.slice(0, 200) };
   const reply = (t) => sendText(bin, ev, t);
+  // 074：管理员让机器人替他发消息（不受财务查询开关影响）
+  const fwd = cfg.admin && ev.sender_id === cfg.admin ? parseForward(ev.text) : null;
+  if (fwd) {
+    const { to, missing } = resolveRecipients(fwd.names, members());
+    if (missing.length || !to.length) {
+      reply(missing.length ? `成员名单里没找到：${missing.join("、")}，这条一个都没发。到平台「飞书机器人 → 成员」页加上人（或填机构）再发。` : "收件人里只有你自己，没发。");
+      log.push({ ...entry, kind: "转发", result: "没发：没找到 " + missing.join("、") }); writeJson(LOG_FILE, log.slice(-1000));
+      return;
+    }
+    const sent = [], failed = [];
+    for (const p of to) (sendText(bin, { sender_id: p.open_id }, fwd.body) ? sent : failed).push(p.name);
+    reply((sent.length ? `📤 已发给 ${sent.join("、")}` : "") + (failed.length ? `${sent.length ? "；" : ""}❌ 没发成：${failed.join("、")}（多半是他不在机器人的可用范围里）` : ""));
+    log.push({ ...entry, kind: "转发", result: `发给 ${sent.join("、") || "无"}${failed.length ? "，失败 " + failed.join("、") : ""}` }); writeJson(LOG_FILE, log.slice(-1000));
+    return;
+  }
   if (!cfg.enabled) { reply("财务查询暂时关了，请直接联系理赔岗。"); return; }
   if (!cfg.allowAll && !(cfg.allow || []).includes(ev.sender_id)) {
     reply("你还没开通财务查询，请联系理赔岗开通。");
@@ -159,7 +196,7 @@ async function handle(ev, bin) {
     return;
   }
   const ask = parseAsk(ev.text);
-  if (!ask.no) { reply("发「补件」查你机构今天的问题件；查财务记录请发保单号或业务号，比如「8610xxxxxxxx」；查别的日期在后面加上，比如「8610xxxxxxxx 2026-11-01 2026-11-30」或「8610xxxxxxxx 近30天」。默认查今天。"); return; }
+  if (!ask.no) { reply((cfg.admin && ev.sender_id === cfg.admin ? "让我替你发消息：「发给 张三、李四：内容」，也可以写机构「发给孟津：内容」。\n" : "") + "发「补件」查你机构今天的问题件；查财务记录请发保单号或业务号，比如「8610xxxxxxxx」；查别的日期在后面加上，比如「8610xxxxxxxx 2026-11-01 2026-11-30」或「8610xxxxxxxx 近30天」。默认查今天。"); return; }
   reply(`收到，正在查 ${ask.no}（${ask.from === ask.to ? ask.from : ask.from + " 至 " + ask.to}），大约一分钟。`);
   const r = await runQuery(ask, cfg);
   for (const m of formatResult(ask, r)) reply(m);
@@ -231,6 +268,11 @@ if (process.argv.includes("--selftest")) {
     ["扁平字段也能取", normalizeEvent({ content: "测试 退票", sender_id: "ou_2", chat_id: "oc_2" }).sender_id === "ou_2"],
     ["结果全列原样排版", formatResult({ no: "X1", from: "2026-12-01", to: "2026-12-01" }, { ok: true, field: "保单号/投保单号", headers: ["交易结果", "失败原因"], rows: [["失败", "账户已销户"]], total: 1 })[0].includes("失败原因：账户已销户")],
     ["空值写（空）", formatResult({ no: "X1", from: "a", to: "a" }, { ok: true, field: "保单号", headers: ["失败原因"], rows: [[""]], total: 1 })[0].includes("失败原因：（空）")],
+    ["转发：发给两个人", (() => { const f = parseForward("发给 张三、李四：0531 缺发票，请补"); return f && f.names.join("|") === "张三|李四" && f.body === "0531 缺发票，请补"; })()],
+    ["转发：英文冒号、和、多行内容", (() => { const f = parseForward("通知张三和李四: 第一行\n第二行"); return f && f.names.length === 2 && f.body === "第一行\n第二行"; })()],
+    ["不是转发的话不当转发", parseForward("8610123456789") === null && parseForward("补件") === null],
+    ["收件人按名字或机构找，自己不发", (() => { const r = resolveRecipients(["孟津", "李四"], [{ open_id: "a", name: "张三", org: "孟津" }, { open_id: "b", name: "李四" }, { open_id: "c", name: "我", me: true, org: "孟津" }]); return r.to.map((x) => x.name).join("|") === "张三|李四" && !r.missing.length; })()],
+    ["有一个找不到就记下来", resolveRecipients(["王五"], [{ open_id: "a", name: "张三" }]).missing[0] === "王五"],
     ["记录多就分条发", formatResult({ no: "X1", from: "a", to: "a" }, { ok: true, field: "保单号", headers: ["失败原因"], rows: Array.from({ length: 200 }, () => ["很长的内容".repeat(10)]), total: 200 }).length > 1],
   ];
   let ok = 0;
