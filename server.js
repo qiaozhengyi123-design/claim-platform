@@ -9714,13 +9714,30 @@ function chushenStats() {
   }
   return [{ tone: 'ok', label: '今天通过 ' + st.通过 }, { tone: 'warn', label: '待定 ' + st.待定 }, { tone: 'bad', label: '补件 ' + st.补件 }];
 }
-// 进度：一键脚本每开始一件就写 自动初审-进度.json；超过 30 分钟没更新算没在跑
+// 进度：一键脚本每开始一件就写 自动初审-进度.json，每到一步写 step（075）；超过 30 分钟没更新算没在跑
 function chushenProgress() {
   const p = readJson(path.join(CHUSHEN_BASE, '自动初审-进度.json'), null);
-  if (!p || !p.at) return null;
-  const ageMin = (Date.now() - Date.parse(p.at)) / 60000;
-  if (p.running && ageMin < 30) return `正在跑 ${p.index}/${p.total}：${p.case_no}（${Math.max(0, Math.round(ageMin))} 分钟）` + (p.pendingAll > p.total ? `；列表还有 ${p.pendingAll - p.total} 件下一轮跑` : '');
-  return p.pendingAll ? `列表还有 ${p.pendingAll} 件待跑` : '列表里的件都跑完了';
+  const cfg = chushenConfig();
+  if (p && p.at && p.running) {
+    const stepAt = Date.parse(p.stepAt || p.at);
+    const ageMin = (Date.now() - Date.parse(p.at)) / 60000;
+    if (ageMin < 30) {
+      const sec = Math.max(0, Math.round((Date.now() - stepAt) / 1000));
+      const took = sec >= 60 ? `${Math.floor(sec / 60)} 分 ${sec % 60} 秒` : `${sec} 秒`;
+      return `正在审 ${p.index}/${p.total}：${p.case_no}` + (p.step ? ` · ${p.step}（${took}）` : '') +
+        (p.pendingAll > p.total ? `；列表还有 ${p.pendingAll - p.total} 件下一轮跑` : '');
+    }
+  }
+  if (!cfg.enabled) return '自动初审关着';
+  // 空闲：告诉下一轮大概几点（计划任务每分钟醒，离上次开跑满间隔才跑）
+  let next = '';
+  try {
+    const last = fs.statSync(path.join(DATA, '自动初审-上次开跑.txt')).mtimeMs;
+    const t = new Date(last + (Number(cfg.intervalMin) || 10) * 60000);
+    next = t > new Date() ? `，下一轮约 ${String(t.getHours()).padStart(2, '0')}:${String(t.getMinutes()).padStart(2, '0')}` : '，下一轮马上开始';
+  } catch (e) { /* 还没跑过 */ }
+  const base = p && p.pendingAll ? `列表还有 ${p.pendingAll} 件待跑` : '列表里的件都跑完了';
+  return base + next;
 }
 
 /* 财务查询机器人（2026-12-01）：常驻程序在 工作流\02_财务查询\，平台只管开关、看记录和健康 */
@@ -10977,6 +10994,10 @@ const server = http.createServer(async (req, res) => {
       reviewSave(caseNo, { verdict: body.verdict === 'wrong' ? 'wrong' : 'right', wrong: Array.isArray(body.wrong) ? body.wrong.slice(0, 50) : [], note: String(body.note || '').slice(0, 2000),
         images: (reviewAll()[caseNo] || {}).images || [] });   // 066：图片类型更正另存，别被整件批阅覆盖掉
       return sendJson(res, 200, { ok: true });
+    }
+    if (pathname === '/api/chushen/live' && req.method === 'GET') {
+      // 075：工作台每几秒问一次，卡片上实时显示正在审哪件、到哪一步
+      return sendJson(res, 200, { ok: true, currentCase: chushenProgress(), stats: chushenStats(), lastAt: chushenLastRun() || null, on: chushenConfig().enabled });
     }
     if (pathname === '/api/chushen/rereview' && req.method === 'GET') {
       const all = readJson(REREVIEW_FILE, {});

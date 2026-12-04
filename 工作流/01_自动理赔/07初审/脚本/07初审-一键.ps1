@@ -44,6 +44,17 @@ $Log = Join-Path $Base '班次运行日志.txt'
 $Alert = Join-Path $Root '管理调度\任务栏提醒.ps1'
 $env:PYTHONIOENCODING = 'utf-8'
 
+# 075：工作台「自动初审」卡片实时显示正在审哪件、到哪一步——批量跑时每到一步改一下进度文件里的 step
+$ProgFile = Join-Path $Base '自动初审-进度.json'
+function Prog([string]$step) {
+    try {
+        $p = Get-Content -LiteralPath $ProgFile -Raw -Encoding UTF8 | ConvertFrom-Json
+        if (-not $p.running) { return }
+        $p | Add-Member -NotePropertyName step -NotePropertyValue $step -Force
+        $p | Add-Member -NotePropertyName stepAt -NotePropertyValue (Get-Date).ToString('o') -Force
+        $p | ConvertTo-Json | Set-Content -LiteralPath $ProgFile -Encoding utf8
+    } catch { }
+}
 function Say([string]$m) {
     $line = ('[{0}] {1}' -f (Get-Date).ToString('HH:mm:ss'), $m)
     Add-Content -LiteralPath $Log -Value $line -Encoding utf8
@@ -198,6 +209,7 @@ function Do-Case([string]$no) {
             if (-not (Step-Check)) { throw 'TICKET_LOST' }
             [IO.File]::WriteAllText((Join-Path $Base '_请求-打开案件.json'), (@{ case_no = $no; at = (Get-Date).ToString('s') } | ConvertTo-Json), (New-Object System.Text.UTF8Encoding($false)))
             Remove-Item Env:\EGO_SPACE_ID -ErrorAction SilentlyContinue
+            Prog '打开案件'
             $o1 = Ego $OpenMjs
             $rec.steps += [ordered]@{ step = 'open'; code = $o1.code; out = $o1.text }
             if ($o1.code -ne 0) {
@@ -229,6 +241,7 @@ function Do-Case([string]$no) {
                 } catch { }
             }
             [IO.File]::WriteAllText((Join-Path $Base '_请求-采集.json'), ($capReq | ConvertTo-Json), (New-Object System.Text.UTF8Encoding($false)))
+            Prog '采集页面'
             $o2 = Ego $CapMjs
             $rec.steps += [ordered]@{ step = 'capture'; code = $o2.code; out = $o2.text }
             $got = [regex]::Match($o2.text, 'CASE=(\S+)').Groups[1].Value
@@ -241,17 +254,20 @@ function Do-Case([string]$no) {
             if (-not $SkipImages) {
                 if (-not (Step-Check)) { throw 'TICKET_LOST' }
                 [IO.File]::WriteAllText((Join-Path $Base '_请求-影像.json'), (@{ case_no = $no; at = (Get-Date).ToString('s') } | ConvertTo-Json), (New-Object System.Text.UTF8Encoding($false)))
+                Prog '取影像'
                 $o3 = Ego $ImgMjs
                 $rec.steps += [ordered]@{ step = 'images'; code = $o3.code; out = $o3.text }
                 $imgOk = [regex]::Match($o3.text, 'IMG_OK=(\S+)').Groups[1].Value
                 if ($imgOk -eq $no) { Say '影像清单 OK' } else { Say ('影像清单未取到 exit=' + $o3.code + '（继续，材料项记待核）') }
                 # 页面路线也接影像 AI：页面采集负责 29 条规则的数据，接口包只用来拿影像地址
+                Prog '认图（一页十几秒）'
                 $ai = Do-ImageAI $no
                 $rec.steps += [ordered]@{ step = 'image_ai'; ok = $ai.ok; msg = ($ai.note -join '；') }
                 Say ('影像 AI：' + ($ai.note -join '；'))
             }
         }
         if (-not (Step-Check)) { throw 'TICKET_LOST' }
+        Prog '对比判断'
         $cmp = Do-Compare $no
         $rec.steps += [ordered]@{ step = 'compare'; ok = $cmp.ok; msg = $cmp.msg }
         $rec.compare = $cmp
@@ -267,6 +283,7 @@ function Do-Case([string]$no) {
             if ($SimpleProbe -or $isSimple) {
                 $sreq = @{ case_no = $no; mode = $(if ($SimpleProbe) { 'probe' } else { 'apply' }) }
                 [IO.File]::WriteAllText((Join-Path $Base '_请求-简易.json'), ($sreq | ConvertTo-Json), (New-Object System.Text.UTF8Encoding($false)))
+                Prog '改成简易案件'
                 $os = Ego $SimpleMjs 420   # 每步等转圈停；脚本里每步最多 3 分钟保底
                 $line = @(($os.text -split "`n") | Where-Object { $_ -match '^SIMPLE_' } | Select-Object -Last 1)[0]
                 if (-not $line) { $line = 'SIMPLE_FAIL 没输出（exit=' + $os.code + '）' }
@@ -320,7 +337,6 @@ try {
     if ($MaxCases -gt 0 -and $targets.Count -gt $MaxCases) { $targets = $targets[0..($MaxCases - 1)] }
 
     # 进度文件：平台工作台「自动初审」卡片读它显示「正在跑 第几件/共几件：立案号」（046）
-    $ProgFile = Join-Path $Base '自动初审-进度.json'
     $prog = { param($i, $no) [ordered]@{ running = $true; index = $i; total = $targets.Count; pendingAll = $pendingAll; case_no = $no; at = (Get-Date).ToString('o') } | ConvertTo-Json | Set-Content -LiteralPath $ProgFile -Encoding utf8 }
     $idx = 0
     foreach ($no in $targets) {

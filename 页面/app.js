@@ -1171,16 +1171,36 @@
         },
       });
     }
+    startChushenLive();
     if (deskOpen) {
       const again = list.find((w) => w.id === deskOpen.id);
       if (again) openDeskResults(again); else closeDeskResults();
     }
   }
 
+  // 075：自动初审卡片实时刷新——每 5 秒问一次，只改「正在审哪件/到哪一步」、计数和时间，不重画整张卡（不打断拖动、开关）
+  let chushenLiveTimer = null;
+  function startChushenLive() {
+    clearInterval(chushenLiveTimer);
+    const tick = async () => {
+      const card = document.querySelector('.wf-card[data-wf="chushen"]');
+      if (!card || !card.isConnected || card.closest('.hidden') || document.hidden) return;
+      let r;
+      try { r = await api('/api/chushen/live'); } catch (e) { return; }
+      const line = card.querySelector('.wf-current-case');
+      if (line) { line.textContent = r.currentCase || ''; line.classList.toggle('is-running', /^正在审/.test(r.currentCase || '')); }
+      const chips = card.querySelector('.wf-stats');
+      if (chips && r.stats) chips.innerHTML = r.stats.map((x) => `<span class="wf-chip tone-${x.tone}">${escapeHtml(x.label)}</span>`).join('');
+      const tm = card.querySelector('.wf-time');
+      if (tm && r.lastAt) tm.textContent = relTime(r.lastAt);
+    };
+    chushenLiveTimer = setInterval(tick, 5000);
+  }
+
   // 卡片左下角：值守类是开关；有统计的显示彩色计数；其余显示简短状态（没有就空着）
   function deskFoot(wf) {
     // 「通过 N」下面补一行当前处理的案件号；整体字号调小（2026-12-02 用户要求）
-    const caseLine = wf.currentCase ? `<span class="wf-current-case">${escapeHtml(wf.currentCase)}</span>` : '';
+    const caseLine = wf.currentCase || wf.kind === 'chushen' ? `<span class="wf-current-case${/^正在审/.test(wf.currentCase || '') ? ' is-running' : ''}">${escapeHtml(wf.currentCase || '')}</span>` : '';
     if (wf.toggle) {
       // 值守类：开关 + 状态小标签（比如财务机器人在不在线）
       const extra = wf.stats && wf.stats.length ? `<span class="wf-stats wf-stats-sm">${wf.stats.map((x) => `<span class="wf-chip tone-${x.tone}">${escapeHtml(x.label)}</span>`).join('')}</span>` : '';

@@ -1,7 +1,7 @@
 {
-  "last_task_id": "074",
-  "next_task_file": "与Claude/任务单/074-机器人转发.json",
-  "status": "073、074 等 DSH 应用；072 批注对照待重跑；071 待有简易件再测",
+  "last_task_id": "075",
+  "next_task_file": "与Claude/任务单/075-自动初审实时显示.json",
+  "status": "073–075 等 DSH 按顺序应用；072 批注对照待重跑；071 待有简易件再测",
   "need_new_session": false,
-  "updated_at": "2026-12-04T10:50:00+07:00"
+  "updated_at": "2026-12-04T11:10:00+07:00"
 }
