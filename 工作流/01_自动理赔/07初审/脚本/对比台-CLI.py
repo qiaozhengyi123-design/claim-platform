@@ -525,6 +525,9 @@ def apply_extra(inputs, extra):
     # 067：申请了哪些责任（重疾要查病理报告）、出险原因文字（理赔层写明受伤就按意外）
     if isinstance(extra.get("claim_checked"), list):
         inputs["claim_checked"] = [str(x) for x in extra["claim_checked"]]
+    for key in ("hospital_name", "accident_desc"):   # 070
+        if str(extra.get(key) or "").strip():
+            inputs[key] = str(extra[key]).strip()
     if str(extra.get("accident_cause") or "").strip():
         inputs["accident_cause"] = str(extra["accident_cause"]).strip()
     if str(extra.get("policy_used") or "").strip():

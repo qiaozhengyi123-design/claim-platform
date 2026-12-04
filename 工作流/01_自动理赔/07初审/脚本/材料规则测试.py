@@ -121,6 +121,17 @@ checks.append(("只剩医院核对待核→按通过；还有别的待核或缺�
                E.only_hospital_pending([{"编号": "C-医院-1"}], []) and not E.only_hospital_pending([{"编号": "C-医院-1"}, {"编号": "R4"}], [])
                and not E.only_hospital_pending([{"编号": "C-医院-1"}], [{"编号": "S-列表-1"}])))
 
+# ---- 070：理赔层「医院名称」框、事故描述「猫爪了」 ----
+r = run(FEE, kind="意外伤害医疗", events=[{"hospital": "本代码表中不存在的其他医院"}],
+        invoices=[{"发票号码": "1", "现金支付": 10, "收款单位": "洛阳市第六人民医院"}])
+checks.append(("治疗医院是「其他医院」、没填医院名称→待核", st(r, "C-医院-1") == "待核"))
+out = E.compare({"规则输入": {"age": 30, "id_type": "身份证", "medical_kind": "意外伤害医疗", "hospital_name": "第六人民医院"},
+                 "理赔层": [{"hospital": "本代码表中不存在的其他医院"}],
+                 "发票证据": {"发票": [{"发票号码": "1", "现金支付": 10, "收款单位": "洛阳市第六人民医院"}]}})
+checks.append(("治疗医院是「其他医院」、医院名称填了第六人民医院→和发票对上", next(x for x in out["规则"] if x["编号"] == "C-医院-1")["状态"] == "通过"))
+r2, _ = run2([{"类型": "发票"}, {"类型": "未识别", "清晰": False}], {"accident_desc": "猫爪了"})
+checks.append(("事故描述「猫爪了」→按意外、不卡清晰度", st(r2, "C-材料-事故证明") == "通过" and st(r2, "C-单据-清晰") == "通过"))
+
 passed = 0
 for name, ok in checks:
     print(("  ✓ " if ok else "  ✗ ") + name)

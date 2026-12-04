@@ -1009,9 +1009,18 @@ def compare(payload):
 
     # ---- 八B2、定点医院：口径照搬用户网页插件（工具/外部工具/网页自动识别，默认关键字 1.7.12）----
     # 基层机构优先判非定点（社区卫生服务中心带“中心”也算非定点），再看定点关键字，都不中算非定点
+    # 070：治疗医院选了「本代码表中不存在的其他医院」，真名在旁边「医院名称」框里（用户截图），用它
+    typed_hospital = _cmp_text(inputs.get("hospital_name"))
+
+    def claim_hospital(value):
+        value = _cmp_text(value)
+        if value and (("其他医院" in value) or ("不存在" in value)) and typed_hospital:
+            return typed_hospital
+        return value
+
     claim_hospitals = []
     for row in event_rows:
-        value = _cmp_text(row.get("hospital"))
+        value = claim_hospital(row.get("hospital"))
         if value and value not in claim_hospitals and "其他医院" not in value:
             claim_hospitals.append(value)
     source = "理赔层"
@@ -1033,7 +1042,7 @@ def compare(payload):
         payees = invoice_analysis["收款单位"]
         hospitals = []
         for row in event_rows:
-            value = _cmp_text(row.get("hospital"))
+            value = claim_hospital(row.get("hospital"))
             if value and value not in hospitals:
                 hospitals.append(value)
         if not payees:
@@ -1179,8 +1188,9 @@ def compare(payload):
                     or any("住院" in _cmp_text(row.get("treatment_status")) for row in event_rows)
                     or any(isinstance(inv, dict) and inv.get("住院") for inv in invoice_records))
     # 067：理赔层（出险原因、事件名）写了猫抓狗咬/划伤割伤裂伤摔伤/缝针这类，直接按意外（用户批文：看意外大多从理赔层就能判断）
-    claim_text = " ".join([_cmp_text(inputs.get("accident_cause"))] + [_cmp_text(r.get("event_name")) for r in event_rows])
-    obvious_injury = bool(re.search(r"猫抓|狗咬|犬咬|猫咬|咬伤|抓伤|划伤|切伤|割伤|裂伤|摔伤|擦伤|挫伤|扭伤|缝针|缝合|外伤", claim_text))
+    claim_text = " ".join([_cmp_text(inputs.get("accident_desc")), _cmp_text(inputs.get("accident_cause"))] + [_cmp_text(r.get("event_name")) for r in event_rows])
+    # 070：事故描述常写「猫爪了」（爪不是抓），也算
+    obvious_injury = bool(re.search(r"猫抓|猫爪|狗爪|狗抓|狗咬|犬咬|猫咬|咬伤|抓伤|爪伤|挠伤|划伤|切伤|割伤|裂伤|摔伤|擦伤|挫伤|扭伤|缝针|缝合|外伤", claim_text))
     # 065：打狂犬疫苗/免疫球蛋白 = 猫抓狗咬 = 意外（用户 2026-12-03）
     rabies = docs["狂犬"] or any(isinstance(inv, dict) and (inv.get("狂犬") or any(k in ("狂犬", "免疫球蛋白") for k in (inv.get("明细") or [])))
                                 for inv in invoice_records)

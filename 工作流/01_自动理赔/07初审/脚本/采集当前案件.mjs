@@ -584,6 +584,8 @@ const extra = {
   claim_type: "医疗",
   medical_kind: medicalKind,
   claim_checked: kindInfo.checked,
+  hospital_name: getv("医院名称"),      // 070：治疗医院选「本代码表中不存在的其他医院」时，真名填在这个框里
+  accident_desc: getv("事故描述"),      // 070：如「猫爪了」，理赔层写明受伤就按意外
   accident_cause: kindInfo.cause,
   accident_cause_shape: kindInfo.causeShape,   // 只有标签结构、不含文字，供排查字段长什么样
   accident_cause_vue: kindInfo.causeVue,
