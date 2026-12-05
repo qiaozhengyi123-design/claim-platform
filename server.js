@@ -9876,14 +9876,61 @@ function chushenCounts(result) {
 }
 // 054：自动初审结果列表默认只显示「没批阅、没清掉」的件；批一件少一件，也可以一键清空
 const CHUSHEN_HIDE_FILE = path.join(DATA, '初审列表已清.json');
+// 080：改完规则把案池里的老件整件重跑（重新进内网采集 + 认图 + 判断）。旧结果改名留底；旧批注清掉（存档），重新批
+const CHUSHEN_RERUN_FILE = path.join(DATA, '初审重跑.json');
+const CHUSHEN_REVIEW_ARCHIVE = path.join(DATA, '复核-重跑前存档.json');   // 清掉的旧批注存这里（本机，不进 git）
+function chushenPool() {
+  // 值守每轮先刷列表，最新一份 案件清单-07-*.json 就是现在案池里的件
+  const root = path.join(CHUSHEN_BASE, '原始');
+  let best = null;
+  try { for (const f of fs.readdirSync(root)) if (/^案件清单-07-.*\.json$/.test(f)) { const m = fs.statSync(path.join(root, f)).mtimeMs; if (!best || m > best.m) best = { f: path.join(root, f), m }; } } catch (e) { /* ignore */ }
+  const lst = best ? readJson(best.f, {}) : {};
+  return new Set((lst.cases || []).map((c) => String(c.case_no || '')).filter(Boolean));
+}
+function chushenRerun(only) {
+  const pool = chushenPool();
+  if (!pool.size) return { ok: false, error: '没找到案池清单（初审还没刷过列表），先点「立即跑一轮」' };
+  const rerun = readJson(CHUSHEN_RERUN_FILE, {});
+  const hidden = readJson(CHUSHEN_HIDE_FILE, {});
+  const reviews = reviewAll();
+  const archive = readJson(CHUSHEN_REVIEW_ARCHIVE, {});
+  const stamp = new Date().toISOString().replace(/[-:]/g, '').slice(0, 15);
+  let n = 0, gone = 0;
+  for (const d of chushenCaseDirs()) {
+    if (only && !only.includes(d.caseNo)) continue;
+    if (!pool.has(d.caseNo)) { gone++; continue; }       // 已经不在案池（办走了）的不动，留着批注对照用
+    try { fs.renameSync(d.file, path.join(d.dir, `对比结果-重跑前-${stamp}.json`)); } catch (e) { continue; }
+    // 用户要求（12-05）：重跑就当全新的件——旧批注清掉，图片改过的类型也撤掉，免得新结果沿用旧批注看不出规则对不对
+    if (reviews[d.caseNo]) { (archive[d.caseNo] = archive[d.caseNo] || []).push({ ...reviews[d.caseNo], 清掉于: nowIso() }); delete reviews[d.caseNo]; }
+    const fix = path.join(d.dir, '单据类型更正.json');
+    if (fs.existsSync(fix)) { try { fs.renameSync(fix, path.join(d.dir, `单据类型更正-重跑前-${stamp}.json`)); } catch (e) { /* ignore */ } }
+    rerun[d.caseNo] = nowIso();
+    delete hidden[d.caseNo];
+    n++;
+  }
+  writeJson(CHUSHEN_RERUN_FILE, rerun);
+  writeJson(CHUSHEN_HIDE_FILE, hidden);
+  writeJson(REVIEW_FILE, reviews);
+  writeJson(CHUSHEN_REVIEW_ARCHIVE, archive);
+  if (n && chushenConfig().enabled) runNowFlag('初审');
+  return { ok: true, n, gone, on: chushenConfig().enabled };
+}
+// 重跑过的件：重跑之后还没再批阅，就当没批过（重新出现在列表里等你批）
+function chushenReviewedNow(caseNo, reviews, rerun) {
+  const rv = reviews[caseNo];
+  if (!rv) return false;
+  return !(rerun[caseNo] && String(rv.at || '') < rerun[caseNo]);
+}
 function deskResults(id, opts = {}) {
   if (id === 'chushen') {
     const reviews = reviewAll();
     const sent = readJson(LEDGER_SENT_FILE, {});
     const hidden = readJson(CHUSHEN_HIDE_FILE, {});
+    const rerun = readJson(CHUSHEN_RERUN_FILE, {});
     const dirs = chushenCaseDirs().slice(0, 200);
-    const shown = opts.all ? dirs : dirs.filter((d) => !reviews[d.caseNo] && !hidden[d.caseNo]);
-    deskResults.lastHiddenN = dirs.length - dirs.filter((d) => !reviews[d.caseNo] && !hidden[d.caseNo]).length;
+    const open = (d) => !chushenReviewedNow(d.caseNo, reviews, rerun) && !hidden[d.caseNo];
+    const shown = opts.all ? dirs : dirs.filter(open);
+    deskResults.lastHiddenN = dirs.length - dirs.filter(open).length;
     return shown.slice(0, 80).map((d) => {
       const r = readJson(d.file, {});
       const c = chushenCounts(r);
@@ -11077,6 +11124,11 @@ const server = http.createServer(async (req, res) => {
       deskResults.lastHiddenN = 0;
       const items = deskResults(String(url.searchParams.get('id') || ''), { all: url.searchParams.get('all') === '1' });
       return sendJson(res, 200, { ok: true, items, hiddenN: deskResults.lastHiddenN || 0 });
+    }
+    if (pathname === '/api/chushen/rerun' && req.method === 'POST') {
+      const body = await readBody(req);
+      const r = chushenRerun(Array.isArray(body.cases) && body.cases.length ? body.cases.map(String) : null);
+      return sendJson(res, r.ok ? 200 : 400, r);
     }
     if (pathname === '/api/chushen/hide' && req.method === 'POST') {
       const body = await readBody(req);

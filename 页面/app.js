@@ -1259,7 +1259,7 @@
     box.classList.remove('hidden');
     const actions = wf.kind === 'autopay'
       ? `<button class="button primary" data-act="run">立即跑一次</button>`
-      : wf.kind === 'chushen' ? `<button class="button primary" data-act="csrun">立即跑一轮</button><button class="button" data-act="csclear" title="把列表里现在这些件都清掉（不删结果，点「显示已批阅/已清」还能看到）">清空列表</button><button class="button ghost" data-act="csall"></button><button class="button" data-act="cscmp" title="把你批过的件用新规则再审一遍，看你标的问题改好没有">批注对照</button>`
+      : wf.kind === 'chushen' ? `<button class="button primary" data-act="csrun">立即跑一轮</button><button class="button" data-act="csclear" title="把列表里现在这些件都清掉（不删结果，点「显示已批阅/已清」还能看到）">清空列表</button><button class="button ghost" data-act="csall"></button><button class="button" data-act="cscmp" title="把你批过的件用新规则再审一遍，看你标的问题改好没有">批注对照</button><button class="button" data-act="csrerun" title="改完规则后，把案池里还在的件整件重跑一遍（重新采集、认图、判断）">案池重跑</button>`
       : wf.kind === 'flow' ? `<button class="button" data-act="edit">打开流程</button>` : '';
     box.innerHTML = `<header class="wf-head" title="再点一下收起，回到工作流列表">
         <span class="wf-back">${icon('arrow-right', 16)}</span>
@@ -1297,6 +1297,12 @@
             if (!confirm(`把列表里这 ${keys.length} 件清掉？没批阅的也会清掉（结果文件不删，点「显示已批阅/已清」还能找回）`)) return;
             await api('/api/chushen/hide', { method: 'POST', body: JSON.stringify({ cases: keys }) });
             toast(`已清掉 ${keys.length} 件`); await load();
+          }
+          if (act === 'csrerun') {
+            if (!confirm('把案池里还在的件全部重新跑一遍？\n· 会重新进内网采集、认图、判断，一件几分钟，按每轮的件数慢慢跑完\n· 这些件的旧批注（对错、规则批注、图片改过的类型）全部清掉，当新件重新审，跑完重新出现在列表里等你批\n· 旧结果和旧批注都存了一份在本机，不会真丢\n· 已经不在案池（办走了）的件不动')) return;
+            const r = await api('/api/chushen/rerun', { method: 'POST', body: '{}' });
+            toast(r.n ? `已排上重跑 ${r.n} 件${r.gone ? `（${r.gone} 件已不在案池，没动）` : ''}${r.on ? '，1 分钟内开跑' : '；自动初审开关是关的，打开后才会跑'}` : '案池里没有能重跑的件');
+            await load();
           }
           if (act === 'csall') { showAll = !showAll; await load(); }
           if (act === 'cscmp') openRereview();
