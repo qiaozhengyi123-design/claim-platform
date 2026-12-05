@@ -1,8 +1,8 @@
 {
-  "last_task_id": "088",
-  "next_task_file": "与Claude/任务单/088-两大卡点拆原因.json",
-  "status": "088 本机已拆因完成：C-医院-1 命中17件=认字漏字9/同院别名3/读错栏2/真另一家3；采集缺项39条重采=13案，真卡2件。待主脑出打磨补丁",
-  "git_pushed": true,
+  "last_task_id": "089",
+  "next_task_file": "与Claude/任务单/089-医院核对修后复算.json",
+  "status": "主脑已按 088 改 C-医院-1（括号别名、同票号院名合并），待本机 089 重算验证",
+  "git_pushed": false,
   "need_new_session": false,
-  "updated_at": "2026-12-05T17:41:00+07:00"
+  "updated_at": "2026-12-05T18:20:00+07:00"
 }

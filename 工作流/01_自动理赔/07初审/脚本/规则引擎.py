@@ -338,6 +338,11 @@ def _org_core(value):
 
 
 def _org_match(payee, hospital):
+    # 089：理赔层「XX医院（别名）」时，发票常用括号里的别名（088 尾号0550），括号内名字也拿来比
+    for alias in re.findall(r"[（(]([^）)]*)[）)]", _cmp_text(hospital)):
+        alias = re.sub(r"\s+", "", alias)
+        if len(alias) >= 4 and any(k in alias for k in ("医院", "卫生院", "中心", "诊所")) and _org_match(payee, alias):
+            return True
     a, b = _org_core(payee), _org_core(hospital)
     if not a or not b:
         return False
@@ -460,6 +465,13 @@ def analyze_invoices(records):
             })
         elif duplicated:
             duplicate_numbers.append(number)
+            # 089：同一票号的另一张（多是同票重拍/两份影像）认出的院名也留着，别把认对的那张丢了（088 尾号0549）
+            for row in unique:
+                if row["发票号码"] == number:
+                    row["院名"] = [x for x in dict.fromkeys(row["院名"] + names) if x]
+                    if not row["收款单位"] and payee:
+                        row["收款单位"] = payee
+                    break
         detail.append({
             "序号": item.get("序号", index),
             "发票号码": number,
