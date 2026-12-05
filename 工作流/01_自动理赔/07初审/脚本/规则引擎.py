@@ -130,6 +130,11 @@ def check_address(address):
     text = str(address or "").strip()
     if len(text) < 6:
         return {"通过": False, "问题": ["地址过短，无法判断详细程度"]}
+    # 077 用户批注：镇/乡地址，镇后面有「几组」「几号」「几区」任一项就算详细（如 某镇3区5号、某镇6组）
+    town = re.search(r"(镇|乡)(?!村)", text)
+    if town and "村" not in text[town.end():]:
+        if re.search(r"[\d一二三四五六七八九十百零〇两]+\s*(组|队|号|区)", text[town.end():]):
+            return {"通过": True, "问题": []}
     if "村" in text:
         if re.search(r"(组|队|号)", text):
             return {"通过": True, "问题": []}

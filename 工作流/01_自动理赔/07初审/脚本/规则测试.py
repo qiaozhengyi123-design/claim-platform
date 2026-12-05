@@ -26,6 +26,10 @@ check("5岁学龄前通过", check_occupation(5, "女", "8010103", "无")["通�
 
 check("农村地址详细通过", check_address("河南省某县某镇某村第三组10号")["通过"])
 check("农村地址缺组号不通过", not check_address("河南省某县某镇某村")["通过"])
+check("镇地址有组通过（077）", check_address("河南省某县某镇6组")["通过"])
+check("镇地址有区号通过（077）", check_address("河南省某县某镇3区5号")["通过"])
+check("镇地址只写社区没号不通过（077）", not check_address("河南省某县某镇某社区")["通过"])
+check("镇地址只到镇不通过（077）", not check_address("河南省某县某某镇")["通过"])
 check("城市地址详细通过", check_address("河南省某市某区某路8号3单元601室")["通过"])
 check("城市地址缺门牌不通过", not check_address("河南省某市某区某路")["通过"])
 
