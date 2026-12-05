@@ -2,7 +2,7 @@
   "last_task_id": "089",
   "next_task_file": "",
   "status": "089 复算完成：C-医院-1 命中 17→16（0549 修好、0550 仍命中），整页找全名救不了这批（收款单位章 OCR 认字不行），重采超上限是老数据；待主脑补 0550 别名关键字",
-  "git_pushed": false,
+  "git_pushed": true,
   "need_new_session": false,
   "updated_at": "2026-12-05T18:30:00+07:00"
 }
