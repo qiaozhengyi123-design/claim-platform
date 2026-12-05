@@ -10088,6 +10088,13 @@ function relayHistory(beforeId, limit = 20) {
 function relayMemory() {
   try { return fs.readFileSync(RELAY_MEMORY_FILE, 'utf8').slice(-6000).trim(); } catch (e) { return ''; }
 }
+// 082：「记住…」由平台直接写进记忆本，不靠模型调工具（079 实测模型写文件会卡住）
+function relayRemember(textValue) {
+  const m = String(textValue || '').trim().match(/^(?:请|帮我)?(?:记住|记一下|记下来)[：:，,\s]*([\s\S]+)$/);
+  if (!m) return false;
+  const d = new Date(); const day = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  try { fs.mkdirSync(path.dirname(RELAY_MEMORY_FILE), { recursive: true }); fs.appendFileSync(RELAY_MEMORY_FILE, `- ${day} ${m[1].replace(/\s+/g, ' ').trim()}\n`, 'utf8'); return true; } catch (e) { return false; }
+}
 function relayPrompt(id, textValue, withHistory, msgView) {
   const history = withHistory ? relayHistory(id) : '';
   const memory = relayMemory();
@@ -10097,7 +10104,7 @@ function relayPrompt(id, textValue, withHistory, msgView) {
     '改完要在回复里说清怎么生效：只动了 页面\\ 下的文件 → 「刷新页面就行」；动了 server.js → 「要重启平台」。不要自己重启平台（会把正在干活的你也关掉）。',
     '初审业务规则（规则引擎.py、单据规则.py 的判断口径）以主脑补丁为准，你不改，用户要改就记进反馈单交给主脑；活太大（新做一整块功能、动付款逻辑）先说打算怎么改、问用户要不要做。',
     '平台小修：先 git pull --rebase，改完自测、commit、push。付款、给同事发消息这类撤不回的事先问用户，不要直接做；内网只读。不要自己写 与Claude\\平台消息 里的回复文件，平台会把你最后一段话当回复显示。',
-    '记忆：用户说「记住…」「以后…」这类要长期记的，追加一行到 ' + RELAY_MEMORY_FILE + '（格式：- 日期 内容），回复里说「记下了」。',
+    '记忆：记忆本由平台自己写（用户说「记住…」时平台已经记好了），你不要动记忆本文件，回复里确认一句「记下了」就行。',
     '最后用中文大白话回复，开头先说结论，三句以内。',
     memory ? '\n【记忆本（用户让你长期记住的）】\n' + memory : '',
     history ? '\n【之前在平台上的对话】\n' + history : '',
@@ -10125,7 +10132,7 @@ function findClaudeCommand() {
 }
 function spawnClaudeChild(cmd, sessionId) {
   const args = [...cmd.pre, '-p', '--output-format', 'stream-json', '--verbose', '--permission-mode', 'acceptEdits',
-    '--allowedTools', 'Bash,PowerShell,Read,Edit,Write,Glob,Grep,WebFetch,WebSearch'];
+    '--allowedTools', 'Bash,PowerShell,Read,Edit,Write,Glob,Grep,WebFetch,WebSearch', '--max-turns', '40'];
   if (sessionId) args.push('--resume', sessionId);
   const env = { ...process.env };
   for (const k of Object.keys(env)) if (/^DSH_/.test(k)) delete env[k];   // 别带 DSH 沙箱标记（ego 会拒连）
@@ -10151,6 +10158,7 @@ function relayRunOne(id) {
     const msg = readJson(path.join(DSH_INBOX, id + '.json'), {});
     writeJson(path.join(DSH_INBOX, id + '-接单.json'), { at: nowIso(), by: '本机CC' });
     const saved = readJson(RELAY_SESSION_FILE, {});
+    if (relayRemember(msg.text)) relayLogLine(`${id} 已写进记忆本`);
     const attempt = (sessionId, withHistory, retried) => {
       const cmd = findClaudeCommand();
       relayLogLine(`${id} 开始：CC=${cmd ? cmd.exe + (cmd.pre[0] ? ' ' + cmd.pre[0] : '') : '没找到'} session=${sessionId || '新'}`);
@@ -10158,23 +10166,28 @@ function relayRunOne(id) {
       let child;
       try { child = spawnClaudeChild(cmd, sessionId); } catch (e) { return done('启动本机CC失败：' + (e.message || e), true); }
       relayLogLine(`${id} 已启动 pid=${child.pid}`);
-      let buffer = ''; let finalText = ''; const texts = []; let stderr = ''; let ended = false;
-      const killer = setTimeout(() => { stderr += '\n超过 10 分钟没完成，已停止'; relayLogLine(`${id} 超时，杀进程树`); killTree(child); }, 10 * 60000);
+      let buffer = ''; let finalText = ''; const texts = []; let stderr = ''; let ended = false; let gotResult = false; let curSession = '';
+      const killer = setTimeout(() => { stderr += '\n超过 5 分钟没完成，已停止'; relayLogLine(`${id} 超时，杀进程树`); killTree(child); }, 5 * 60000);
       const handle = (line) => {
         let ev; try { ev = JSON.parse(line); } catch (e) { return; }
-        if (ev.session_id) writeJson(RELAY_SESSION_FILE, { sessionId: ev.session_id, updatedAt: nowIso() });
+        if (ev.session_id) curSession = ev.session_id;
         if (ev.type === 'assistant' && ev.message && Array.isArray(ev.message.content)) {
           for (const c of ev.message.content) {
             if (c.type === 'text' && c.text) texts.push(c.text);
-            if (c.type === 'tool_use') relayLogLine(`${id} 调用 ${c.name}`);
+            if (c.type === 'tool_use') relayLogLine(`${id} 调用 ${c.name} ${JSON.stringify(c.input || {}).slice(0, 200)}`);
           }
         }
+        if (ev.type === 'user' && ev.message && Array.isArray(ev.message.content)) {
+          for (const c of ev.message.content) if (c.type === 'tool_result') relayLogLine(`${id} 工具结果${c.is_error ? '（出错）' : ''} ${JSON.stringify(c.content || '').slice(0, 200)}`);
+        }
+        if (ev.type === 'system' && ev.subtype) relayLogLine(`${id} 系统 ${ev.subtype}`);
         if (ev.type === 'result') {
           if (ev.is_error) stderr += '\n' + String(ev.result || ev.subtype || '出错');
-          else if (ev.result) finalText = String(ev.result);
+          else if (ev.result) { finalText = String(ev.result); if (curSession) writeJson(RELAY_SESSION_FILE, { sessionId: curSession, updatedAt: nowIso() }); }
           relayLogLine(`${id} 结束 ${ev.subtype || ''}`);
-          // 拿到最终回复就收工，不等子进程把管道全关掉
-          setTimeout(() => { if (!ended) { killTree(child); finishUp(0); } }, 1500);
+          // 082：拿到回复后让 CC 自己退出（它要把这轮对话存盘，下次 --resume 才找得到；079 是 1.5 秒就杀，存不全）；30 秒还不退再杀
+          gotResult = true;
+          setTimeout(() => { if (!ended) { relayLogLine(`${id} 回复后 30 秒没退出，结束进程`); killTree(child); finishUp(0); } }, 30000);
         }
       };
       child.stdout.on('data', (c) => { buffer += c.toString(); const lines = buffer.split(/\r?\n/); buffer = lines.pop() || ''; lines.forEach(handle); });
