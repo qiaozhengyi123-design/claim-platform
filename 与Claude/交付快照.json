@@ -1,8 +1,8 @@
 {
   "last_task_id": "085",
   "next_task_file": "与Claude/任务单/085-本机命令跑不了.json",
-  "status": "083/084 已完成；085：给后台 CC 换平台自己的临时目录（数据\\临时\\cc）+ git 通道兜底代提交反馈，等本机验证命令能不能跑",
-  "git_pushed": true,
+  "status": "085 已完成：后台 CC 换用 数据\\临时\\cc 临时目录后命令能跑（T1 环境变量、T2 node/git 自测都通过），反馈单自己 commit + push 成功",
+  "git_pushed": false,
   "need_new_session": false,
-  "updated_at": "2026-12-05T17:30:00+07:00"
+  "updated_at": "2026-12-05T17:45:00+07:00"
 }
