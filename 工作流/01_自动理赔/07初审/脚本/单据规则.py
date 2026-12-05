@@ -274,7 +274,9 @@ def grandchild_on_hukou(text):
     """户口本被保人页写的是孙子/孙女/外孙这一辈：按理要出生证明，实际补情况说明。"""
     s = _flat(text)
     # 065：「与户主关系」那一栏常常只认出一个「孙」字
-    return bool(re.search(r"(外?孙子|外?孙女|孙媳|外孙)", s) or re.search(r"户主关系[:：]?外?孙", s))
+    # 102：关系栏的值常和「户主或与户主关系」隔开好几栏，只剩单独一行「孙」/「外孙」
+    return bool(re.search(r"(外?孙子|外?孙女|孙媳|外孙)", s) or re.search(r"户主关系[:：]?外?孙", s)
+                or re.search(r"(?m)^\s*外?孙\s*$", text or ""))
 
 
 def page_marker(text):
@@ -332,6 +334,7 @@ def selftest():
         ("分割单", classify("医疗费用报销分割单 已报销金额 剩余金额") == "分割单"),
         ("病历里的受伤经过", accident_cause("患者于2小时前骑电动车与汽车相撞") == "交通" and accident_cause("不慎摔伤右腕") == "意外" and accident_cause("反复腰痛3年加重1周") == ""),
         ("户口本孙辈", grandchild_on_hukou("户主或与户主关系 孙女") and not grandchild_on_hukou("户主或与户主关系 长女")),
+        ("关系栏和标签隔开、单独一行孙（102）", grandchild_on_hukou("户主或与户主关系\n曾用名\n性别 男\n孙\n") and not grandchild_on_hukou("户主或与户主关系\n子\n姓名 孙某某\n")),
         ("户口本关系栏只认出一个孙字", grandchild_on_hukou("户主或与户主关系 孙") and not grandchild_on_hukou("户主或与户主关系 子")),
         ("一张票两个医院名都留着", invoice_fields("医疗收费票据 某县第六人民医院 门诊 西药费 10.00 收款单位(章)：某县中医院").get("医院候选") == ["某县中医院", "某县第六人民医院"]),
         ("卫生室/社区中心也认", hospital("收款单位：某村卫生室") == "某村卫生室" and hospital("某区某街道社区卫生服务中心 收费") == "某区某街道社区卫生服务中心"),
