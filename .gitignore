@@ -24,6 +24,8 @@ _*.ps1
 
 # 平台本地 Agent 页转给 DSH 的消息（只在本机，不进仓库）
 与Claude/平台消息/
+# Claude Code 项目级权限配置（本机自动生成，不进仓库）
+.claude/
 qr*.png
 与Claude/复核/*.bak
 工具/外部工具/自动填表/src/CaseClipboardAssistant/bin/

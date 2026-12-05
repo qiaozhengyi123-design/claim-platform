@@ -33,38 +33,41 @@ if (await onLogin()) {
   if (await onLogin()) out({ ok: false, error: "内网没登录上" });
 }
 
-// 填条件：按表单项标签找输入框（element-ui）；日期框写文字后触发 change，组件会自己解析
+// 填条件：按表单项标签定位输入框，再用 page.fill 真打字。
+// 坑（2026-12-05 修）：el-date-picker 只认真键盘输入；用 JS 直接设 input.value + 派发事件，只改显示、不更新提交的日期，
+// 导致查询一直用默认「今天」，有数据也查成 0 条。page.fill 会模拟真打字，日期才能真正提交。
+// 另一个坑：填完一个字段会触发 Vue 重渲染，把之前打的标记冲掉，所以每填一个字段都要重新定位。
 async function fill(field, value) {
-  return page.evaluate(([field, value, from, to]) => {
+  const locate = (reSrc) => page.evaluate((reSrc) => {
+    document.querySelectorAll("[data-fin]").forEach((el) => el.removeAttribute("data-fin"));
+    const re = new RegExp(reSrc);
     const t = (e) => ((e && (e.innerText || e.textContent)) || "").replace(/\s+/g, "");
     const items = [...document.querySelectorAll(".el-form-item")].filter((i) => i.offsetWidth);
-    const find = (re) => items.find((i) => re.test(t(i.querySelector(".el-form-item__label"))));
-    const set = (inp, v) => {
-      if (!inp) return false;
-      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
-      inp.focus();
-      setter.call(inp, v);
-      inp.dispatchEvent(new Event("input", { bubbles: true }));
-      inp.dispatchEvent(new Event("change", { bubbles: true }));
-      inp.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
-      inp.blur();
-      return true;
-    };
-    // 先清掉另一个号码框，免得上一轮的值带进来
-    for (const re of [/保单号/, /业务号/]) { const it = find(re); if (it) set(it.querySelector("input"), ""); }
-    const target = find(field === "业务号" ? /^业务号/ : /保单号/);
-    if (!target) return "找不到「" + field + "」输入框";
-    set(target.querySelector("input"), value);
-    const fromItem = find(/交易起期/);
-    const toItem = find(/交易止期/);
-    if (fromItem) set(fromItem.querySelector("input"), from);
-    if (toItem) set(toItem.querySelector("input"), to);
-    // 起止日期如果是一个区间组件（两个输入框在同一项里）
-    const range = find(/交易起期|交易日期/);
-    const ins = range ? range.querySelectorAll("input") : [];
-    if (ins.length === 2) { set(ins[0], from); set(ins[1], to); }
-    return "";
-  }, [field, value, from, to]);
+    const it = items.find((i) => re.test(t(i.querySelector(".el-form-item__label"))));
+    const inp = it && it.querySelector("input");
+    if (inp) { inp.setAttribute("data-fin", "cur"); return true; }
+    return false;
+  }, reSrc);
+  const setOne = async (reSrc, val) => {
+    if (!(await locate(reSrc))) return false;
+    await page.fill('[data-fin="cur"]', val);
+    return true;
+  };
+  // 先清掉两个号码框，避免上一轮的值带进来
+  await setOne("保单号", "");
+  await setOne("^业务号", "");
+  const okTarget = await setOne(field === "业务号" ? "^业务号" : "保单号", value);
+  if (!okTarget) return "找不到「" + field + "」输入框";
+  // 日期逐个重新定位再填；日期框在 change/blur 才提交，最后一个日期框没人接着 blur，主动失焦提交
+  await setOne("交易起期", from);
+  await setOne("交易止期", to);
+  await page.evaluate(() => { const el = document.activeElement; if (el && el.blur) el.blur(); });
+  await page.evaluate(() => {
+    const el = document.querySelector('[data-fin="cur"]');
+    if (el) { el.dispatchEvent(new Event("change", { bubbles: true })); el.blur(); }
+  });
+  await page.waitForTimeout(300);
+  return "";
 }
 
 async function search() {
