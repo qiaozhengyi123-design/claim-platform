@@ -1,6 +1,6 @@
 {
-  "last_seen_commit": "36b01b3d0726b636c1b84df7629cead22dcad5d6",
-  "last_run": "2026-12-05T17:30:00+07:00",
+  "last_seen_commit": "ea957c2d477f332e360120d6baea8ceb858c484b",
+  "last_run": "2026-12-05T15:40:00+07:00",
   "open_issues": {
     "082-本机会话续不上": {
       "rounds": 0,
@@ -16,7 +16,7 @@
     },
     "085-本机命令跑不了": {
       "rounds": 1,
-      "status": "后台 CC Bash 因系统 Temp\\claude EPERM 跑不了命令：spawnClaudeChild 改用 数据\\临时\\cc；git 通道兜底代提交反馈；下 085 验证"
+      "status": "已解决：TEMP/TMP/CLAUDE_CODE_TMPDIR 都指向 数据\\临时\\cc，node --check 和 git 自测通过，本机自己 push 成功"
     }
   },
   "说明": "主脑每小时巡检的书签：上次看到哪个提交、每个问题来回了几轮（≥3 轮没解决就停手通知用户）。083 起推送走越南电脑中转。"
