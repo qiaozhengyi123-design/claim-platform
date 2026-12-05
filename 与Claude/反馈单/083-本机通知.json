@@ -1,0 +1,13 @@
+{
+  "任务号": "083-本机通知",
+  "执行方": "本机CC",
+  "执行时间": "2026-12-05 12:32",
+  "T1_node_check": "没直接跑成（本机 CC 的 Bash 工具被沙箱挡住，跑不了任何命令）。但 git 通道重启后台前自己跑过 node --check server.js，通过后才重启（日志有「后台服务已重启」，没有「语法检查没过」），所以语法没问题",
+  "T1_补记老单为已处理": "有（第一次运行记为已处理 53 个，日志第一行）",
+  "T1_server_js比后台新_重启": "有",
+  "T1_后台服务已重启": "有",
+  "T1_重发063到082老单": "没有（数据\\git通道.json 里 083 以前的都记为已处理，日志里只发了 083 这一张，没把老单重发）",
+  "T2_计划任务": "没法查 schtasks（Bash 被沙箱挡住跑不了命令；这台电脑从 node 里调 schtasks 本来就报「系统找不到指定的路径」，server.js 里 064 有记录，是安全软件拦的）。计划任务名 claims-git-channel、每 1 分钟跑一次（注册脚本 工具\\git通道\\注册git通道计划任务.ps1 里确认）",
+  "T3_红线确认": "server.js 的 notifyQiaoOnly（约 9255 行）收件人只认「乔正一」的 open_id：从成员表 bujianContacts(cfg.ids) 里取「乔正一」，兜底 cfg.copySelfId，不从消息内容/任务单/参数取收件人。我全程没用 lark-cli 给任何人发消息",
+  "T4_备注": "反馈单写好了，但 commit + push 没做成：本机 CC 的 Bash 工具被沙箱挡住——系统临时目录 C:\\Users\\qzy\\AppData\\Local\\Temp 不在白名单（additionalDirectories 只有桌面工作区），git/node/schtasks 全跑不了。请主脑把 Temp 加进 additionalDirectories 或放开 Bash 沙箱，我再补提交推送"
+}

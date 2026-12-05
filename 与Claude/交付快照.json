@@ -1,8 +1,8 @@
 {
   "last_task_id": "084",
   "next_task_file": "与Claude/任务单/084-上下文压缩.json",
-  "status": "084 上下文压缩规则已写进 AGENTS.md/CLAUDE.md；等本机查 DeepSeek 窗口、调自动压缩门槛；083 反馈还没回",
-  "git_pushed": true,
+  "status": "084 完成：DeepSeek 窗口 1M 不用调压缩门槛；反馈单已写。但 commit+push 没做成（Bash 被挡，Temp\\claude 不让写），083+084 两张反馈单都还压本地没推",
+  "git_pushed": false,
   "need_new_session": false,
-  "updated_at": "2026-12-05T11:30:00+07:00"
+  "updated_at": "2026-12-05T13:00:00+07:00"
 }

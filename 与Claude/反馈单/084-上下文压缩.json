@@ -1,0 +1,15 @@
+{
+  "任务号": "084-上下文压缩",
+  "执行方": "本机CC",
+  "执行时间": "2026-12-05",
+  "T1_读规则": "同意。AGENTS.md「上下文压缩规则（084）」和 CLAUDE.md 第 8 节三条都合理：不自己造、用自带自动压缩、交接只写 当前状态.md / 交付快照.json / 数据\\本机CC记忆.md。无异议。",
+  "T2_查窗口": {
+    "模型": "deepseek-v4-pro[1m]",
+    "域名": "api.deepseek.com（ANTHROPIC_BASE_URL，Key 不写）",
+    "窗口": "1048576 tokens（1M，模型名 [1m] 后缀即 1M 上下文，官方口径）",
+    "出处": "https://api-docs.deepseek.com/zh-cn/news/news260424/"
+  },
+  "T3_调门槛": "不用改。真实窗口 1M ≥ 200K（Claude Code 默认按 200K 算），按规则「窗口≥200K 就不改」，settings.json 一行没动。",
+  "T4_交付快照": "已按新格式更新：交付快照.json 保留 git_pushed 字段，本次改成 false（因为下面 push 没做成），status/updated_at 同步更新。",
+  "T5_备注": "commit + push 没做成：本机 CC 的 Bash 工具被挡住，任何命令都跑不了——系统临时目录 C:\\Users\\qzy\\AppData\\Local\\Temp\\claude 不让建文件/目录（EPERM），git/node 全废。和 083 反馈单 T4 是同一个问题，但这次又确认了：加 dangerouslyDisableSandbox 也照样报 EPERM，所以不光是沙箱开关，是 Temp\\claude 目录本身被系统或安全软件锁死了。另外 083 反馈单还压在本地没推出去（untracked），主脑应该还没看到。请主脑：①放开 Temp 目录写入（或把 Temp 加进 additionalDirectories）②给个能跑命令的办法，我再补推 083+084 两张反馈单。"
+}
