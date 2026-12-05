@@ -1,10 +1,10 @@
 {
-  "last_seen_commit": "ea957c2d477f332e360120d6baea8ceb858c484b",
-  "last_run": "2026-12-05T15:40:00+07:00",
+  "last_seen_commit": "d824e54",
+  "last_run": "2026-12-05T15:55:00+07:00",
   "open_issues": {
     "082-本机会话续不上": {
-      "rounds": 0,
-      "status": "待主脑查 --resume 用什么 ID（083 起 git 通道任务单不续会话，不受影响）"
+      "rounds": 1,
+      "status": "下 086 让本机查会话文件存在哪、手动 --resume 能不能续，主脑按结果改"
     },
     "084-上下文压缩规则": {
       "rounds": 1,

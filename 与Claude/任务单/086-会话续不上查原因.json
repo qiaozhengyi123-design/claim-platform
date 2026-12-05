@@ -1,0 +1,33 @@
+{
+  "任务号": "086",
+  "下发方": "Claude",
+  "执行方": "本机",
+  "目标": "085 确认通过（命令能跑、能自己推）。接着修 082 留下的毛病：平台「本地 Agent」每次续上次对话（--resume 会话号）都报 No conversation found，只能靠聊天记录兜底。这张单只查原因、不改代码：看会话文件到底存没存、存在哪、手动续能不能续上，主脑按结果改。",
+  "先做": "git pull --rebase。没有补丁。全程只在本机跑命令，不碰内网。",
+  "步骤": [
+    {
+      "编号": "T1",
+      "名称": "拿平台存的会话号",
+      "做法": "看 数据\\本机CC会话.json和 数据\\本机CC日志.txt 最后一次「No conversation found」那行，记下会话号（只写前 8 位）",
+      "产出": "会话号前 8 位；日志里报错原话一行"
+    },
+    {
+      "编号": "T2",
+      "名称": "找会话文件",
+      "做法": "PowerShell 跑：echo $env:CLAUDE_CONFIG_DIR；Get-ChildItem $env:USERPROFILE\\.claude\\projects -Directory | Select Name；Get-ChildItem $env:USERPROFILE\\.claude\\projects -Recurse -Filter '<T1会话号前8位>*.jsonl' | Select FullName,Length,LastWriteTime。CLAUDE_CONFIG_DIR 有值的话，在那个目录下也找一遍 projects",
+      "产出": "CLAUDE_CONFIG_DIR 值；projects 下目录名（只列名字）；会话文件找到没有、在哪个目录、多大"
+    },
+    {
+      "编号": "T3",
+      "名称": "手动续一次",
+      "做法": "在平台仓库根目录（server.js 所在目录）PowerShell 里：claude -p '记住数字 7，只回好' --output-format json，记下返回里的 session_id；再跑 claude -p --resume <这个id> '刚才让你记的数字是几' --output-format json。然后把 $env:TEMP、$env:TMP、$env:CLAUDE_CODE_TMPDIR 都设成 数据\\临时\\cc 的完整路径，再重复这两条",
+      "产出": "两种情况下第二条能不能答出 7（能/报 No conversation found）；第一条跑完后 projects 下新多了哪个目录或文件"
+    },
+    {
+      "编号": "T4",
+      "名称": "反馈并推",
+      "做法": "写 与Claude\\反馈单\\086-会话续不上查原因.json（T1–T3 结果，不贴完整会话号和对话内容），交付快照.json 照实写，自己 add/commit/push。最后一段话三句以内大白话",
+      "产出": "反馈单"
+    }
+  ]
+}
