@@ -1,7 +1,8 @@
 {
-  "last_task_id": "083",
-  "next_task_file": "与Claude/任务单/083-本机通知.json",
-  "status": "083 git 通道改名为本机 + 做完飞书发乔正一；越南电脑中转推送上线；等本机反馈",
+  "last_task_id": "084",
+  "next_task_file": "与Claude/任务单/084-上下文压缩.json",
+  "status": "084 上下文压缩规则已写进 AGENTS.md/CLAUDE.md；等本机查 DeepSeek 窗口、调自动压缩门槛；083 反馈还没回",
+  "git_pushed": true,
   "need_new_session": false,
-  "updated_at": "2026-12-05T11:20:00+07:00"
+  "updated_at": "2026-12-05T11:30:00+07:00"
 }
