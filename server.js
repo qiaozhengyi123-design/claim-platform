@@ -9975,8 +9975,9 @@ function deskDetail(id, key) {
 
 
 
-/* ---------------------------------------------------------------- 本地 Agent 后台 DSH（2026-12-01：有新消息立刻处理，不等巡检；固定会话 + 最近对话做记忆） */
-const RELAY_SESSION_FILE = path.join(DATA, '本地Agent会话.json');
+/* ---------------------------------------------------------------- 本地 Agent → 本机CC（079：DSH 停用，改叫本机 Claude Code（DeepSeek 模型）；独立会话 + 最近对话 + 记忆本） */
+const RELAY_SESSION_FILE = path.join(DATA, '本机CC会话.json');     // 平台对话专用会话，和 VS Code 里的对话互不相干
+const RELAY_MEMORY_FILE = path.join(DATA, '本机CC记忆.md');        // 长期记忆本：用户说「记住…」就记这里，每次都带上
 const relayState = { busy: false, current: '', lastError: '' };
 function relayPending() {
   let files = [];
@@ -9986,24 +9987,55 @@ function relayPending() {
 function relayHistory(beforeId, limit = 20) {
   // 备份记忆：平台上之前的对话（会话丢了也能接上）
   return dshInboxList().filter((m) => m.id < beforeId && m.reply).slice(0, limit).reverse()
-    .map((m) => `用户：${m.text}\nDSH：${m.reply}`).join('\n\n');
+    .map((m) => `用户：${m.text}\n你：${m.reply}`).join('\n\n');
+}
+function relayMemory() {
+  try { return fs.readFileSync(RELAY_MEMORY_FILE, 'utf8').slice(-6000).trim(); } catch (e) { return ''; }
 }
 function relayPrompt(id, textValue, withHistory, msgView) {
   const history = withHistory ? relayHistory(id) : '';
+  const memory = relayMemory();
   return [
-    '你是在「理赔作业台」平台后台运行的 DSH，用户在平台「本地 Agent」页给你发了一条消息。这个入口专门用来随手小修平台的问题、加小需求。',
+    '你是本机CC（用户电脑上的 Claude Code，DeepSeek 模型），这是平台「本地 Agent」页上和用户的独立对话。这个入口专门用来随手问问题、小修平台、加小需求。先按仓库 CLAUDE.md、AGENTS.md 办事。',
     '平台代码地图：页面结构 页面/index.html；页面逻辑 页面/app.js；样式 页面/主题.css、页面/工作台.css；后台接口与流程节点 server.js；运行数据 数据\\（flows.json 工作流、工作台.json 卡片顺序/名字、settings.json 接口设置）。',
     '改完要在回复里说清怎么生效：只动了 页面\\ 下的文件 → 「刷新页面就行」；动了 server.js → 「要重启平台」。不要自己重启平台（会把正在干活的你也关掉）。',
-    '活太大（要新做一整块功能、动付款逻辑）就先在回复里说明打算怎么改、问用户要不要做。',
-    '规则：按仓库 AGENTS.md 办事；用户要改模块、工作流、页面就直接改仓库代码（先 git pull --rebase，改完自测、commit、push）；',
-    '付款、给同事发消息这类撤不回的事先问用户，不要直接做；不要自己写 与Claude\\平台消息 里的回复文件，平台会把你最后一段话当回复显示。',
+    '初审业务规则（规则引擎.py、单据规则.py 的判断口径）以主脑补丁为准，你不改，用户要改就记进反馈单交给主脑；活太大（新做一整块功能、动付款逻辑）先说打算怎么改、问用户要不要做。',
+    '平台小修：先 git pull --rebase，改完自测、commit、push。付款、给同事发消息这类撤不回的事先问用户，不要直接做；内网只读。不要自己写 与Claude\\平台消息 里的回复文件，平台会把你最后一段话当回复显示。',
+    '记忆：用户说「记住…」「以后…」这类要长期记的，追加一行到 ' + RELAY_MEMORY_FILE + '（格式：- 日期 内容），回复里说「记下了」。',
     '最后用中文大白话回复，开头先说结论，三句以内。',
-    history ? '\n【之前在平台上的对话（记忆）】\n' + history : '',
+    memory ? '\n【记忆本（用户让你长期记住的）】\n' + memory : '',
+    history ? '\n【之前在平台上的对话】\n' + history : '',
     msgView ? '\n【用户发消息时正在看的页面】' + msgView : '',
     '\n【这次的消息】\n' + textValue,
   ].join('\n');
 }
-const RELAY_LOG = path.join(DATA, '后台DSH日志.txt');
+function findClaudeCommand() {
+  // 本机 CC 装法不同位置不同：原生安装 → npm 全局（用 node 跑 cli.js）→ PATH 里的 claude
+  const home = require('os').homedir();
+  const appData = process.env.APPDATA || path.join(home, 'AppData', 'Roaming');
+  const exes = [path.join(home, '.local', 'bin', 'claude.exe'), path.join(appData, 'npm', 'node_modules', '@anthropic-ai', 'claude-code', 'bin', 'claude.exe')];
+  for (const e of exes) if (fs.existsSync(e)) return { exe: e, pre: [] };
+  const cli = path.join(appData, 'npm', 'node_modules', '@anthropic-ai', 'claude-code', 'cli.js');
+  if (fs.existsSync(cli)) return { exe: process.execPath, pre: [cli] };
+  try {
+    const w = require('child_process').spawnSync(process.platform === 'win32' ? 'where' : 'which', ['claude'], { encoding: 'utf8', windowsHide: true });
+    const hit = String(w.stdout || '').split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
+    const exe = hit.find((x) => /\.exe$/i.test(x)) || (process.platform !== 'win32' && hit[0]);
+    if (exe) return { exe, pre: [] };
+    const cmd = hit.find((x) => /\.cmd$/i.test(x));
+    if (cmd) return { exe: cmd, pre: [], shell: true };
+  } catch (e) { /* ignore */ }
+  return null;
+}
+function spawnClaudeChild(cmd, sessionId) {
+  const args = [...cmd.pre, '-p', '--output-format', 'stream-json', '--verbose', '--permission-mode', 'acceptEdits',
+    '--allowedTools', 'Bash,PowerShell,Read,Edit,Write,Glob,Grep,WebFetch,WebSearch'];
+  if (sessionId) args.push('--resume', sessionId);
+  const env = { ...process.env };
+  for (const k of Object.keys(env)) if (/^DSH_/.test(k)) delete env[k];   // 别带 DSH 沙箱标记（ego 会拒连）
+  return spawn(cmd.exe, args, { cwd: ROOT, env, windowsHide: true, shell: Boolean(cmd.shell) });
+}
+const RELAY_LOG = path.join(DATA, '本机CC日志.txt');
 function relayLogLine(msg) {
   try {
     fs.appendFileSync(RELAY_LOG, `[${nowIso()}] ${msg}\n`, 'utf8');
@@ -10012,7 +10044,7 @@ function relayLogLine(msg) {
   } catch (e) { /* 日志写不了不影响 */ }
 }
 function killTree(child) {
-  // DSH 会再起子进程（工具、MCP）；只杀父进程的话，子进程攥着输出管道，平台永远等不到结束
+  // CC 会再起子进程（命令、MCP）；只杀父进程的话，子进程攥着输出管道，平台永远等不到结束
   try {
     if (process.platform === 'win32') require('child_process').spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true });
     else child.kill('SIGKILL');
@@ -10021,55 +10053,60 @@ function killTree(child) {
 function relayRunOne(id) {
   return new Promise((resolve) => {
     const msg = readJson(path.join(DSH_INBOX, id + '.json'), {});
-    writeJson(path.join(DSH_INBOX, id + '-接单.json'), { at: nowIso(), by: '平台后台 DSH' });
+    writeJson(path.join(DSH_INBOX, id + '-接单.json'), { at: nowIso(), by: '本机CC' });
     const saved = readJson(RELAY_SESSION_FILE, {});
     const attempt = (sessionId, withHistory, retried) => {
-      const settings = readSettings();
-      const dshCmd = findDshCommand();
-      relayLogLine(`${id} 开始：DSH=${dshCmd ? dshCmd.exe : '没找到'} home=${ensureDshHome() ? 'ok' : '没有'} session=${sessionId || '新'} key=${settings.key ? '有' : '空'}`);
-      if (!dshCmd || !ensureDshHome()) return done('找不到 DSH 安装或 headless 配置：请在工作电脑上先打开一次 DSH。', true);
-      if (!settings.key) return done('平台「接口设置」里没填 key，后台 DSH 用不了大模型。', true);
-      const child = spawnDshChild(sessionId, settings);
-      if (!child) return done('启动 DSH 失败', true);
+      const cmd = findClaudeCommand();
+      relayLogLine(`${id} 开始：CC=${cmd ? cmd.exe + (cmd.pre[0] ? ' ' + cmd.pre[0] : '') : '没找到'} session=${sessionId || '新'}`);
+      if (!cmd) return done('找不到本机 Claude Code：请确认装过（双击安装那一步），或在 PowerShell 里打 claude --version 看看。', true);
+      let child;
+      try { child = spawnClaudeChild(cmd, sessionId); } catch (e) { return done('启动本机CC失败：' + (e.message || e), true); }
       relayLogLine(`${id} 已启动 pid=${child.pid}`);
       let buffer = ''; let finalText = ''; const texts = []; let stderr = ''; let ended = false;
       const killer = setTimeout(() => { stderr += '\n超过 10 分钟没完成，已停止'; relayLogLine(`${id} 超时，杀进程树`); killTree(child); }, 10 * 60000);
       const handle = (line) => {
         let ev; try { ev = JSON.parse(line); } catch (e) { return; }
-        if (ev.type === 'session' && ev.sessionId) writeJson(RELAY_SESSION_FILE, { sessionId: ev.sessionId, updatedAt: nowIso() });
-        if (ev.type === 'text' && ev.text) texts.push(ev.text);
-        if (ev.type === 'final' && ev.text) finalText = ev.text;
-        if (ev.type === 'error' && ev.message) stderr += '\n' + ev.message;
-        if (ev.type && ev.type !== 'text') relayLogLine(`${id} 事件 ${ev.type}${ev.tool ? ' ' + ev.tool : ''}${ev.message ? ' ' + String(ev.message).slice(0, 200) : ''}`);
-        // 拿到最终回复就收工，不等子进程把管道全关掉
-        if (ev.type === 'final' && ev.text) setTimeout(() => { if (!ended) { relayLogLine(`${id} 已拿到回复，结束进程`); killTree(child); finishUp(0); } }, 1500);
+        if (ev.session_id) writeJson(RELAY_SESSION_FILE, { sessionId: ev.session_id, updatedAt: nowIso() });
+        if (ev.type === 'assistant' && ev.message && Array.isArray(ev.message.content)) {
+          for (const c of ev.message.content) {
+            if (c.type === 'text' && c.text) texts.push(c.text);
+            if (c.type === 'tool_use') relayLogLine(`${id} 调用 ${c.name}`);
+          }
+        }
+        if (ev.type === 'result') {
+          if (ev.is_error) stderr += '\n' + String(ev.result || ev.subtype || '出错');
+          else if (ev.result) finalText = String(ev.result);
+          relayLogLine(`${id} 结束 ${ev.subtype || ''}`);
+          // 拿到最终回复就收工，不等子进程把管道全关掉
+          setTimeout(() => { if (!ended) { killTree(child); finishUp(0); } }, 1500);
+        }
       };
       child.stdout.on('data', (c) => { buffer += c.toString(); const lines = buffer.split(/\r?\n/); buffer = lines.pop() || ''; lines.forEach(handle); });
       child.stderr.on('data', (c) => { const t = c.toString(); stderr = (stderr + t).slice(-3000); relayLogLine(`${id} stderr ${t.trim().slice(0, 300)}`); });
       child.on('error', (e) => { stderr += '\n' + String(e.message || e); relayLogLine(`${id} 启动出错 ${e.message || e}`); finishUp(-1); });
-      child.on('exit', (code) => { relayLogLine(`${id} 进程退出 code=${code}`); setTimeout(() => finishUp(code), 2000); });   // exit 后最多再等 2 秒读完输出
+      child.on('exit', (code) => { relayLogLine(`${id} 进程退出 code=${code}`); setTimeout(() => finishUp(code), 2000); });
       child.on('close', (code) => finishUp(code));
       const finishUp = (code) => {
         if (ended) return;
         ended = true;
         clearTimeout(killer);
         if (buffer.trim()) handle(buffer);
-        const answer = cleanModelText(finalText || texts.join(''));
+        const answer = cleanModelText(finalText || texts.slice(-1)[0] || '');
         if (answer) return done(answer, false);
         // 旧会话续不上（被清理/损坏）：换新会话、带上平台对话记录再来一次
         if (sessionId && !retried) { try { fs.rmSync(RELAY_SESSION_FILE, { force: true }); } catch (e) { /* ignore */ } return attempt('', true, true); }
-        return done(`DSH 没有回复（退出码 ${code}）：${stderr.trim().slice(0, 300)}`, true);
+        return done(`本机CC没有回复（退出码 ${code}）：${stderr.trim().slice(0, 300)}`, true);
       };
-      child.stdin.write(relayPrompt(id, msg.text || '', withHistory, msg.view || '') + '\n');
+      child.stdin.write(relayPrompt(id, msg.text || '', withHistory, msg.view || ''));
       child.stdin.end();
     };
     const done = (reply, failed) => {
       relayLogLine(`${id} 回复${failed ? '（失败）' : ''}：${String(reply).slice(0, 200)}`);
-      writeJson(path.join(DSH_INBOX, id + '-回复.json'), { reply: (failed ? '⚠️ ' : '') + reply, at: nowIso(), by: '平台后台 DSH' });
+      writeJson(path.join(DSH_INBOX, id + '-回复.json'), { reply: (failed ? '⚠️ ' : '') + reply, at: nowIso(), by: '本机CC' });
       if (failed) relayState.lastError = reply;
       resolve();
     };
-    // 有固定会话就续上（DSH 自己记得全部聊天）；同时也带上最近对话，双保险
+    // 有固定会话就续上（CC 自己记得全部聊天）；同时也带上最近对话和记忆本，双保险
     attempt(saved.sessionId || '', true, false);
   });
 }
@@ -10979,7 +11016,7 @@ const server = http.createServer(async (req, res) => {
       fs.mkdirSync(DSH_INBOX, { recursive: true });
       const id = 'P' + Date.now();
       writeJson(path.join(DSH_INBOX, id + '.json'), { id, at: nowIso(), from: '用户（平台本地 Agent 页）', text: textValue.slice(0, 4000), view: String(body.view || '').slice(0, 80),
-        要求: '平台后台 DSH 会立刻处理这条消息' });
+        要求: '本机CC会立刻处理这条消息' });
       setTimeout(relayDrain, 300);
       return sendJson(res, 200, { ok: true, id });
     }

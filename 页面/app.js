@@ -391,17 +391,17 @@
     const box = $('#dshRelay');
     if (!box.dataset.ready) {
       box.dataset.ready = '1';
-      box.innerHTML = `<p class="relay-tip">在这里说要改哪个模块、哪个工作流，消息会转给 DSH。发出去平台马上叫起后台 DSH 处理，它记得这里聊过的所有内容，改完回复显示在这里。</p>
+      box.innerHTML = `<p class="relay-tip">在这里说要改哪个模块、哪个工作流，消息会交给本机CC（你电脑上的 Claude Code）。这是它和你单独的对话，记得这里聊过的内容；想让它长期记住什么，就说「记住……」。</p>
         <div class="relay-list" id="relayList"></div>
         <form class="relay-form" id="relayForm">
           <textarea id="relayText" rows="3" placeholder="随手说平台哪里要改：例如工作台卡片字太小；初审详情里把影像放到最上面；补件通知末尾加一句“请尽快处理”…"></textarea>
-          <button class="button primary" type="submit">发给 DSH ${icon('send', 15)}</button>
+          <button class="button primary" type="submit">发给本机CC ${icon('send', 15)}</button>
         </form>`;
       $('#relayForm').onsubmit = async (event) => {
         event.preventDefault();
         const text = $('#relayText').value.trim();
         if (!text) return;
-        try { await api('/api/dsh/inbox', { method: 'POST', body: JSON.stringify({ text, view: lastViewLabel }) }); $('#relayText').value = ''; toast('已转给 DSH'); loadRelay(); }
+        try { await api('/api/dsh/inbox', { method: 'POST', body: JSON.stringify({ text, view: lastViewLabel }) }); $('#relayText').value = ''; toast('已交给本机CC'); loadRelay(); }
         catch (error) { toast(error.message); }
       };
     }
@@ -416,8 +416,8 @@
     if (!list) return;
     list.innerHTML = items.length ? items.map((m) => `<article class="relay-item">
         <div class="relay-me"><span>${escapeHtml(relTime(m.at))}</span><p>${escapeHtml(m.text)}</p></div>
-        ${m.reply ? `<div class="relay-dsh"><span>DSH · ${escapeHtml(relTime(m.replyAt))}</span><p>${escapeHtml(m.reply)}</p></div>`
-          : `<div class="relay-wait">${m.taken ? 'DSH 正在处理…' : 'DSH 马上接活…'}</div>`}
+        ${m.reply ? `<div class="relay-dsh"><span>本机CC · ${escapeHtml(relTime(m.replyAt))}</span><p>${escapeHtml(m.reply)}</p></div>`
+          : `<div class="relay-wait">${m.taken ? '本机CC 正在处理…' : '本机CC 马上接活…'}</div>`}
       </article>`).join('') : '<div class="desk-empty">还没发过消息</div>';
   }
   async function loadAgentHistory() {
