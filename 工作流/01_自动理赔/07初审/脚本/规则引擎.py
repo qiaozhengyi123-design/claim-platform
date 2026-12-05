@@ -337,11 +337,15 @@ def _org_core(value):
     return re.sub(r"\s+", "", text)
 
 
+# 090：括号别名要像个医疗机构名才拿来比；089 复算发现「XX妇幼保健院」这类不带「医院」字样被漏掉（尾号0550）
+_ORG_ALIAS_WORDS = ("医院", "卫生院", "保健院", "保健所", "卫生所", "卫生室", "中心", "诊所", "门诊", "医务室", "防治院", "防治所")
+
+
 def _org_match(payee, hospital):
     # 089：理赔层「XX医院（别名）」时，发票常用括号里的别名（088 尾号0550），括号内名字也拿来比
     for alias in re.findall(r"[（(]([^）)]*)[）)]", _cmp_text(hospital)):
         alias = re.sub(r"\s+", "", alias)
-        if len(alias) >= 4 and any(k in alias for k in ("医院", "卫生院", "中心", "诊所")) and _org_match(payee, alias):
+        if len(alias) >= 4 and any(k in alias for k in _ORG_ALIAS_WORDS) and _org_match(payee, alias):
             return True
     a, b = _org_core(payee), _org_core(hospital)
     if not a or not b:
