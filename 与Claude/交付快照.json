@@ -1,8 +1,8 @@
 {
   "last_task_id": "093",
-  "next_task_file": "与Claude/任务单/093-默认识别补本地字数与先拉接口包验证.json",
-  "status": "093 已下发，等本机执行",
+  "next_task_file": "",
+  "status": "093 完成：T1 手动同步 3 脚本到运行目录自测全过（影像识别 37/37、材料规则 54/54、ps1 语法错 0）；T2 还没新批（07 列表 0 件待跑）；T3 清单认错根子=标题表缺账单/帐单+正文关键字被抢先。详见 与Claude/反馈单/093。",
   "git_pushed": true,
   "need_new_session": false,
-  "updated_at": "2026-12-05T22:30:00+07:00"
+  "updated_at": "2026-12-05T22:20:00+07:00"
 }
