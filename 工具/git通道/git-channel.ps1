@@ -104,6 +104,14 @@ try {
 
     # ③ 补推
     if (-not $busy) {
+        # 085：本机写好反馈单却没能 commit（Bash 被挡之类）→ 通道替它提交；只提交这几处交接文件，别的不碰
+        $hand = @('与Claude/反馈单', '与Claude/交付快照.json', '当前状态.md', '项目总览与变更日志.md')
+        $dirty = G status --porcelain -- @hand
+        if ($gitCode -eq 0 -and $dirty) {
+            G add -- @hand | Out-Null
+            $r = G '-c' 'user.name=Local Agent' '-c' 'user.email=agent@local' 'commit' '-m' '本机反馈（git 通道代提交：本机自己没提交成）' '--' @hand
+            if ($gitCode -eq 0) { L '代提交了本机没提交的反馈' } else { L ('代提交失败：' + $r) }
+        }
         $ahead = G rev-list --count origin/master..HEAD
         if ($gitCode -eq 0 -and [int]$ahead -gt 0) {
             $r = G push origin HEAD:master

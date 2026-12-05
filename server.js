@@ -10154,6 +10154,10 @@ function spawnClaudeChild(cmd, sessionId, maxTurns = 40) {
   if (sessionId) args.push('--resume', sessionId);
   const env = { ...process.env };
   for (const k of Object.keys(env)) if (/^DSH_/.test(k)) delete env[k];   // 别带 DSH 沙箱标记（ego 会拒连）
+  // 085：系统 Temp\claude 在公司电脑上被锁（EPERM），CC 的 Bash 一条命令都跑不了 → 给 CC 一个平台自己的临时目录
+  const ccTemp = path.join(TEMP_DIR, 'cc');
+  try { fs.mkdirSync(ccTemp, { recursive: true }); } catch (e) { /* ignore */ }
+  env.TEMP = ccTemp; env.TMP = ccTemp; env.TMPDIR = ccTemp; env.CLAUDE_CODE_TMPDIR = ccTemp;
   return spawn(cmd.exe, args, { cwd: ROOT, env, windowsHide: true, shell: Boolean(cmd.shell) });
 }
 const RELAY_LOG = path.join(DATA, '本机CC日志.txt');
