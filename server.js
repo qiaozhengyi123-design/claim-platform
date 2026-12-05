@@ -9453,7 +9453,8 @@ function reviewSave(caseNo, rec) {
     fs.mkdirSync(REVIEW_SHARE_DIR, { recursive: true });
     const localDay = (iso) => { const d = new Date(iso); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
     const day = localDay(Date.now());   // 按本机日期分天（原来按 UTC，早上 8 点前的算到前一天）
-    const today = Object.values(all).filter((r) => localDay(r.at) === day);
+    // 088：仓库公开，导出只留立案号尾号 4 位（原来写全号，违反红线）
+    const today = Object.values(all).filter((r) => localDay(r.at) === day).map(({ case: no, ...r }) => ({ 尾号: String(no || '').slice(-4), ...r }));
     writeJson(path.join(REVIEW_SHARE_DIR, `复核-${day}.json`), { 日期: day, 件数: today.length, 结论不对: today.filter((r) => r.verdict === 'wrong').length, 记录: today });
   } catch (e) { /* 导出失败不影响保存 */ }
   reviewPushSoon();
@@ -10209,7 +10210,7 @@ function relayRunOne(id) {
         if (ev.type === 'system' && ev.subtype) relayLogLine(`${id} 系统 ${ev.subtype}`);
         if (ev.type === 'result') {
           if (ev.is_error) stderr += '\n' + String(ev.result || ev.subtype || '出错');
-          else if (ev.result) { finalText = String(ev.result); if (curSession && !isGit) writeJson(RELAY_SESSION_FILE, { sessionId: curSession, updatedAt: nowIso() }); }
+          else if (ev.result) finalText = String(ev.result);   // 088：-p 模式不落盘，session_id 续不上（086 实测），不再存
           relayLogLine(`${id} 结束 ${ev.subtype || ''}`);
           // 082：拿到回复后让 CC 自己退出（它要把这轮对话存盘，下次 --resume 才找得到；079 是 1.5 秒就杀，存不全）；30 秒还不退再杀
           gotResult = true;
@@ -10245,8 +10246,9 @@ function relayRunOne(id) {
       }
       resolve();
     };
-    // 有固定会话就续上（CC 自己记得全部聊天）；同时也带上最近对话和记忆本，双保险
-    attempt(isGit ? '' : (saved.sessionId || ''), !isGit, isGit);
+    // 088：086 查明 claude -p 不把对话存盘，--resume 必报 No conversation found → 不再续会话，每次新开、带最近对话和记忆本（省掉一次必败的启动）
+    if (saved.sessionId) { try { fs.rmSync(RELAY_SESSION_FILE, { force: true }); } catch (e) { /* ignore */ } }
+    attempt('', !isGit, true);
   });
 }
 async function relayDrain() {
