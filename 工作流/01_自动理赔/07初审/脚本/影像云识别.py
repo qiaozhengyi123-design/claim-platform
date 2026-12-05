@@ -81,15 +81,16 @@ def pick_images(bundle, host):
 
 
 def mask_image(engine, data, known):
-    """本地 OCR 定位 → 个人信息所在行整块涂黑（标签行连同右侧紧挨的一块）→ 缩图后返回 JPEG 字节和涂黑块数。"""
+    """本地 OCR 定位 → 个人信息所在行整块涂黑（标签行连同右侧紧挨的一块）→ 缩图后返回 JPEG 字节、涂黑块数、本地认出的字数。"""
     import cv2
     import numpy as np
     img = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
     if img is None:
-        return None, 0
+        return None, 0, 0
     result = engine(img)
     boxes = [np.array(b, dtype=np.int32) for b in (result.boxes if result.boxes is not None else [])]
     texts = [str(t) for t in (result.txts or [])]
+    chars = sum(len(re.sub(r"\s", "", t)) for t in texts)   # 092：本地认出的字数，给「清晰」做第二意见
     hit = set()
     for i, text in enumerate(texts):
         if is_pii_line(text, known):
@@ -104,7 +105,7 @@ def mask_image(engine, data, known):
     if scale < 1:
         img = cv2.resize(img, (int(w * scale), int(h * scale)), interpolation=cv2.INTER_AREA)
     ok, buf = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 85])
-    return (buf.tobytes() if ok else None), len(hit)
+    return (buf.tobytes() if ok else None), len(hit), chars
 
 
 def load_config(settings_path=None):
@@ -177,14 +178,14 @@ def run(bundle, out_dir, host, key, model, endpoint):
     for index, (cat, url) in enumerate(picks, 1):
         page = {"序号": index, "类别": cat}
         try:
-            jpeg, n_mask = mask_image(engine, urllib.request.urlopen(url, timeout=30).read(), known)
+            jpeg, n_mask, n_chars = mask_image(engine, urllib.request.urlopen(url, timeout=30).read(), known)
             if not jpeg:
                 raise ValueError("图片解不开")
             name = "%02d-%s.jpg" % (index, re.sub(r"[^\w一-鿿-]", "", cat))
             (masked_dir / name).write_bytes(jpeg)
             reply, usage = ask_model(jpeg, key, model, endpoint)
             tokens += int(usage.get("total_tokens") or 0)
-            page.update({"图片": name, "涂黑块数": n_mask, "识别": parse_reply(reply)})
+            page.update({"图片": name, "涂黑块数": n_mask, "本地字数": n_chars, "识别": parse_reply(reply)})
         except Exception as exc:
             page["错误"] = str(exc)[:200]
         pages.append(page)

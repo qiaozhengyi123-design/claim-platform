@@ -4,6 +4,7 @@
 #   ② 有没处理过的新任务单（与Claude\任务单\*.json）→ 发到平台「本地 Agent」，平台马上叫起本机按单执行；本机做完平台用机器人把结果发给乔正一（只发他一个人）
 #   ③ 本机有没推上去的提交 → 补推（本机提交了但推失败的情况）
 #   ④ server.js 比后台服务新、且本机空闲 → 重启后台服务让改动生效（窗口不关，刷新一下就行）
+#   ⑤ 092：拉下来的 07 初审脚本有改动 → 本机空闲、值守没在跑时同步到初审运行目录（090 那次漏同步，值守跑了一天旧规则）
 # 状态记在 数据\git通道.json，日志在 数据\git通道日志.txt
 $ErrorActionPreference = 'Continue'
 $Root = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
@@ -35,9 +36,14 @@ try {
     if (-not $git) { L '找不到 git.exe'; exit 1 }
     function G { $out = & $git -C $Root @args 2>&1; $script:gitCode = $LASTEXITCODE; return ($out | Out-String).Trim() }
 
-    $state = @{ handled = @(); restartedFor = 0 }
-    if (Test-Path $StateFile) { try { $j = Get-Content $StateFile -Raw -Encoding UTF8 | ConvertFrom-Json; $state.handled = @($j.handled); $state.restartedFor = [int64]$j.restartedFor } catch {} }
+    $state = @{ handled = @(); restartedFor = 0; pendingSync = @() }
+    if (Test-Path $StateFile) { try { $j = Get-Content $StateFile -Raw -Encoding UTF8 | ConvertFrom-Json; $state.handled = @($j.handled); $state.restartedFor = [int64]$j.restartedFor; $state.pendingSync = @($j.pendingSync | Where-Object { $_ }) } catch {} }
     function Save { $state | ConvertTo-Json -Depth 3 | Set-Content $StateFile -Encoding UTF8 }
+
+    # 092：07 初审脚本在仓库里的位置和运行目录（值守/一键实际跑的是运行目录那份）
+    $SrcDir = Join-Path $Root '工作流\01_自动理赔\07初审\脚本'
+    $RunDir = 'C:\Users\qzy\Desktop\智能体平台总工作区\保单层与理赔层信息对比'
+    function ScriptHashes { $h = @{}; if (Test-Path $SrcDir) { foreach ($f in Get-ChildItem $SrcDir -File) { $h[$f.Name] = (Get-FileHash $f.FullName -Algorithm MD5).Hash } }; return $h }
 
     # 本机忙不忙：平台消息里有还没回复的就算忙
     function RelayBusy {
@@ -67,9 +73,15 @@ try {
         $null = G fetch --quiet origin
         $behind = G rev-list --count HEAD..origin/master
         if ($gitCode -eq 0 -and [int]$behind -gt 0) {
+            $h0 = ScriptHashes
             $r = G pull --rebase --autostash origin master
             if ($gitCode -ne 0) { L ('拉取失败，已放弃这次拉取：' + $r); $null = G rebase --abort }
-            else { L ('拉到 ' + $behind + ' 个新提交') }
+            else {
+                L ('拉到 ' + $behind + ' 个新提交')
+                $h1 = ScriptHashes
+                $changed = @($h1.Keys | Where-Object { $h0[$_] -ne $h1[$_] })
+                if ($changed.Count) { $state.pendingSync = @(@($state.pendingSync) + $changed | Sort-Object -Unique); Save; L ('07 初审脚本有改动，待同步到运行目录：' + ($changed -join '、')) }
+            }
         }
     }
 
@@ -139,6 +151,30 @@ try {
                 Start-Process -FilePath 'cmd.exe' -ArgumentList '/c', "`"`"$node`" `"$server`" >> `"$log`" 2>&1`"" -WorkingDirectory $Root -WindowStyle Hidden
                 for ($i = 0; $i -lt 120 -and -not (Up); $i++) { Start-Sleep -Milliseconds 500 }
                 if (Up) { L '后台服务已重启' } else { L '后台服务 60 秒没起来，看 数据\启动日志.txt' }
+            }
+        }
+    }
+
+    # ⑤ 092：同步 07 初审脚本到运行目录——本机空闲、值守锁不在（或超 90 分钟残留）才动；旧文件先备份到 运行目录\_同步备份\
+    if (-not $busy -and @($state.pendingSync).Count -and (Test-Path $RunDir)) {
+        $wl = Join-Path $env:TEMP 'chushen-watch.lock'
+        $watching = (Test-Path $wl) -and (((Get-Date) - (Get-Item $wl).LastWriteTime).TotalMinutes -lt 90)
+        if (-not $watching) {
+            $bak = Join-Path $RunDir ('_同步备份\' + (Get-Date -Format 'yyyyMMdd-HHmmss'))
+            $done = @()
+            foreach ($n in @($state.pendingSync)) {
+                $src = Join-Path $SrcDir $n; $dst = Join-Path $RunDir $n
+                try {
+                    if (Test-Path $src) {
+                        if (Test-Path $dst) { New-Item -ItemType Directory -Force -Path $bak | Out-Null; Copy-Item $dst (Join-Path $bak $n) -Force -ErrorAction Stop }
+                        Copy-Item $src $dst -Force -ErrorAction Stop
+                    }
+                    $done += $n
+                } catch { L ('同步 ' + $n + ' 到运行目录失败：' + $_.Exception.Message) }
+            }
+            if ($done.Count) {
+                $state.pendingSync = @(@($state.pendingSync) | Where-Object { $done -notcontains $_ }); Save
+                L ('已同步到初审运行目录：' + ($done -join '、') + '（旧版备份在 ' + $bak + '）')
             }
         }
     }

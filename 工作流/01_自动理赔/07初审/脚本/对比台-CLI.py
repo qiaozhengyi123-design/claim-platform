@@ -443,6 +443,8 @@ def load_docs(path):
         img = (p or {}).get("图片")
         if r or img in fix:
             row = dict(r, 图片=img)
+            if isinstance((p or {}).get("本地字数"), int):
+                row["本地字数"] = p["本地字数"]   # 092：云端说看不清时，用本地 OCR 字数做第二意见
             if img in fix and fix[img] != row.get("类型"):
                 row.update({"类型": fix[img], "机器类型": row.get("类型") or "未识别", "人工更正": True, "清晰": True})
             rows.append(row)

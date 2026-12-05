@@ -514,6 +514,9 @@ def analyze_invoices(records):
 
 RECORD_TYPES = ("诊断证明", "门诊病历", "出院小结", "入院记录", "病案首页", "住院病历")
 INPATIENT_TYPES = ("出院小结", "入院记录", "病案首页", "住院病历")
+# 092：091 拆因——云端「清晰=false」的 38 页里 35 页本地 OCR 能抠出几十到两千多字，只 3 页真读不出。
+# 云端说看不清、本地却认出 ≥ 这么多字的页按能看清算（门槛取保守值，几十字的仍待核）
+LOCAL_READABLE_CHARS = 200
 NO_PAGE_CHECK = ("其他", "未识别", "空白页", "申请声明类")   # 这些类别混了多种单据，不查缺页
 # 定点医院关键字：与网页插件默认值一致（插件设置页改过的话两边要同步）
 HOSPITAL_DESIGNATED = ("人民", "附属", "附院", "妇幼", "中医", "正骨", "989", "九八九", "150", "中心")
@@ -525,6 +528,7 @@ def analyze_docs(pages):
     pages = [p for p in (pages or []) if isinstance(p, dict)]
     types = {}
     unclear = []
+    ocr_rescued = []   # 092：云端标看不清、本地 OCR 认出够多字的页（按能看清算）
     page_sets = {}
     unmarked = {}
     invoice_hospitals = set()
@@ -537,8 +541,11 @@ def analyze_docs(pages):
         t = _cmp_text(p.get("类型")) or "未识别"
         types[t] = types.get(t, 0) + 1
         hospital = _cmp_text(p.get("医院"))
-        if p.get("清晰") is False or t == "空白页":
+        local_chars = p.get("本地字数") if isinstance(p.get("本地字数"), int) else -1
+        if t == "空白页" or (p.get("清晰") is False and local_chars < LOCAL_READABLE_CHARS):
             unclear.append(_cmp_text(p.get("图片")) or t)
+        elif p.get("清晰") is False:
+            ocr_rescued.append(_cmp_text(p.get("图片")) or t)
         if t == "发票" and hospital:
             invoice_hospitals.add(hospital)
         if t in RECORD_TYPES and hospital:
@@ -570,7 +577,7 @@ def analyze_docs(pages):
         # OCR 认出的院名常长短不一、带错字（真实样本：「××县医院」对「××县人民医院」），相似度 ≥0.6 就算同一家
         return _org_match(a, b) or _org_match(b, a) or difflib.SequenceMatcher(None, a, b).ratio() >= 0.6
     no_record = sorted(h for h in invoice_hospitals if not any(same_hospital(h, r) for r in record_hospitals))
-    return {"类型计数": types, "模糊页": unclear, "缺页": gaps, "有发票无病历": no_record,
+    return {"类型计数": types, "模糊页": unclear, "本地能读页": ocr_rescued, "缺页": gaps, "有发票无病历": no_record,
             "有总清单": has_total_list, "页数": len(pages), "事故经过": causes, "孙辈": grandchild,
             "狂犬": rabies}
 
@@ -1429,7 +1436,8 @@ def compare(payload):
                 ("猫抓狗咬" if rabies else "理赔层写明受伤的意外") + "：材料有就行，不卡清晰度" + ("（%d 页偏模糊）" % len(docs["模糊页"]) if docs["模糊页"] else ""))
         else:
             add("C-单据-清晰", "材料", "影像清晰度", "待核" if docs["模糊页"] else "通过",
-                ("%d 页看不清：%s" % (len(docs["模糊页"]), "、".join(docs["模糊页"][:5]))) if docs["模糊页"] else "%d 页都能看清" % docs["页数"])
+                (("%d 页看不清：%s" % (len(docs["模糊页"]), "、".join(docs["模糊页"][:5]))) if docs["模糊页"] else "%d 页都能看清" % docs["页数"])
+                + ("（%d 页云端标看不清、本地认出 ≥%d 字，按能看清算：%s）" % (len(docs["本地能读页"]), LOCAL_READABLE_CHARS, "、".join(docs["本地能读页"][:5])) if docs["本地能读页"] else ""))
         add("C-单据-缺页", "材料", "多页单据是否缺页", "待核" if docs["缺页"] else "通过",
             "；".join(docs["缺页"][:5]) if docs["缺页"] else "带页码的单据页码连续")
         outpatient_ok = not hospitalized and (seen("门诊病历", "诊断证明") or rabies)
