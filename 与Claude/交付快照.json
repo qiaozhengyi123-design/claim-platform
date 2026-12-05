@@ -1,8 +1,8 @@
 {
-  "last_task_id": "094",
-  "next_task_file": "与Claude/任务单/094-清单账单重认与新批验证.json",
-  "status": "094 已下发：单据规则.py 标题表/正文加账单帐单，本机同步、重认 0531/0536、重算 C-材料-清单、补看新批",
+  "last_task_id": "095",
+  "next_task_file": "与Claude/任务单/095-发票没认出查因.json",
+  "status": "094 等本机反馈；095 已下发：只读查 5 件发票没认出（真没交/认成别的/识别没跑），B 类试改单据规则不提交",
   "git_pushed": true,
   "need_new_session": false,
-  "updated_at": "2026-12-05T23:30:00+07:00"
+  "updated_at": "2026-12-05T22:36:00+07:00"
 }
