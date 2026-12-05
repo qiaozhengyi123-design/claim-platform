@@ -1257,6 +1257,7 @@
     const box = $('#deskResults');
     $('#deskFlows').classList.add('hidden');
     box.classList.remove('hidden');
+    if (wf.kind === 'monthly') return renderMonthly(box, wf);
     const actions = wf.kind === 'autopay'
       ? `<button class="button primary" data-act="run">立即跑一次</button>`
       : wf.kind === 'chushen' ? `<button class="button primary" data-act="csrun">立即跑一轮</button><button class="button" data-act="csclear" title="把列表里现在这些件都清掉（不删结果，点「显示已批阅/已清」还能看到）">清空列表</button><button class="button ghost" data-act="csall"></button><button class="button" data-act="cscmp" title="把你批过的件用新规则再审一遍，看你标的问题改好没有">批注对照</button><button class="button" data-act="csrerun" title="改完规则后，把案池里还在的件整件重跑一遍（重新采集、认图、判断）">案池重跑</button>`
@@ -1335,6 +1336,43 @@
     await load();
     clearInterval(deskTimer);
     if (wf.kind === 'autopay') deskTimer = setInterval(load, 30000);
+  }
+
+  /* 081 理赔月报海报：选 Excel → 出图 + 文案 */
+  function renderMonthly(box, wf) {
+    box.innerHTML = `<header class="wf-head">
+        <span class="wf-back">${icon('arrow-right', 16)}</span>
+        <div><h2>${escapeHtml(wf.name)}</h2><p>${escapeHtml(wf.desc || '')}</p></div>
+      </header>
+      <div class="wf-actions"><label class="button primary" style="cursor:pointer">选结案清单 Excel<input type="file" id="mrFile" accept=".xlsx,.xls" hidden></label>
+        <span class="wf-hint">表里要有：立案号、赔款总金额、理赔业务结案时间、疾病名称</span></div>
+      <div id="mrOut"><div class="desk-empty">${icon('layers', 22, 1.5)}<span>选好文件就开始做，几秒钟出图</span></div></div>`;
+    $('.wf-head', box).onclick = closeDeskResults;
+    $('#mrFile').onchange = async (event) => {
+      const file = event.target.files[0];
+      if (!file) return;
+      const out = $('#mrOut');
+      out.innerHTML = '<div class="desk-empty">正在做…</div>';
+      try {
+        const data = await new Promise((ok, bad) => { const fr = new FileReader(); fr.onload = () => ok(String(fr.result).split(',')[1]); fr.onerror = bad; fr.readAsDataURL(file); });
+        const r = await api('/api/monthly/make', { method: 'POST', body: JSON.stringify({ name: file.name, data }) });
+        const rows = (r.all || []).map(([k, v], i) => `<tr${i < 3 ? ' style="font-weight:600"' : ''}><td style="padding:2px 12px 2px 0">${escapeHtml(k)}</td><td style="text-align:right">${v} 件</td></tr>`).join('');
+        out.innerHTML = `<div style="display:flex;gap:20px;align-items:flex-start;flex-wrap:wrap;padding:12px 4px">
+            <div><img src="${r.image}&t=${Date.now()}" style="width:360px;border-radius:8px;box-shadow:0 2px 12px rgba(0,0,0,.25)" alt="海报">
+              <div style="margin-top:8px;display:flex;gap:8px"><a class="button primary" href="${r.image}" download="理赔海报-${r.year}年${r.month}月.png">下载图片</a><a class="button" href="${r.detail}" download="分类明细-${r.year}年${r.month}月.csv">下载分类明细</a></div></div>
+            <div style="flex:1;min-width:300px">
+              <h3 style="margin:0 0 6px">文案</h3>
+              <textarea id="mrText" style="width:100%;height:270px;font:inherit;padding:8px" readonly>${escapeHtml(r.text)}</textarea>
+              <button class="button" id="mrCopy">复制文案</button>
+              ${r.monthsMixed ? '<p style="color:#c77">注意：表里有不止一个月的结案，标题按件数最多的那个月写</p>' : ''}
+              <h3 style="margin:14px 0 6px">病种归类（按主诊断）</h3>
+              <table style="border-collapse:collapse;min-width:260px">${rows}</table>
+              ${(r.other || []).length ? `<p class="wf-hint">归不上类的 ${r.other.length} 件：${escapeHtml(r.other.slice(0, 20).join('、'))}</p>` : ''}
+            </div></div>`;
+        $('#mrCopy').onclick = async () => { try { await navigator.clipboard.writeText(r.text); } catch (e) { $('#mrText').select(); document.execCommand('copy'); } toast('文案已复制'); };
+      } catch (e) { out.innerHTML = `<div class="desk-empty">${escapeHtml(e.message)}</div>`; }
+      event.target.value = '';
+    };
   }
 
   /* 飞书机器人 → 发消息：勾成员、选模板或直接写，用机器人发 */

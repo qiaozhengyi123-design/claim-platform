@@ -9829,6 +9829,53 @@ function watchTick() {
     watchState.csAlerted = feishuToSelf('⚠️ 自动初审 40 分钟没报结果：计划任务 claims-chushen-watch 可能没在跑，或卡在某一件上（电脑锁屏/休眠也会停）。').ok;
   } else if (csSilent <= 40 && watchState.csAlerted) { feishuToSelf('✅ 自动初审恢复了。'); watchState.csAlerted = false; }
 }
+/* ---------------------------------------------------------------- 081 理赔月报海报：结案清单 Excel → 海报 PNG + 文案（工具\理赔月报\月报.py） */
+const MONTHLY_TOOL = path.join(ROOT, '工具', '理赔月报');
+const MONTHLY_OUT = path.join(DATA, '理赔月报');
+function monthlyLast() {
+  try { const d = fs.readdirSync(MONTHLY_OUT).filter((x) => /^\d{8}-\d{6}$/.test(x)).sort().pop(); return d ? fs.statSync(path.join(MONTHLY_OUT, d)).mtime.toISOString() : null; } catch (e) { return null; }
+}
+function monthlyMake(name, b64) {
+  return new Promise((resolve) => {
+    const now = new Date(); const pad = (n) => String(n).padStart(2, '0');
+    const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
+    const dir = path.join(MONTHLY_OUT, stamp);
+    fs.mkdirSync(dir, { recursive: true });
+    const xlsxFile = path.join(dir, '原表' + (/\.xls$/i.test(name) ? '.xls' : '.xlsx'));
+    fs.writeFileSync(xlsxFile, Buffer.from(String(b64 || ''), 'base64'));
+    let rows;
+    try {
+      const XLSX = require('xlsx');
+      const book = XLSX.readFile(xlsxFile, { cellDates: true });
+      rows = XLSX.utils.sheet_to_json(book.Sheets[book.SheetNames[0]], { header: 1, defval: '', raw: true });
+    } catch (e) { return resolve({ ok: false, error: '读不了这个 Excel：' + e.message }); }
+    // 日期格转成本地「年-月-日」（直接转 JSON 会变成 UTC，1 号零点会跑到上个月）
+    const ymd = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    rows = rows.map((r) => r.map((v) => (v instanceof Date ? ymd(v) : v)));
+    const rowsFile = path.join(dir, '行.json');
+    writeJson(rowsFile, rows);
+    const py = ['C:\\Users\\qzy\\Tools\\rapidocr\\Scripts\\python.exe'].find((x) => fs.existsSync(x)) || findPythonPath();   // 要有 Pillow，认图那套 python 里有
+    const child = spawn(py, [path.join(MONTHLY_TOOL, '月报.py'), '--rows', rowsFile, '--out', dir], { cwd: MONTHLY_TOOL, windowsHide: true, env: { ...process.env, PYTHONIOENCODING: 'utf-8' } });
+    let out = ''; let err = '';
+    child.stdout.on('data', (c) => { out += c; });
+    child.stderr.on('data', (c) => { err += c; });
+    const killer = setTimeout(() => { try { child.kill(); } catch (e) { /* ignore */ } }, 120000);
+    child.on('error', (e) => { clearTimeout(killer); resolve({ ok: false, error: '启动 python 失败：' + e.message }); });
+    child.on('close', () => {
+      clearTimeout(killer);
+      const line = out.split(/\r?\n/).reverse().find((l) => l.startsWith('RESULT='));
+      if (!line) return resolve({ ok: false, error: (err.trim().split(/\r?\n/).slice(-2).join(' ') || '没出结果').slice(0, 400) + (/No module named 'PIL'/.test(err) ? '（这个 python 没装 Pillow：pip install pillow）' : '') });
+      try {
+        const r = JSON.parse(line.slice(7));
+        r.image = `/api/monthly/file?d=${stamp}&f=${encodeURIComponent(path.basename(r.poster))}`;
+        r.detail = `/api/monthly/file?d=${stamp}&f=${encodeURIComponent('分类明细.csv')}`;
+        delete r.poster;
+        resolve(r);
+      } catch (e) { resolve({ ok: false, error: '结果解析失败' }); }
+    });
+  });
+}
+
 function deskWorkflowsRaw() {
   const cases = chushenCaseDirs();
   const ap = autopayConfig();
@@ -9850,6 +9897,8 @@ function deskWorkflowsRaw() {
       { tone: 'muted', label: `今天登记 ${fl.todayN} 件` },
       ...(fl.pending.length ? [{ tone: 'warn', label: `排队 ${fl.pending.length} 件` }] : []),
       ...(flMiss ? [{ tone: 'bad', label: `${flMiss} 件采集漏项` }] : [])] });
+  list.push({ id: 'monthly', kind: 'monthly', name: '理赔月报海报', desc: '丢进当月结案清单 Excel，出海报图片和朋友圈文案', icon: 'layers', builtin: true,
+    lastAt: monthlyLast() });
   const fb = finbotInfo();
   list.push({ id: 'finbot', kind: 'finbot', name: '飞书机器人', desc: '同事私聊查财务记录、查补件；你可以给指定同事发消息；出问题会提醒你', icon: 'bot', builtin: true,
     lastAt: fb.log.length ? fb.log[fb.log.length - 1].at : null, on: fb.cfg.enabled !== false, toggle: true,
@@ -11124,6 +11173,19 @@ const server = http.createServer(async (req, res) => {
       deskResults.lastHiddenN = 0;
       const items = deskResults(String(url.searchParams.get('id') || ''), { all: url.searchParams.get('all') === '1' });
       return sendJson(res, 200, { ok: true, items, hiddenN: deskResults.lastHiddenN || 0 });
+    }
+    if (pathname === '/api/monthly/make' && req.method === 'POST') {
+      const body = await readBody(req);
+      if (!body.data) return sendJson(res, 400, { ok: false, error: '没收到文件' });
+      const r = await monthlyMake(String(body.name || ''), body.data);
+      return sendJson(res, r.ok ? 200 : 400, r);
+    }
+    if (pathname === '/api/monthly/file' && req.method === 'GET') {
+      const d = String(url.searchParams.get('d') || ''); const f = path.basename(String(url.searchParams.get('f') || ''));
+      const file = path.join(MONTHLY_OUT, d, f);
+      if (!/^\d{8}-\d{6}$/.test(d) || !/\.(png|csv)$/i.test(f) || !fs.existsSync(file)) return sendJson(res, 404, { ok: false, error: '找不到文件' });
+      res.writeHead(200, { 'Content-Type': /\.png$/i.test(f) ? 'image/png' : 'text/csv; charset=utf-8', 'Content-Disposition': `inline; filename*=UTF-8''${encodeURIComponent(f)}` });
+      return fs.createReadStream(file).pipe(res);
     }
     if (pathname === '/api/chushen/rerun' && req.method === 'POST') {
       const body = await readBody(req);
