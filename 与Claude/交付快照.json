@@ -2,7 +2,7 @@
   "last_task_id": "087",
   "next_task_file": "",
   "status": "087 自动化体检完成：通过率 2.6%（2/77），卡点1 C-医院-1、卡点2 采集缺项重采。结果在 与Claude/复核/自动化体检-2026-12-05.json，等主脑按卡点下打磨单",
-  "git_pushed": false,
+  "git_pushed": true,
   "need_new_session": false,
   "updated_at": "2026-12-05T16:50:00+07:00"
 }
