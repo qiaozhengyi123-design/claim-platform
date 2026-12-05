@@ -1,8 +1,8 @@
 {
   "last_task_id": "088",
   "next_task_file": "与Claude/任务单/088-两大卡点拆原因.json",
-  "status": "088 已下发：拆 C-医院-1 原因、采集缺项字段排行；server.js 改了要重启平台",
+  "status": "088 本机已拆因完成：C-医院-1 命中17件=认字漏字9/同院别名3/读错栏2/真另一家3；采集缺项39条重采=13案，真卡2件。待主脑出打磨补丁",
   "git_pushed": false,
   "need_new_session": false,
-  "updated_at": "2026-12-05T17:20:00+07:00"
+  "updated_at": "2026-12-05T17:40:00+07:00"
 }
