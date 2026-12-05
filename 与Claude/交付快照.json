@@ -1,8 +1,8 @@
 {
-  "last_task_id": "092",
-  "next_task_file": "与Claude/任务单/092-清晰度本地第二意见与识别没跑查因.json",
-  "status": "092 已完成：清晰度待核 18→5（降13件）、12件没识别拆因三类，反馈单与复核已写",
+  "last_task_id": "093",
+  "next_task_file": "与Claude/任务单/093-默认识别补本地字数与先拉接口包验证.json",
+  "status": "093 已下发，等本机执行",
   "git_pushed": true,
   "need_new_session": false,
-  "updated_at": "2026-12-05T21:40:00+07:00"
+  "updated_at": "2026-12-05T22:30:00+07:00"
 }

@@ -153,16 +153,26 @@ function Do-Compare([string]$CaseNo) {
 
 # 影像 AI：两条路线共用。拉接口包（只为拿影像地址）→ 身份证本地 OCR → 费用/病历先脱敏再云识别（有 key 才跑）
 # 产物：影像OCR字段-<号>.json、费用发票明细-<号>.json，Do-Compare 按文件名自动带上
-function Do-ImageAI([string]$no) {
+function Pull-Bundle([string]$no) {
+    # 093：拉接口包单独拿出来，页面路线在「取影像」之前先拉一次（092 反馈：0551/0592 取完影像后找不到详情页标签 NO_DETAIL_FOR_CASE）
+    $bundle = Join-Path (Join-Path $Base ('原始\案件-' + $no)) ('接口包-' + $no + '.json')
+    $o = Ego $ApiMjs
+    if ([regex]::Match($o.text, 'API_OK=(\S+)').Groups[1].Value -ne $no) { Start-Sleep -Seconds 3; $o = Ego $ApiMjs }   # 017 反馈：2/5 件没取到，再试一次
+    $api = ($o.text -replace '(?s).*API_OK=', 'API_OK=').Trim()
+    if ([regex]::Match($o.text, 'API_OK=(\S+)').Groups[1].Value -ne $no -or -not (Test-Path -LiteralPath $bundle)) {
+        return [pscustomobject]@{ ok = $false; api = $api; note = ('接口包未取到 exit=' + $o.code + ' ' + (($o.text -split "`n") | Where-Object { $_ -match 'NO_' } | Select-Object -Last 1)) }
+    }
+    return [pscustomobject]@{ ok = $true; api = $api; note = '' }
+}
+
+function Do-ImageAI([string]$no, $pre = $null) {
     $dir = Join-Path $Base ('原始\案件-' + $no)
     $bundle = Join-Path $dir ('接口包-' + $no + '.json')
     $r = [ordered]@{ ok = $false; api = ''; note = @() }
-    $o = Ego $ApiMjs
-    if ([regex]::Match($o.text, 'API_OK=(\S+)').Groups[1].Value -ne $no) { Start-Sleep -Seconds 3; $o = Ego $ApiMjs }   # 017 反馈：2/5 件没取到，再试一次
-    $r.api = ($o.text -replace '(?s).*API_OK=', 'API_OK=').Trim()
-    if ([regex]::Match($o.text, 'API_OK=(\S+)').Groups[1].Value -ne $no -or -not (Test-Path -LiteralPath $bundle)) {
-        $r.note += ('接口包未取到 exit=' + $o.code + ' ' + (($o.text -split "`n") | Where-Object { $_ -match 'NO_' } | Select-Object -Last 1)); return [pscustomobject]$r
-    }
+    # 093：前面已拉成功就不再拉；没拉过或前面没拉到，这里再拉一次（老顺序兜底）
+    $p = $(if ($pre -and $pre.ok) { $pre } else { Pull-Bundle $no })
+    $r.api = $p.api
+    if (-not $p.ok) { $r.note += $p.note; return [pscustomobject]$r }
     $r.ok = $true
     if ($SkipImages) { return [pscustomobject]$r }
     if (Test-Path -LiteralPath $OcrPy) {
@@ -253,6 +263,10 @@ function Do-Case([string]$no) {
             if ($LASTEXITCODE -eq 0) { Say '列表快照已并入（分页总数）' } else { Say '列表快照未并入（C-分页 记待核）' }
             if (-not $SkipImages) {
                 if (-not (Step-Check)) { throw 'TICKET_LOST' }
+                Prog '拉接口包'
+                $pre = Pull-Bundle $no   # 093：趁初审详情页标签还在先拉；没拉到不中断，认图前再拉一次
+                $rec.steps += [ordered]@{ step = 'api_pull'; ok = $pre.ok; msg = $(if ($pre.ok) { $pre.api } else { $pre.note }) }
+                if (-not $pre.ok) { Say ('接口包先拉没拿到（认图前再试）：' + $pre.note) }
                 [IO.File]::WriteAllText((Join-Path $Base '_请求-影像.json'), (@{ case_no = $no; at = (Get-Date).ToString('s') } | ConvertTo-Json), (New-Object System.Text.UTF8Encoding($false)))
                 Prog '取影像'
                 $o3 = Ego $ImgMjs
@@ -261,7 +275,7 @@ function Do-Case([string]$no) {
                 if ($imgOk -eq $no) { Say '影像清单 OK' } else { Say ('影像清单未取到 exit=' + $o3.code + '（继续，材料项记待核）') }
                 # 页面路线也接影像 AI：页面采集负责 29 条规则的数据，接口包只用来拿影像地址
                 Prog '认图（一页十几秒）'
-                $ai = Do-ImageAI $no
+                $ai = Do-ImageAI $no $pre
                 $rec.steps += [ordered]@{ step = 'image_ai'; ok = $ai.ok; msg = ($ai.note -join '；') }
                 Say ('影像 AI：' + ($ai.note -join '；'))
             }

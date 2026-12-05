@@ -1437,7 +1437,7 @@ def compare(payload):
         else:
             add("C-单据-清晰", "材料", "影像清晰度", "待核" if docs["模糊页"] else "通过",
                 (("%d 页看不清：%s" % (len(docs["模糊页"]), "、".join(docs["模糊页"][:5]))) if docs["模糊页"] else "%d 页都能看清" % docs["页数"])
-                + ("（%d 页云端标看不清、本地认出 ≥%d 字，按能看清算：%s）" % (len(docs["本地能读页"]), LOCAL_READABLE_CHARS, "、".join(docs["本地能读页"][:5])) if docs["本地能读页"] else ""))
+                + ("（%d 页识别标看不清、本地认出 ≥%d 字，按能看清算：%s）" % (len(docs["本地能读页"]), LOCAL_READABLE_CHARS, "、".join(docs["本地能读页"][:5])) if docs["本地能读页"] else ""))
         add("C-单据-缺页", "材料", "多页单据是否缺页", "待核" if docs["缺页"] else "通过",
             "；".join(docs["缺页"][:5]) if docs["缺页"] else "带页码的单据页码连续")
         outpatient_ok = not hospitalized and (seen("门诊病历", "诊断证明") or rabies)
