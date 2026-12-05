@@ -9250,6 +9250,23 @@ function feishuToSelf(text) {
   return r.status === 0 && !/"code"\s*:\s*[1-9]/.test(out) ? { ok: true } : { ok: false, error: out.replace(/\s+/g, ' ').slice(0, 200) };
 }
 
+// 083：git 通道任务单做完的结果通知。用户要求：只能发给机器人和乔正一的私聊，绝不发给任何其他人。
+// 收件人只认「乔正一」这一个人（成员表里的乔正一 → 节点里的本人 open_id），不从消息内容、任务单、参数里取收件人。
+function notifyQiaoOnly(text) {
+  const flow = loadFlows().find((f) => f.id === BUJIAN_FLOW_ID);
+  const node = flow && (flow.nodes || []).find((n) => n.type === 'bujian_send');
+  const cfg = (node && node.config) || {};
+  const qiao = new Map(bujianContacts(cfg.ids)).get('乔正一') || cfg.copySelfId || '';
+  const bin = bujianLarkCli(cfg.larkCli);
+  if (!bin || !qiao) return { ok: false, error: !bin ? '找不到 lark-cli' : '没找到乔正一的 open_id' };
+  const args = ['api', 'POST', '/open-apis/im/v1/messages', '--as', 'bot',
+    '--params', JSON.stringify({ receive_id_type: 'open_id' }),
+    '--data', JSON.stringify({ receive_id: qiao, msg_type: 'text', content: JSON.stringify({ text: String(text).slice(0, 1500) }) })];
+  const r = require('child_process').spawnSync(bin, args, { encoding: 'utf8', timeout: 30000, windowsHide: true });
+  const out = String(r.stdout || '') + String(r.stderr || '');
+  return r.status === 0 && !/"code"\s*:\s*[1-9]/.test(out) ? { ok: true } : { ok: false, error: out.replace(/\s+/g, ' ').slice(0, 200) };
+}
+
 /* ---------------------------------------------------------------- 资料确认 · 自动付款（2026-12-01 用户要求：全天每 5 分钟查一次，有件就付，付了飞书告诉我） */
 const AUTOPAY_CFG_FILE = path.join(DATA, '自动付款.json');
 const AUTOPAY_LOG_FILE = path.join(DATA, '自动付款记录.json');
@@ -10106,6 +10123,7 @@ function relayPrompt(id, textValue, withHistory, msgView) {
     '平台小修：先 git pull --rebase，改完自测、commit、push。付款、给同事发消息这类撤不回的事先问用户，不要直接做；内网只读。不要自己写 与Claude\\平台消息 里的回复文件，平台会把你最后一段话当回复显示。',
     '记忆：记忆本由平台自己写（用户说「记住…」时平台已经记好了），你不要动记忆本文件，回复里确认一句「记下了」就行。',
     '最后用中文大白话回复，开头先说结论，三句以内。',
+    msgView === 'git通道' ? '这是主脑经 Git 下发的任务单：做完后平台会自动把你的最后一段话用机器人发给乔正一。你自己绝不能用 lark-cli 或任何办法发飞书消息给任何人。' : '',
     memory ? '\n【记忆本（用户让你长期记住的）】\n' + memory : '',
     history ? '\n【之前在平台上的对话】\n' + history : '',
     msgView ? '\n【用户发消息时正在看的页面】' + msgView : '',
@@ -10130,9 +10148,9 @@ function findClaudeCommand() {
   } catch (e) { /* ignore */ }
   return null;
 }
-function spawnClaudeChild(cmd, sessionId) {
+function spawnClaudeChild(cmd, sessionId, maxTurns = 40) {
   const args = [...cmd.pre, '-p', '--output-format', 'stream-json', '--verbose', '--permission-mode', 'acceptEdits',
-    '--allowedTools', 'Bash,PowerShell,Read,Edit,Write,Glob,Grep,WebFetch,WebSearch', '--max-turns', '40'];
+    '--allowedTools', 'Bash,PowerShell,Read,Edit,Write,Glob,Grep,WebFetch,WebSearch', '--max-turns', String(maxTurns)];
   if (sessionId) args.push('--resume', sessionId);
   const env = { ...process.env };
   for (const k of Object.keys(env)) if (/^DSH_/.test(k)) delete env[k];   // 别带 DSH 沙箱标记（ego 会拒连）
@@ -10158,16 +10176,20 @@ function relayRunOne(id) {
     const msg = readJson(path.join(DSH_INBOX, id + '.json'), {});
     writeJson(path.join(DSH_INBOX, id + '-接单.json'), { at: nowIso(), by: '本机CC' });
     const saved = readJson(RELAY_SESSION_FILE, {});
-    if (relayRemember(msg.text)) relayLogLine(`${id} 已写进记忆本`);
+    // 083：git 通道转来的任务单是独立活，不续平台聊天会话、不带聊天记录（免得互相串），给足时间
+    const isGit = msg.view === 'git通道';
+    const taskName = ((String(msg.text || '').match(/任务单\\([^\s。，]+?\.json)/) || [])[1] || '').replace(/\.json$/, '');
+    if (!isGit && relayRemember(msg.text)) relayLogLine(`${id} 已写进记忆本`);
     const attempt = (sessionId, withHistory, retried) => {
       const cmd = findClaudeCommand();
       relayLogLine(`${id} 开始：CC=${cmd ? cmd.exe + (cmd.pre[0] ? ' ' + cmd.pre[0] : '') : '没找到'} session=${sessionId || '新'}`);
       if (!cmd) return done('找不到本机 Claude Code：请确认装过（双击安装那一步），或在 PowerShell 里打 claude --version 看看。', true);
       let child;
-      try { child = spawnClaudeChild(cmd, sessionId); } catch (e) { return done('启动本机CC失败：' + (e.message || e), true); }
+      try { child = spawnClaudeChild(cmd, sessionId, isGit ? 150 : 40); } catch (e) { return done('启动本机CC失败：' + (e.message || e), true); }
       relayLogLine(`${id} 已启动 pid=${child.pid}`);
       let buffer = ''; let finalText = ''; const texts = []; let stderr = ''; let ended = false; let gotResult = false; let curSession = '';
-      const killer = setTimeout(() => { stderr += '\n超过 5 分钟没完成，已停止'; relayLogLine(`${id} 超时，杀进程树`); killTree(child); }, 5 * 60000);
+      const limitMin = isGit ? 30 : 5;
+      const killer = setTimeout(() => { stderr += `\n超过 ${limitMin} 分钟没完成，已停止`; relayLogLine(`${id} 超时，杀进程树`); killTree(child); }, limitMin * 60000);
       const handle = (line) => {
         let ev; try { ev = JSON.parse(line); } catch (e) { return; }
         if (ev.session_id) curSession = ev.session_id;
@@ -10183,7 +10205,7 @@ function relayRunOne(id) {
         if (ev.type === 'system' && ev.subtype) relayLogLine(`${id} 系统 ${ev.subtype}`);
         if (ev.type === 'result') {
           if (ev.is_error) stderr += '\n' + String(ev.result || ev.subtype || '出错');
-          else if (ev.result) { finalText = String(ev.result); if (curSession) writeJson(RELAY_SESSION_FILE, { sessionId: curSession, updatedAt: nowIso() }); }
+          else if (ev.result) { finalText = String(ev.result); if (curSession && !isGit) writeJson(RELAY_SESSION_FILE, { sessionId: curSession, updatedAt: nowIso() }); }
           relayLogLine(`${id} 结束 ${ev.subtype || ''}`);
           // 082：拿到回复后让 CC 自己退出（它要把这轮对话存盘，下次 --resume 才找得到；079 是 1.5 秒就杀，存不全）；30 秒还不退再杀
           gotResult = true;
@@ -10213,10 +10235,14 @@ function relayRunOne(id) {
       relayLogLine(`${id} 回复${failed ? '（失败）' : ''}：${String(reply).slice(0, 200)}`);
       writeJson(path.join(DSH_INBOX, id + '-回复.json'), { reply: (failed ? '⚠️ ' : '') + reply, at: nowIso(), by: '本机CC' });
       if (failed) relayState.lastError = reply;
+      if (isGit) {
+        const n = notifyQiaoOnly(`【本机】${taskName || '任务单'} ${failed ? '没做完' : '做完了'}\n${String(reply).slice(0, 1200)}`);
+        relayLogLine(`${id} 飞书通知乔正一${n.ok ? '已发' : '没发出：' + n.error}`);
+      }
       resolve();
     };
     // 有固定会话就续上（CC 自己记得全部聊天）；同时也带上最近对话和记忆本，双保险
-    attempt(saved.sessionId || '', true, false);
+    attempt(isGit ? '' : (saved.sessionId || ''), !isGit, isGit);
   });
 }
 async function relayDrain() {

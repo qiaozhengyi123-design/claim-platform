@@ -1,7 +1,7 @@
 {
-  "last_task_id": "075",
-  "next_task_file": "与Claude/任务单/075-自动初审实时显示.json",
-  "status": "073–075 等 DSH 按顺序应用；072 批注对照待重跑；071 待有简易件再测",
+  "last_task_id": "083",
+  "next_task_file": "与Claude/任务单/083-本机通知.json",
+  "status": "083 git 通道改名为本机 + 做完飞书发乔正一；越南电脑中转推送上线；等本机反馈",
   "need_new_session": false,
-  "updated_at": "2026-12-04T11:10:00+07:00"
+  "updated_at": "2026-12-05T11:20:00+07:00"
 }

@@ -1,9 +1,9 @@
-﻿# git 通道（062）：让 CC 和 DSH 通过 Git 自动来回，不用用户传话
+﻿# git 通道（062，083 改名）：让主脑（云端 Claude）和本机（公司电脑上的 Claude Code）通过 Git 自动来回，不用用户传话
 # 计划任务 claims-git-channel 每 1 分钟跑一次（注册脚本在同目录）。每次做四件事：
-#   ① 拉 Git：后台 DSH 正在干活时不拉，免得把它手里的文件换掉
-#   ② 有没处理过的新任务单（与Claude\任务单\*.json）→ 发到平台「本地 Agent」，平台马上叫起后台 DSH 按单执行
-#   ③ 本机有没推上去的提交 → 补推（DSH 提交了但推失败的情况）
-#   ④ server.js 比后台服务新、且后台 DSH 空闲 → 重启后台服务让改动生效（窗口不关，刷新一下就行）
+#   ① 拉 Git：本机正在干活时不拉，免得把它手里的文件换掉
+#   ② 有没处理过的新任务单（与Claude\任务单\*.json）→ 发到平台「本地 Agent」，平台马上叫起本机按单执行；本机做完平台用机器人把结果发给乔正一（只发他一个人）
+#   ③ 本机有没推上去的提交 → 补推（本机提交了但推失败的情况）
+#   ④ server.js 比后台服务新、且本机空闲 → 重启后台服务让改动生效（窗口不关，刷新一下就行）
 # 状态记在 数据\git通道.json，日志在 数据\git通道日志.txt
 $ErrorActionPreference = 'Continue'
 $Root = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
@@ -39,7 +39,7 @@ try {
     if (Test-Path $StateFile) { try { $j = Get-Content $StateFile -Raw -Encoding UTF8 | ConvertFrom-Json; $state.handled = @($j.handled); $state.restartedFor = [int64]$j.restartedFor } catch {} }
     function Save { $state | ConvertTo-Json -Depth 3 | Set-Content $StateFile -Encoding UTF8 }
 
-    # 后台 DSH 忙不忙：平台消息里有还没回复的就算忙
+    # 本机忙不忙：平台消息里有还没回复的就算忙
     function RelayBusy {
         if (-not (Test-Path $Inbox)) { return $false }
         foreach ($f in Get-ChildItem $Inbox -Filter 'P*.json' | Where-Object { $_.Name -match '^P\d+\.json$' }) {
@@ -49,12 +49,16 @@ try {
     }
     function Up { try { $c = New-Object Net.Sockets.TcpClient; $ok = $c.ConnectAsync('127.0.0.1', $Port).Wait(800) -and $c.Connected; $c.Close(); $ok } catch { $false } }
 
-    # 第一次跑：062 及以前的任务单算处理过（都是人工交接做完的），063 起自动接
+    # 第一次跑：082 及以前的任务单算处理过（都是人工交接做完的），083 起自动接（083 补：以前写 063，没装过通道的电脑会把 063–075 老单重发一遍）
     if (-not (Test-Path $StateFile)) {
-        $state.handled = @(Get-ChildItem $TaskDir -Filter '*.json' | Where-Object { $_.Name -lt '063' } | ForEach-Object { $_.Name })
+        $state.handled = @(Get-ChildItem $TaskDir -Filter '*.json' | Where-Object { $_.Name -lt '083' } | ForEach-Object { $_.Name })
         Save
         L ('第一次运行：现有 ' + $state.handled.Count + ' 个任务单记为已处理')
     }
+
+    # 083：状态文件是老的（062 装的）也一样，083 以前没记的一律补记为已处理，不重发老单
+    $old = @(Get-ChildItem $TaskDir -Filter '*.json' | Where-Object { $_.Name -lt '083' -and $state.handled -notcontains $_.Name } | ForEach-Object { $_.Name })
+    if ($old.Count) { $state.handled += $old; Save; L ('补记 ' + $old.Count + ' 个 083 以前的老任务单为已处理') }
 
     $busy = RelayBusy
 
@@ -69,23 +73,33 @@ try {
         }
     }
 
-    # ② 新任务单 → 平台本地 Agent → 后台 DSH（后台 DSH 忙着就下一分钟再说）
-    $new = @(); if (-not $busy) { $new = @(Get-ChildItem $TaskDir -Filter '*.json' | Sort-Object Name | Where-Object { $state.handled -notcontains $_.Name }) }
+    # ② 新任务单 → 平台本地 Agent → 本机（本机忙着就下一分钟再说）
+    # 083：server.js 比正在跑的平台新 → 这一分钟先不发单，等下面 ④ 重启平台后下一分钟再发（任务单要跑在新代码上）
+    $stale = $false
+    if (-not $busy -and (Up)) {
+        try {
+            $h0 = Invoke-RestMethod "$Url/api/health" -TimeoutSec 10
+            $m0 = [DateTimeOffset]::new((Get-Item (Join-Path $Root 'server.js')).LastWriteTimeUtc).ToUnixTimeMilliseconds()
+            if ($h0.startedAt -and $m0 -gt [int64]$h0.startedAt) { $stale = $true }
+        } catch {}
+    }
+    $new = @(); if (-not $busy -and -not $stale) { $new = @(Get-ChildItem $TaskDir -Filter '*.json' | Sort-Object Name | Where-Object { $state.handled -notcontains $_.Name }) }
     foreach ($t in $new) {
         $num = ($t.Name -split '-')[0]
         if (@(Get-ChildItem $FeedDir -Filter ($num + '-*.json') -ErrorAction SilentlyContinue).Count) { $state.handled += $t.Name; Save; continue }   # 已经有反馈了
         if (-not (Up)) { L ('平台没开，任务单 ' + $t.Name + ' 等平台开了再发'); break }
-        $text = "【CC 通过 Git 下发的任务单，自动转来】请按 与Claude\任务单\$($t.Name) 执行。`n" +
-                "规则：这是 CC 下的单，按单直接做，不用再问用户（付款、给同事发消息、内网点提交/保存这类撤不回的事除外，这些只在反馈里问）。`n" +
+        $text = "【主脑通过 Git 下发的任务单，自动转来】请按 与Claude\任务单\$($t.Name) 执行。`n" +
+                "规则：这是主脑下的单，按单直接做，不用再问用户（付款、给同事发消息、内网点提交/保存这类撤不回的事除外，这些只在反馈里问）。`n" +
                 "单里有「先做：git am」的，补丁文件在 与Claude\补丁\ 下。做完把结果写进 与Claude\反馈单\$num-<名称>.json（只写立案号尾号、字段名、对错，不写客户姓名证件），commit + push。`n" +
-                "动了 server.js 不用你重启平台，git 通道会在你忙完后自动重启后台服务。"
+                "动了 server.js 不用你重启平台，git 通道会在你忙完后自动重启后台服务。`n" +
+                "飞书：平台会自动把你最后一段话发给乔正一；你自己绝不能用 lark-cli 或任何办法给任何人发飞书消息。"
         try {
             $body = @{ text = $text; view = 'git通道' } | ConvertTo-Json -Compress
             $resp = Invoke-RestMethod "$Url/api/dsh/inbox" -Method Post -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($body)) -TimeoutSec 15
-            if ($resp.ok) { $state.handled += $t.Name; Save; L ('任务单 ' + $t.Name + ' 已发给后台 DSH（' + $resp.id + '）'); $busy = $true }
+            if ($resp.ok) { $state.handled += $t.Name; Save; L ('任务单 ' + $t.Name + ' 已发给本机（' + $resp.id + '）'); $busy = $true }
             else { L ('发任务单 ' + $t.Name + ' 失败：' + ($resp | ConvertTo-Json -Compress)) }
         } catch { L ('发任务单 ' + $t.Name + ' 出错：' + $_.Exception.Message) }
-        break   # 一次只发一张，后台 DSH 一次只处理一条
+        break   # 一次只发一张，本机一次只处理一条
     }
 
     # ③ 补推
