@@ -9453,8 +9453,8 @@ function reviewSave(caseNo, rec) {
     fs.mkdirSync(REVIEW_SHARE_DIR, { recursive: true });
     const localDay = (iso) => { const d = new Date(iso); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
     const day = localDay(Date.now());   // 按本机日期分天（原来按 UTC，早上 8 点前的算到前一天）
-    // 088：仓库公开，导出只留立案号尾号 4 位（原来写全号，违反红线）
-    const today = Object.values(all).filter((r) => localDay(r.at) === day).map(({ case: no, ...r }) => ({ 尾号: String(no || '').slice(-4), ...r }));
+    // 088：仓库公开，导出只留立案号尾号 4 位（原来写全号，违反红线）；096：批注原文里的人名换成「某某」
+    const today = Object.values(all).filter((r) => localDay(r.at) === day).map(({ case: no, ...r }) => ({ 尾号: String(no || '').slice(-4), ...reviewScrub(r, no) }));
     writeJson(path.join(REVIEW_SHARE_DIR, `复核-${day}.json`), { 日期: day, 件数: today.length, 结论不对: today.filter((r) => r.verdict === 'wrong').length, 记录: today });
   } catch (e) { /* 导出失败不影响保存 */ }
   reviewPushSoon();
@@ -9542,19 +9542,37 @@ function chushenFixImage(caseNo, file, machine, mine, name) {
   if (keep && !entry.text && !/^身份证明-/.test(file) && ![machine, entry.mine].some((t) => privateTypes.includes(t))) chushenImageText(d, caseNo, file);
   return (fix[file] || '') !== before ? chushenRecompute(d) : { ok: true };   // 只改名称不用重算
 }
+// 这件的客户/业务员名字（登记字段 + 接口包），打码用
+function chushenCaseNames(dir, caseNo) {
+  const names = new Set();
+  try {
+    const lf = readJson(path.join(dir, `Ego-07-登记字段-${caseNo}.json`), {});
+    for (const k of ['出险人', '投保人', '业务员']) if (lf.fields && lf.fields[k]) names.add(String(lf.fields[k]).trim());
+    const bundle = readJson(path.join(dir, `接口包-${caseNo}.json`), {});
+    const reg = (((bundle.registerDetail || {}).data || {}).registerInfoDTO) || {};
+    for (const k of ['rgtantname', 'customername', 'insuredname']) if (reg[k]) names.add(String(reg[k]).trim());
+  } catch (e) { /* 拿不到名字也照样按标签打码 */ }
+  names.delete('');
+  return names;
+}
+// 096：批注原文推到公开仓库前，把这件的人名换成「某某」（088 只洗了立案号；12-03 有条批注写了被保人和父母的名字）。
+// 三个字以上的名字连「去掉姓的名」也换（批注里常只写名不写姓）
+function reviewScrub(v, caseNo) {
+  let names = [];
+  try { names = [...chushenCaseNames(path.join(CHUSHEN_BASE, '原始', '案件-' + caseNo), caseNo)]; } catch (e) { /* ignore */ }
+  const all = new Set();
+  for (const n of names) { all.add(n); if (n.length >= 3) all.add(n.slice(1)); }
+  const list = [...all].filter((n) => n.length >= 2).sort((a, b) => b.length - a.length);
+  const walk = (x) => typeof x === 'string' ? list.reduce((t, n) => t.split(n).join('某某'), x)
+    : Array.isArray(x) ? x.map(walk) : (x && typeof x === 'object') ? Object.fromEntries(Object.entries(x).map(([k, y]) => [k, walk(y)])) : x;
+  return list.length ? walk(v) : v;
+}
 // 066：后台认这张图的字（本机 RapidOCR），打码后补进复核记录；身份证/户口本/银行卡这类一个字都不留（脚本里定的）
 function chushenImageText(d, caseNo, file) {
   const ocrPy = ['C:\\Users\\qzy\\Tools\\rapidocr\\Scripts\\python.exe'].find((x) => fs.existsSync(x)) || findPythonPath();
   const img = path.join(d.dir, '影像', file);
   if (!ocrPy || !fs.existsSync(img)) return;
-  const names = new Set();
-  try {
-    const lf = readJson(path.join(d.dir, `Ego-07-登记字段-${caseNo}.json`), {});
-    for (const k of ['出险人', '投保人', '业务员']) if (lf.fields && lf.fields[k]) names.add(String(lf.fields[k]));
-    const bundle = readJson(path.join(d.dir, `接口包-${caseNo}.json`), {});
-    const reg = (((bundle.registerDetail || {}).data || {}).registerInfoDTO) || {};
-    for (const k of ['rgtantname', 'customername', 'insuredname']) if (reg[k]) names.add(String(reg[k]));
-  } catch (e) { /* 拿不到名字也照样按标签打码 */ }
+  const names = chushenCaseNames(d.dir, caseNo);
   const script = path.join(ROOT, '工作流', '01_自动理赔', '07初审', '脚本', '影像识别.py');
   require('child_process').execFile(ocrPy, [script, '--page-text', img, '--names', [...names].join(',')],
     { timeout: 120000, windowsHide: true, encoding: 'utf8', env: { ...process.env, PYTHONIOENCODING: 'utf-8' } }, (err, stdout) => {
