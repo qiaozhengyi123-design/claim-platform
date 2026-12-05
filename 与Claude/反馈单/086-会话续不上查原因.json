@@ -1,0 +1,10 @@
+{
+  "任务号": "086-会话续不上查原因",
+  "执行方": "本机CC",
+  "执行时间": "2026-12-05",
+  "T1_平台存的会话号": "前 8 位 53189360（数据\\本机CC会话.json 里的 sessionId）。日志里没有真实的 'No conversation found' 报错行，只有任务单描述里引用了这句话——平台的兜底（续不上就删会话文件、换新会话带聊天记录重来）把错误吞了，日志里只留下这轮任务单文字。",
+  "T2_会话文件在哪": "CLAUDE_CONFIG_DIR 空。~/.claude/projects 下只有两个目录：C--Users-qzy-Desktop--------------------------（现役交互会话）、C--Users-qzy-Desktop-1-----CC-DSH----1-。53189360 对应的 jsonl 两个目录下都没有，全盘搜也搜不到。",
+  "T3_手动续的结果": "两种临时目录（平台设的 数据\\临时\\cc，和系统默认 AppData\\Local\\Temp）结果一样，都报 'No conversation found'，跟 085 的临时目录无关。关键发现：claude -p（--print 无界面模式）跑完返回 session_id，但 ~/.claude/projects 下根本不生成对应 jsonl 文件，所以这个 id 是空的、一次性，下次 --resume 必然找不到（错误 JSON 里 startup_failure_reason = resume_target_not_found）。反过来，拿一个本来就有 jsonl 落盘的旧会话 b16f234e 去 --resume，能正常续（回了一句）。用平台同款参数（stream-json + verbose + acceptEdits + max-turns）复现也一样失败。",
+  "根因": "claude -p 无界面模式不把对话写盘，返回的 session_id 没法续；只有交互式会话（VS Code 里这个，现役 98ed264b）才落盘。平台「存 session_id → 下次 --resume 续」这套对 -p 模式天生不成立。修法方向建议：要么换一种能落盘的常驻方式（后台会话/交互会话），要么别靠 --resume、改用平台自己的聊天记录兜底（现在已经是这样在跑）。",
+  "备注": "只查原因没改代码，交付快照照实写。"
+}
