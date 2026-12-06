@@ -9484,11 +9484,20 @@ function chushenCaseDirs() {
   const root = path.join(CHUSHEN_BASE, '原始');
   let list = [];
   try { list = fs.readdirSync(root, { withFileTypes: true }).filter((d) => d.isDirectory() && d.name.startsWith('案件-')); } catch (e) { return []; }
+  let pool = null;
   return list.map((d) => {
     const dir = path.join(root, d.name);
     const file = path.join(dir, '对比结果.json');
     let mtime = 0;
-    try { mtime = fs.statSync(file).mtimeMs; } catch (e) { return null; }
+    try { mtime = fs.statSync(file).mtimeMs; } catch (e) {
+      // 116：点了重跑、还没重跑就办走了（不在案池）的件（115 尾号0589），对比结果只剩「重跑前」，平台和重审都认不到它——拿最后一份重跑前的放回去。
+      // 还在案池的不动（值守看到没 对比结果.json 才会重跑它）
+      const prev = chushenLatest(dir, '对比结果-重跑前-');
+      if (!prev) return null;
+      if (!pool) pool = chushenPool();
+      if (!pool.size || pool.has(d.name.slice(3))) return null;
+      try { fs.copyFileSync(prev, file); mtime = fs.statSync(file).mtimeMs; } catch (e2) { return null; }
+    }
     return { caseNo: d.name.slice(3), dir, file, mtime };
   }).filter(Boolean).sort((a, b) => String(b.caseNo).localeCompare(String(a.caseNo)));  // 2026-12-03 用户要求：按立案号从大到小排，批阅时好找
 }
