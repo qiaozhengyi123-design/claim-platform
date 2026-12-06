@@ -1,9 +1,9 @@
 {
   "last_task_id": "123",
-  "next_task_file": "",
+  "next_task_file": "与Claude/任务单/124-零角写法的大写金额.json",
   "status": "123 已完成：124 整行大写逻辑生效但 0575 仍读不到（cn_upper_amount 读不通「零角X分」写法），其余发票页 0 带歪；等主脑修 cn_upper_amount 再重读 0575",
   "git_pushed": true,
   "need_new_session": false,
   "updated_at": "2026-12-07T03:30:00+08:00",
-  "主脑最新": "124 巡检：看 122；单据规则.py 大写金额和标签隔行时认整页唯一整行大写金额；下 123"
+  "主脑最新": "125 巡检：看 123；单据规则.py cn_upper_amount 认「零角」「零分」写法；下 124"
 }
