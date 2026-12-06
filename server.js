@@ -9643,11 +9643,14 @@ function rereviewCompare(caseNo, d) {
     return { code: w.code, label: w.label, machine: w.machine, mine: w.mine || '', now: cur ? cur.状态 : '（不出了）', nowNote: cur ? String(cur.说明 || '').slice(0, 120) : '', result };
   });
   const doc = readJson(path.join(d.dir, `单据识别-${caseNo}.json`), {});
-  const pageType = new Map(((doc.逐页) || []).map((p) => [p.图片, (p.识别 || {}).类型 || '未识别']));
+  const pageRec = new Map(((doc.逐页) || []).map((p) => [p.图片, p.识别 || {}]));
   const imgs = (rv.images || []).filter((x) => x.mine && x.mine !== x.machine).map((x) => {
-    const nowType = pageType.get(x.file) || '（找不到这张）';
+    const rec = pageRec.get(x.file);
+    const nowType = rec ? (rec.类型 || '未识别') : '（找不到这张）';
     const result = x.mine === '未识别' ? '你标成未识别，不计' : nowType === x.mine ? '现在认对了' : '还认错';   // 072：没有合适类型时你选了未识别，不算机器错
-    return { file: x.file, name: x.name || '', machine: x.machine, mine: x.mine, now: nowType, result };
+    // 111：带上「怎么认出来的」（标题/正文/续页接第几张）和续页前机器自己的判断，主脑看批注对照就能拆因，不用再下单查；只放类型名和图号，不带原文
+    const how = rec ? String(rec.类型来源 || '').replace(/[^\u4e00-\u9fa5\d（）()，、/第页共张图接续标题正文]/g, '').slice(0, 30) : '';
+    return { file: x.file, name: x.name || '', machine: x.machine, mine: x.mine, now: nowType, result, how, orig: rec ? (rec.机器原判 || '') : '' };
   });
   return { case: caseNo, at: nowIso(), verdict: rv.verdict || '', level: res.结论级别 || '', rules, imgs };
 }
@@ -9667,7 +9670,7 @@ function rereviewExport() {
     writeJson(path.join(REVIEW_SHARE_DIR, `批注对照-${day}.json`), {
       时间: nowIso(), 汇总: rereviewSummary(), 出错: rereview.errors.map((e) => e.replace(/LA\d+/g, 'LA…')),
       逐件: all.map((x) => ({ 尾号: x.case.slice(-4), 结论级别: x.level, 规则: x.rules.map((r) => ({ 编号: r.code, 当时: r.machine, 现在: r.now, 结果: r.result, 要严: EXPECT_STRICT.test(r.mine) })),
-        图片: x.imgs.map((i) => ({ 图片: i.file, 当时机器: i.machine, 你改成: i.mine, 现在机器: i.now, 结果: i.result })) })),
+        图片: x.imgs.map((i) => ({ 图片: i.file, 当时机器: i.machine, 你改成: i.mine, 现在机器: i.now, 结果: i.result, 怎么认的: i.how || '', 续页前原判: i.orig || '' })) })),
     });
     reviewPushSoon();
   } catch (e) { /* 导出失败不影响 */ }
