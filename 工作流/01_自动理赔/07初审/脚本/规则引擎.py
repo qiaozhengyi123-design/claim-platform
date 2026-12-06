@@ -1020,10 +1020,23 @@ def compare(payload):
             note += "；缺字段：" + "、".join(missing)
         # 065 反馈（用户批文「是一致的」「不缺」）：OCR 常认错名字/日期，未成年案还常认到监护人的身份证。
         # 身份证号对上了就算同一个人；对不上或认不全只给待核（AI/OCR 认出的东西不直接判命中）
+        # 106：105 拆因 9/12 件待核是未成年案上传了投保人（监护人）身份证，用户批注「影像里申请人名字与理赔层一致」「是一致的」。
+        # 被保人未成年、OCR 号和保单投保人证件号完全一样，就按一致算（号码只比对，不写进说明）
+        holder_id = _cmp_text((policy_occ.get("投保人") or {}).get("证件号码"))
+        try:
+            minor = float(inputs.get("age")) < 18
+        except (TypeError, ValueError):
+            minor = False
+        ocr_id = _cmp_text(ocr_fields.get("身份证号"))
+        holder_ocr = (minor and "身份证号" in mismatched and holder_id and ocr_id
+                      and _ocr_same("id_no", ocr_id, holder_id))
         if "身份证号" in matched:
             status = "通过"
             if mismatched or missing:
                 note = "身份证号一致，按同一人算；" + note
+        elif holder_ocr:
+            status = "通过"
+            note = "被保人未成年，影像身份证是投保人（监护人）的，号码与保单投保人一致，按一致算；" + note
         elif mismatched or missing:
             status = "待核"
             if "身份证号" in mismatched:

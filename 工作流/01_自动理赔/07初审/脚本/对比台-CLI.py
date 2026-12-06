@@ -458,6 +458,17 @@ def load_policy_occ(path):
         raise ValueError("保单职业文件不是 JSON 对象：%s" % path)
     if not isinstance(data.get("被保人"), dict) and not isinstance(data.get("投保人"), dict):
         raise ValueError("保单职业文件缺 投保人/被保人：%s" % path)
+    # 106：同目录的 保单客户信息 文件里有投保人证件号，带上给 C-影像-1 认「未成年案传的是监护人身份证」（只比对，不写进结果）
+    path = Path(path)
+    cust_path = path.with_name(path.name.replace("保单职业", "保单客户信息"))
+    holder = data.get("投保人")
+    if cust_path != path and cust_path.is_file() and isinstance(holder, dict) and not holder.get("证件号码"):
+        try:
+            hid = str(((_load_json(cust_path) or {}).get("投保人") or {}).get("证件号码") or "").strip()
+        except (ValueError, OSError, AttributeError):
+            hid = ""
+        if hid:
+            holder["证件号码"] = hid
     return data
 
 
