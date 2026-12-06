@@ -9745,8 +9745,8 @@ function chushenStats() {
   const st = { 通过: 0, 待定: 0, 补件: 0 };
   const t0 = new Date(); t0.setHours(0, 0, 0, 0);   // 只算今天处理的（用户要求）
   for (const d of chushenCaseDirs().filter((x) => x.mtime >= t0.getTime())) {
-    const c = chushenCounts(readJson(d.file, {}));
-    if (c.命中) st.补件++; else if (c.待核 || c.缺项) st.待定++; else st.通过++;
+    const t = chushenTone(readJson(d.file, {}));
+    if (t === 'bad') st.补件++; else if (t === 'warn') st.待定++; else st.通过++;
   }
   return [{ tone: 'ok', label: '今天通过 ' + st.通过 }, { tone: 'warn', label: '待定 ' + st.待定 }, { tone: 'bad', label: '补件 ' + st.补件 }];
 }
@@ -9959,6 +9959,12 @@ function chushenCounts(result) {
   for (const r of result.规则 || []) if (c[r.状态] !== undefined) c[r.状态]++;
   return c;
 }
+// 109：067 用户口径「全部维度只剩医院核对待核，结论是通过」——规则引擎已判 结论级别=通过，卡片/计数也按通过算（说明里仍写待核几条）
+function chushenTone(result, c = chushenCounts(result)) {
+  if (c.命中) return 'bad';
+  if ((c.待核 || c.缺项) && result.结论级别 !== '通过') return 'warn';
+  return 'ok';
+}
 // 054：自动初审结果列表默认只显示「没批阅、没清掉」的件；批一件少一件，也可以一键清空
 const CHUSHEN_HIDE_FILE = path.join(DATA, '初审列表已清.json');
 // 080：改完规则把案池里的老件整件重跑（重新进内网采集 + 认图 + 判断）。旧结果改名留底；旧批注清掉（存档），重新批
@@ -10019,7 +10025,7 @@ function deskResults(id, opts = {}) {
     return shown.slice(0, 80).map((d) => {
       const r = readJson(d.file, {});
       const c = chushenCounts(r);
-      const tone = c.命中 ? 'bad' : (c.待核 || c.缺项) ? 'warn' : 'ok';
+      const tone = chushenTone(r, c);
       const rv = reviews[d.caseNo];
       return { key: d.caseNo, title: d.caseNo, at: new Date(d.mtime).toISOString(), tone, level: r.结论级别 || '',
         summary: `命中 ${c.命中} · 待核 ${c.待核} · 通过 ${c.通过}` + (sent[d.caseNo] ? ' · 已登记台账' : ''), counts: c, reviewed: rv ? rv.verdict : '' };
