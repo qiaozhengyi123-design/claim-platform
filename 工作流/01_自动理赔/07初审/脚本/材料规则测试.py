@@ -47,6 +47,8 @@ r = run(FEE + [{"类型": "入院记录"}, {"类型": "医保结算单"}], kind=
 checks.append(("097 发票没统筹但有医保结算单→通过", st(r, "C-医保-分割单") == "通过" and "结算单" in r["C-医保-分割单"]["说明"]))
 r = run(FEE + [{"类型": "门诊病历"}], kind="意外伤害医疗", invoices=[{"发票号码": "1", "现金支付": 100, "统筹支付": 0}])
 checks.append(("门诊发票不查医保", "C-医保-分割单" not in r))
+r = run(FEE + [{"类型": "入院记录"}], kind="住院医疗", self_pay=6000, invoices=[{"发票号码": "1", "现金支付": 100, "住院": True}])
+checks.append(("127 统筹没读到≠没报：仍待核、说明写没读到", st(r, "C-医保-分割单") == "待核" and "没读到统筹" in r["C-医保-分割单"]["说明"]))
 checks.append(("成年用身份证→通过", st(run(FEE, kind="住院医疗", age=30, id_type="身份证"), "C-证件-年龄") == "通过"))
 checks.append(("成年用户口本→命中（卡得严）", st(run(FEE, kind="住院医疗", age=30, id_type="户口本"), "C-证件-年龄") == "命中"))
 checks.append(("17 岁用户口本→待核", st(run(FEE, kind="住院医疗", age=17, id_type="户口本"), "C-证件-年龄") == "待核"))
