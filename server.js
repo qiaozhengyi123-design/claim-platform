@@ -9479,6 +9479,7 @@ function reviewPushSoon(delay = 3 * 60000, tries = 0) {
 }
 /* ---------------------------------------------------------------- 工作台：所有工作流 → 最近结果 → 详情（2026-12-01 改版） */
 const CHUSHEN_BASE = process.env.CHUSHEN_BASE || 'C:\\Users\\qzy\\Desktop\\智能体平台总工作区\\保单层与理赔层信息对比';
+const CHUSHEN_LIST_STALE_MIN = 60;   // 117：07 列表超过这么多分钟没刷新就算刷不出来了
 const STATUS_TONE = { 通过: 'ok', 命中: 'bad', 待核: 'warn', 缺项: 'muted' };
 function chushenCaseDirs() {
   const root = path.join(CHUSHEN_BASE, '原始');
@@ -9792,6 +9793,8 @@ function chushenProgress() {
     next = t > new Date() ? `，下一轮约 ${String(t.getHours()).padStart(2, '0')}:${String(t.getMinutes()).padStart(2, '0')}` : '，下一轮马上开始';
   } catch (e) { /* 还没跑过 */ }
   const base = p && p.pendingAll ? `列表还有 ${p.pendingAll} 件待跑` : '列表里的件都跑完了';
+  const listAge = chushenListAgeMin();   // 117：列表刷不出来时卡片上直接写出来，别再显示「都跑完了」
+  if (listAge > CHUSHEN_LIST_STALE_MIN) return `⚠️ 07 列表 ${Math.round(listAge / 60 * 10) / 10} 小时没刷新（ego lite 浏览器可能挂了或内网掉登录，打开它就好）` + next;
   return base + next;
 }
 
@@ -9865,7 +9868,7 @@ function bujianPendingFor(senderId) {
   return { ok: true, count: mine.length, text: `${span}${org}有 ${mine.length} 件问题件：\n\n${parts.join('\n\n')}` };
 }
 // 出问题提醒：财务机器人掉线、自动付款计划任务停报（平台停了由机器人那边提醒）
-const watchState = { botAlerted: false, payAlerted: false, csAlerted: false, startedAt: Date.now() };
+const watchState = { botAlerted: false, payAlerted: false, csAlerted: false, listAlerted: false, startedAt: Date.now() };
 function watchTick() {
   const fb = finbotInfo();
   if (fb.cfg.enabled !== false && !fb.alive && !watchState.botAlerted && Date.now() - watchState.startedAt > 3 * 60000) {
@@ -9883,6 +9886,13 @@ function watchTick() {
   if (chushenConfig().enabled && csSilent > 40 && !watchState.csAlerted) {
     watchState.csAlerted = feishuToSelf('⚠️ 自动初审 40 分钟没报结果：计划任务 claims-chushen-watch 可能没在跑，或卡在某一件上（电脑锁屏/休眠也会停）。').ok;
   } else if (csSilent <= 40 && watchState.csAlerted) { feishuToSelf('✅ 自动初审恢复了。'); watchState.csAlerted = false; }
+  // 117：值守在跑、07 列表却超过 60 分钟没刷出新的（ego lite 浏览器挂了/内网掉登录），白天提醒一次，恢复了再说一声。只发乔正一
+  const listAge = chushenListAgeMin();
+  const hr = new Date().getHours();
+  if (chushenConfig().enabled && csSilent <= 40 && listAge > CHUSHEN_LIST_STALE_MIN && hr >= 8 && hr < 21 && !watchState.listAlerted &&
+      Date.now() - watchState.startedAt > 15 * 60000) {
+    watchState.listAlerted = notifyQiaoOnly(`⚠️ 自动初审的 07 列表已经 ${Math.round(listAge / 60 * 10) / 10} 小时没刷新：值守每轮都在跑，但刷不出列表、一直用旧清单，新案不会初审。多半是 ego lite 浏览器挂了或内网掉了登录，请打开 ego lite（需要的话重新登录内网），之后下一轮会自动接着跑。`).ok;
+  } else if (listAge !== null && listAge <= CHUSHEN_LIST_STALE_MIN && watchState.listAlerted) { notifyQiaoOnly('✅ 07 列表又能刷新了，自动初审接着跑。'); watchState.listAlerted = false; }
 }
 /* ---------------------------------------------------------------- 081 理赔月报海报：结案清单 Excel → 海报 PNG + 文案（工具\理赔月报\月报.py） */
 const MONTHLY_TOOL = path.join(ROOT, '工具', '理赔月报');
@@ -9989,17 +9999,26 @@ const CHUSHEN_HIDE_FILE = path.join(DATA, '初审列表已清.json');
 // 080：改完规则把案池里的老件整件重跑（重新进内网采集 + 认图 + 判断）。旧结果改名留底；旧批注清掉（存档），重新批
 const CHUSHEN_RERUN_FILE = path.join(DATA, '初审重跑.json');
 const CHUSHEN_REVIEW_ARCHIVE = path.join(DATA, '复核-重跑前存档.json');   // 清掉的旧批注存这里（本机，不进 git）
-function chushenPool() {
-  // 值守每轮先刷列表，最新一份 案件清单-07-*.json 就是现在案池里的件
+function chushenNewestList() {
   const root = path.join(CHUSHEN_BASE, '原始');
   let best = null;
   try { for (const f of fs.readdirSync(root)) if (/^案件清单-07-.*\.json$/.test(f)) { const m = fs.statSync(path.join(root, f)).mtimeMs; if (!best || m > best.m) best = { f: path.join(root, f), m }; } } catch (e) { /* ignore */ }
+  return best;
+}
+// 117：最新一份 07 列表离现在几分钟（没有就 null）。值守每 10 分钟刷一次，超过 60 分钟说明刷不出来了（12-06 本机 116：ego lite 主进程死了 28 小时没人发现）
+function chushenListAgeMin() { const b = chushenNewestList(); return b ? (Date.now() - b.m) / 60000 : null; }
+function chushenPool() {
+  // 值守每轮先刷列表，最新一份 案件清单-07-*.json 就是现在案池里的件
+  const best = chushenNewestList();
   const lst = best ? readJson(best.f, {}) : {};
   return new Set((lst.cases || []).map((c) => String(c.case_no || '')).filter(Boolean));
 }
 function chushenRerun(only) {
   const pool = chushenPool();
   if (!pool.size) return { ok: false, error: '没找到案池清单（初审还没刷过列表），先点「立即跑一轮」' };
+  // 117：列表刷不出来时重跑只会把结果改名、又进不了内网补采，还在旧案池里的件会从列表消失——先不动
+  const age = chushenListAgeMin();
+  if (age > CHUSHEN_LIST_STALE_MIN) return { ok: false, error: `07 列表已经 ${Math.round(age / 60 * 10) / 10} 小时没刷新（多半 ego lite 浏览器挂了或内网掉登录），先把浏览器打开、等列表刷出来再重跑` };
   const rerun = readJson(CHUSHEN_RERUN_FILE, {});
   const hidden = readJson(CHUSHEN_HIDE_FILE, {});
   const reviews = reviewAll();
