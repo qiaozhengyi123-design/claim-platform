@@ -448,6 +448,7 @@ def analyze_invoices(records):
     unique = []
     duplicate_numbers = []
     detail = []
+    numberless = []   # 122：票号没认出但有金额的票，循环完再按金额去重计入（120 本机：0494/0571 金额整张丢）
     for index, item in enumerate(records, 1):
         item = item if isinstance(item, dict) else {}
         number = _cmp_text(item.get("发票号码"))
@@ -476,6 +477,13 @@ def analyze_invoices(records):
                     if not row["收款单位"] and payee:
                         row["收款单位"] = payee
                     break
+        elif not number:
+            try:
+                face = _invoice_amount(item.get("金额合计") or item.get("合计") or item.get("金额"))
+            except ValueError:
+                face = 0.0
+            if cash + account > 0 or face > 0:
+                numberless.append((len(detail), {"现金支付": cash, "个人账户支付": account, "金额合计": face}))
         detail.append({
             "序号": item.get("序号", index),
             "发票号码": number,
@@ -484,10 +492,21 @@ def analyze_invoices(records):
             "收款单位": payee,
             "疑似重复": duplicated,
         })
-    total = round(sum(row["现金支付"] + row["个人账户支付"] for row in unique), 2)
+    # 122：没票号的票，三项金额跟已计入的某张完全一样就当同票重拍（不重复算），否则单独算一张；
+    # 只进金额合计，不进院名比对（院名比对口径不变）
+    counted = [row for row in unique]
+    numberless_used = 0
+    for pos, row in numberless:
+        key = (row["现金支付"], row["个人账户支付"], row["金额合计"])
+        if any((x["现金支付"], x["个人账户支付"], x.get("金额合计") or 0) == key for x in counted):
+            detail[pos]["疑似重复"] = True
+            continue
+        counted.append(row)
+        numberless_used += 1
+    total = round(sum(row["现金支付"] + row["个人账户支付"] for row in counted), 2)
     # 票面只有现金/账户字段时以二者之和为准；若二者都为 0 而票面合计大于 0
     # （常见于电子支付/移动支付，票据不记现金），退回按票面合计计，并标注口径。
-    face = round(sum(row.get("金额合计") or 0 for row in unique), 2)
+    face = round(sum(row.get("金额合计") or 0 for row in counted), 2)
     if total <= 0 and face > 0:
         total = face
         fare_basis = "票面合计"
@@ -500,7 +519,8 @@ def analyze_invoices(records):
             tails.append(tail)
     return {
         "张数": len(records),
-        "去重后张数": len(unique),
+        "去重后张数": len(counted),
+        "无票号计入张数": numberless_used,
         "真实自费": total,
         "自费口径": fare_basis,
         # 与 R1 同一口径：≥4500 为普通；119：金额一个都没读到时不分类（不是 0 元）
@@ -863,6 +883,8 @@ def compare(payload):
             detail = "票面自费合计 %.2f 元（现金/账户字段为 0，疑电子支付） → %s" % (total, case_type)
         else:
             detail = "现金+个人账户 %.2f 元 → %s" % (total, case_type)
+        if invoice_analysis.get("无票号计入张数"):
+            detail += "（含 %d 张没认出票号的票，按金额去重计入）" % invoice_analysis["无票号计入张数"]
         add("R1", "案件", "案件分类（发票自费）", "通过", detail)
         rules[-1].update({"案件类型": case_type, "费用合计": total, "自费口径": invoice_analysis.get("自费口径")})
     elif expense_total not in (None, ""):
