@@ -901,8 +901,18 @@ def compare(payload):
         add("R1", "案件", "案件分类（发票自费）", "待核",
             "认出发票 %d 张，但现金/个人账户/票面合计都没读到金额，没法分类" % invoice_analysis["张数"])
     else:
+        # 129：117 本机拆 R1 缺输入 16 件——13 件影像根本没认图（没下载）、3 件认了图但没交费用票。
+        # 说明分开写，省得人去猜「补采什么」；状态仍待核
+        doc_pages = [p for p in ((payload.get("单据识别") or {}).get("逐页") or []) if isinstance(p, dict)]
+        fee_pages = [p for p in doc_pages if _cmp_text(p.get("类型")) in ("发票", "费用清单")]
+        if not doc_pages:
+            why = "影像还没认图（多半影像没下载），补下载认图后再判"
+        elif not fee_pages:
+            why = "影像认了 %d 页，没见发票/费用清单，可能没交费用票，先看影像" % len(doc_pages)
+        else:
+            why = "07 初审页不含该字段，需补采集"
         add("R1", "案件", "案件分类（自付金额）", "待核",
-            "缺输入：%s；07 初审页不含该字段，需补采集" % shown(miss))
+            "缺输入：%s；%s" % (shown(miss), why))
 
     # 067：R2 职业与年龄匹配整条删掉（用户三次批文：初审页本来就没工作单位，不要判这条）
 
