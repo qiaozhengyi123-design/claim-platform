@@ -550,6 +550,8 @@ def selftest():
         ("二维码：河南财政票据查验链接", parse_qr("http://fs.hncz.gov.cn:8094//EivcCheckH5?payer=张三&ivccode=41060122&ivcno=0195943003&ckno=ab12cd") == {"票据号码": "0195943003", "票据代码": "41060122", "校验码": "ab12cd", "查验链接": "http://fs.hncz.gov.cn:8094//EivcCheckH5?payer=张三&ivccode=41060122&ivcno=0195943003&ckno=ab12cd"}),
         ("二维码票号覆盖认错的票号并标出", apply_qr({"类型": "发票", "发票号码": "0195943008"}, "http://fs.hncz.gov.cn:8094//EivcCheckH5?payer=x&ivccode=1&ivcno=0195943003&ckno=c").get("票号不一致") == "认字 0195943008 / 二维码 0195943003"),
         ("二维码补上认字没抠到的金额", apply_qr({"类型": "发票"}, "01,41060122,0012345678,88.00,20261120")["金额来源"] == "二维码"),
+        ("120：金额行数字换9、大写换某、人名打码", amount_lines(["某医院收费票据", "金额合计（大写）壹佰贰拾元整", "现金支付", "¥120.00", "收款人：张三", "西药费"])
+                                     == ["1:金额合计（大写）某某某某某某", "2:现金支付", "3:¥999.99"]),
         ("二维码与认字对不上要标出", "金额不一致" in apply_qr({"类型": "发票", "金额合计": 80.0}, "01,41060122,0012345678,88.00,20261120")),
         ("解不出二维码不报错", qr_decode(b"not an image") == ""),
     ]
@@ -619,6 +621,39 @@ def page_text(image_path, names=()):
     return {"机器类型": kind, "可信度": round(score, 3), "行": [] if kind in NO_TEXT_TYPES else masked_lines(lines, names)}
 
 
+_AMT_KEYS = ("支付", "账户", "统筹", "合计", "小写", "大写", "自付", "自费", "金额", "现金", "¥", "￥", "基金", "医保", "报销")
+_CN_NUM = re.compile(r"[零壹贰叁肆伍陆柒捌玖拾佰仟萬万亿圆元角分整]")
+
+
+def amount_lines(lines, names=()):
+    """120：发票金额没抠到时拆因用——只留带金额标签的行和纯数字行（带行号看排版），数字全换 9、大写金额换「某」。"""
+    out = []
+    for i, raw in enumerate(lines):
+        line = re.sub(r"\s+", "", str(raw))
+        if not line:
+            continue
+        if any(k in line for k in _AMT_KEYS) or re.fullmatch(r"[¥￥]?[0-9][0-9,.]*", line):
+            if "大写" in line:
+                line = line[:line.index("大写") + 2] + _CN_NUM.sub("某", line[line.index("大写") + 2:])
+            m = masked_lines([line], names)
+            if m:
+                out.append("%d:%s" % (i, m[0]))
+    return out[:60]
+
+
+def page_amounts(image_path, names=()):
+    from rapidocr import RapidOCR
+    data = Path(image_path).read_bytes()
+    lines, score, _ = ocr_layout(RapidOCR(), data, MAX_SIDE)
+    text = "\n".join(lines)
+    got = 单据规则.invoice_fields(text)
+    qr = qr_decode(data)
+    return {"机器类型": 单据规则.classify(text), "可信度": round(score, 3), "行数": len(lines),
+            "抠到的金额字段": [k for k in ("现金支付", "个人账户支付", "统筹支付", "自费", "按比例自付", "金额合计") if k in got],
+            "二维码": ("解出、带金额" if parse_qr(qr).get("金额") else "解出、没金额") if qr else "没解出",
+            "金额行": amount_lines(lines, names)}
+
+
 def redo_docs(case_dir):
     """067：老案子用已存在本机的图片（案件目录\影像\）重新认一遍，不联网、不打开案件。
     用新规则重出 单据识别-<号>.json 和 费用发票明细-<号>.json（别的脚本写的发票明细不覆盖），之后 -CompareOnly 重算即可。"""
@@ -677,6 +712,7 @@ def main(argv=None):
     parser.add_argument("--selftest", action="store_true")
     parser.add_argument("--page-text", help="066：只认这一张图，输出打码后的文字（JSON）")
     parser.add_argument("--names", default="", help="要打码的人名，逗号隔开")
+    parser.add_argument("--amount-lines", help="120：只认这一张发票图，输出金额相关行的形状（数字换 9，JSON），查金额为啥没抠到")
     parser.add_argument("--redo", help="067：案件目录。用本机已存图片重认，不联网")
     args = parser.parse_args(argv)
     if args.selftest:
@@ -685,6 +721,9 @@ def main(argv=None):
         return redo_docs(args.redo)
     if args.page_text:
         print(json.dumps(page_text(args.page_text, [n for n in args.names.split(",") if n]), ensure_ascii=False))
+        return 0
+    if args.amount_lines:
+        print(json.dumps(page_amounts(args.amount_lines, [n for n in args.names.split(",") if n]), ensure_ascii=False))
         return 0
     if not args.input or not args.out:
         parser.error("需要 --input 和 --out")
