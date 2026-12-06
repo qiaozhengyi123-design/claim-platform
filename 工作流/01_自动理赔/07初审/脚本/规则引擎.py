@@ -503,7 +503,8 @@ def analyze_invoices(records):
         "去重后张数": len(unique),
         "真实自费": total,
         "自费口径": fare_basis,
-        "案件类型": classify_case(total),  # 与 R1 同一口径：≥4500 为普通
+        # 与 R1 同一口径：≥4500 为普通；119：金额一个都没读到时不分类（不是 0 元）
+        "案件类型": classify_case(total) if total > 0 else None,
         "重复尾号": tails,
         "重复发票": sorted(set(duplicate_numbers)),
         "收款单位": [row["收款单位"] for row in unique if row["收款单位"]],
@@ -845,6 +846,9 @@ def compare(payload):
     miss = need(["self_pay"])
     expense = payload.get("费用证据") or {}
     expense_total = expense.get("合计")
+    # 119：117 本机查到 0575 认出发票但现金/账户/合计全没读到，按 0 元判「简易」通过，
+    # 还会被一键脚本拿去内网设简易案件。金额一个都没读到 ≠ 0 元，不能拿来分类
+    invoice_ok = bool(invoice_analysis) and invoice_analysis["真实自费"] > 0
     if not miss:
         try:
             case_type = classify_case(inputs["self_pay"])
@@ -852,7 +856,7 @@ def compare(payload):
                 "自付金额 %s 元，判为%s" % (inputs["self_pay"], case_type))
         except Exception as exc:
             add("R1", "案件", "案件分类（自付金额）", "待核", "无法判定：%s" % exc)
-    elif invoice_analysis:
+    elif invoice_ok:
         total = invoice_analysis["真实自费"]
         case_type = invoice_analysis["案件类型"]
         if invoice_analysis.get("自费口径") == "票面合计":
@@ -871,6 +875,9 @@ def compare(payload):
             rules[-1].update({"案件类型": case_type, "费用合计": total})
         except Exception as exc:
             add("R1", "案件", "案件分类（自付金额）", "待核", "无法判定：%s" % exc)
+    elif invoice_analysis:
+        add("R1", "案件", "案件分类（发票自费）", "待核",
+            "认出发票 %d 张，但现金/个人账户/票面合计都没读到金额，没法分类" % invoice_analysis["张数"])
     else:
         add("R1", "案件", "案件分类（自付金额）", "待核",
             "缺输入：%s；07 初审页不含该字段，需补采集" % shown(miss))
@@ -1199,7 +1206,7 @@ def compare(payload):
     # 意外伤害医疗：发票、费用清单、门诊病历；住了院再加住院病历；病历里要写明受伤经过（即事故证明）
     # 住院医疗：发票、费用清单、住院病历；简易案件住院病历可以只有出院记录
     material_case_type = None
-    if invoice_analysis:
+    if invoice_ok:
         material_case_type = invoice_analysis["案件类型"]
     elif inputs.get("self_pay") not in (None, ""):
         try:

@@ -198,6 +198,14 @@ checks.append(("115 有 3 页没认出、没见发票→待核不判缺", st(r, 
 r = run_failed([{"类型": "费用清单"}, {"类型": "入院记录"}], 0)
 checks.append(("115 全认出、没见发票→仍命中", st(r, "C-材料-发票") == "命中"))
 
+# ---- 119：认出发票但金额一个都没读到 → R1 待核，不按 0 元判简易（一键脚本会拿简易去内网设案件类型）----
+r = run(FEE, kind="住院医疗", invoices=[{"发票号码": "1", "现金支付": "", "个人账户支付": ""}])
+checks.append(("119 发票金额全空→R1 待核、不带案件类型", st(r, "R1") == "待核" and not r["R1"].get("案件类型") and "没读到金额" in r["R1"]["说明"]))
+r = run(FEE, kind="住院医疗", invoices=[{"发票号码": "1", "现金支付": 300}])
+checks.append(("119 发票有金额→R1 照常通过判简易", st(r, "R1") == "通过" and r["R1"].get("案件类型") == "简易案件"))
+r = run(FEE, kind="住院医疗", self_pay=6000, invoices=[{"发票号码": "1", "现金支付": ""}])
+checks.append(("119 有自付金额字段→仍以字段为准", st(r, "R1") == "通过" and "普通" in r["R1"]["说明"]))
+
 passed = 0
 for name, ok in checks:
     print(("  ✓ " if ok else "  ✗ ") + name)
