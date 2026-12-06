@@ -9629,7 +9629,10 @@ async function rereviewLoop() {
 // 你当时说的话里带这些字，说明你要它卡严（不该通过）；其余默认你是说「应该通过」
 const EXPECT_STRICT = /不行|不能通过|没法证明|无法证明|证明不了|严查|要卡|该命中|该补件|太松/;
 function rereviewCompare(caseNo, d) {
-  const rv = reviewAll()[caseNo] || {};
+  // 113：用户点过「重跑」的件旧批注被挪进存档（chushenRerun），重审时这里就空了、批注对照里这件规则和图全丢（12-06 0547/0554）。
+  // 只为对照：现批注没有就拿存档里最后一份比，结果照旧不沿用旧批注
+  const cur = reviewAll()[caseNo];
+  const rv = cur || (readJson(CHUSHEN_REVIEW_ARCHIVE, {})[caseNo] || []).slice(-1)[0] || {};
   const res = readJson(d.file, {});
   const now = new Map((res.规则 || []).map((r) => [r.编号, r]));
   const rules = (rv.wrong || []).map((w) => {
@@ -9652,7 +9655,7 @@ function rereviewCompare(caseNo, d) {
     const how = rec ? String(rec.类型来源 || '').replace(/[^\u4e00-\u9fa5\d（）()，、/第页共张图接续标题正文]/g, '').slice(0, 30) : '';
     return { file: x.file, name: x.name || '', machine: x.machine, mine: x.mine, now: nowType, result, how, orig: rec ? (rec.机器原判 || '') : '' };
   });
-  return { case: caseNo, at: nowIso(), verdict: rv.verdict || '', level: res.结论级别 || '', rules, imgs };
+  return { case: caseNo, at: nowIso(), verdict: rv.verdict || '', level: res.结论级别 || '', rules, imgs, old: !cur && !!rv.verdict };
 }
 function rereviewSummary() {
   const all = Object.values(readJson(REREVIEW_FILE, {}));
@@ -9669,7 +9672,7 @@ function rereviewExport() {
     const day = new Date().toISOString().slice(0, 10);
     writeJson(path.join(REVIEW_SHARE_DIR, `批注对照-${day}.json`), {
       时间: nowIso(), 汇总: rereviewSummary(), 出错: rereview.errors.map((e) => e.replace(/LA\d+/g, 'LA…')),
-      逐件: all.map((x) => ({ 尾号: x.case.slice(-4), 结论级别: x.level, 规则: x.rules.map((r) => ({ 编号: r.code, 当时: r.machine, 现在: r.now, 结果: r.result, 要严: EXPECT_STRICT.test(r.mine) })),
+      逐件: all.map((x) => ({ 尾号: x.case.slice(-4), 结论级别: x.level, ...(x.old ? { 旧批注: true } : {}), 规则: x.rules.map((r) => ({ 编号: r.code, 当时: r.machine, 现在: r.now, 结果: r.result, 要严: EXPECT_STRICT.test(r.mine) })),
         图片: x.imgs.map((i) => ({ 图片: i.file, 当时机器: i.machine, 你改成: i.mine, 现在机器: i.now, 结果: i.result, 怎么认的: i.how || '', 续页前原判: i.orig || '' })) })),
     });
     reviewPushSoon();
