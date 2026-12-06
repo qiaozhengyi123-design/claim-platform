@@ -275,6 +275,11 @@ def invoice_fields(text):
         # 123：票面只有「合计(大写)」没有「(小写)」（119/120/121 本机：0575 单据-01），按大写金额读；读不通的不写
         m = re.search(r"大写[)）]?[:：]?([" + _CN_ALL + r"]{2,})", s)
         v = cn_upper_amount(m.group(1)) if m else None
+        if not v and "大写" in s:
+            # 124（122 本机：0575 单据-01）：大写标签和大写金额被 OCR 拆到相隔很远的两行——整页只有一个「整行都是大写金额」读得通的值才用，多个不一样就不写
+            vals = {cn_upper_amount(x) for x in (re.sub(r"\s", "", ln) for ln in (text or "").splitlines())
+                    if len(x) >= 3 and re.fullmatch("[" + _CN_ALL + "]+", x)} - {None}
+            v = vals.pop() if len(vals) == 1 else None
         if v:
             out["金额合计"] = v
     names = hospitals(s)
@@ -367,6 +372,10 @@ def selftest():
         ("123：只有大写合计也能读金额", invoice_fields("医疗门诊收费票据\n合计(大写)：\n壹仟贰佰零伍元叁角整\n个人支付金额：").get("金额合计") == 1205.3),
         ("123：大写金额各种写法", [cn_upper_amount(x) for x in ("壹拾元整", "拾伍元", "叁万零捌拾元零伍分", "壹佰元陆角柒分", "伍角", "壹壹元", "某某元", "元整", "壹拾壹佰元")]
                                   == [10.0, 15.0, 30080.05, 100.67, 0.5, None, None, None, None]),
+        ("124：大写标签和金额隔开好几行也能读", invoice_fields("医疗住院收费票据\n合计(大写)\n姓名：某某\n住院时间：2026-01-01\n个人支付金额：\n叁佰贰拾元伍角\n收款单位(章)").get("金额合计") == 320.5),
+        ("124：隔开的整行大写金额有两个不一样的不写", "金额合计" not in invoice_fields("合计(大写)\n姓名：某某\n叁佰元整\n壹佰元整")),
+        ("124：同一个大写金额出现两次照读", invoice_fields("合计(大写)\n备注\n叁佰元整\n叁佰元整").get("金额合计") == 300.0),
+        ("124：没有大写标签不找整行大写", "金额合计" not in invoice_fields("收费票据\n叁佰元整")),
         ("123：大小写都有时按小写", invoice_fields("金额合计(大写)壹仟元整(小写)999.00").get("金额合计") == 999.0),
         ("123：大写后面跟的不是金额不写", "金额合计" not in invoice_fields("合计(大写)：\n个人支付金额：")),
         ("结算单不当发票", classify(settle) == "医保结算单"),
