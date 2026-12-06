@@ -10196,6 +10196,27 @@ function killTree(child) {
     else child.kill('SIGKILL');
   } catch (e) { /* 已结束 */ }
 }
+// 108：git 通道任务单是否已有反馈单（与Claude\反馈单\<号>-*.json）；没有且只发过一次 → 重发一次
+function gitTaskHasFeedback(taskName) {
+  const num = String(taskName || '').split('-')[0];
+  if (!/^\d+$/.test(num)) return true;   // 认不出单号就不管
+  try { return fs.readdirSync(path.join(ROOT, '与Claude', '反馈单')).some((f) => f.startsWith(num + '-') && f.endsWith('.json')); } catch (e) { return true; }
+}
+function gitTaskResend(taskName, text) {
+  if (!taskName || gitTaskHasFeedback(taskName)) return 'ok';
+  let sent = 0;
+  try {
+    for (const f of fs.readdirSync(DSH_INBOX).filter((x) => /^P\d+\.json$/.test(x))) {
+      const m = readJson(path.join(DSH_INBOX, f), {});
+      if (m.view === 'git通道' && String(m.text || '').includes(`任务单\\${taskName}.json`)) sent++;
+    }
+  } catch (e) { return 'gaveup'; }
+  if (sent >= 2) return 'gaveup';
+  const id = 'P' + Date.now();
+  writeJson(path.join(DSH_INBOX, id + '.json'), { id, at: nowIso(), from: '平台（git 通道任务单自动重发）', view: 'git通道', 要求: '本机CC会立刻处理这条消息',
+    text: (String(text || '') + '\n【自动重发】上次这张单回复了却没写反馈单。这次不管做没做完，最后都必须写 与Claude\\反馈单\\' + taskName.split('-')[0] + '-<名称>.json（做到哪、卡在哪）并 commit + push。').slice(0, 4000) });
+  return 'resent';
+}
 function relayRunOne(id) {
   return new Promise((resolve) => {
     const msg = readJson(path.join(DSH_INBOX, id + '.json'), {});
@@ -10258,12 +10279,16 @@ function relayRunOne(id) {
     };
     const done = (reply, failed) => {
       // 104：DeepSeek 会幻觉「挂监视器/等后台跑完再继续」然后退出，实际没人叫它回来 → 当成没做完，通知里写明
-      if (isGit && !failed && /监视器|(跑完|做完)(后)?我(就)?(会)?(自动)?(接着|继续)|跑完(后)?(会)?(自动)?通知我/.test(String(reply))) { failed = true; reply = '只说了要等后台跑完再继续，进程已经退出、没人接着做，这张单要重发：' + reply; }
+      if (isGit && !failed && /监视器|(跑完|做完)(后)?我(就)?(会)?(自动)?(接着|继续)|跑完(后)?(会)?(自动)?通知我/.test(String(reply))) { failed = true; reply = '只说了要等后台跑完再继续，进程已经退出、没人接着做：' + reply; }
       relayLogLine(`${id} 回复${failed ? '（失败）' : ''}：${String(reply).slice(0, 200)}`);
       writeJson(path.join(DSH_INBOX, id + '-回复.json'), { reply: (failed ? '⚠️ ' : '') + reply, at: nowIso(), by: '本机CC' });
       if (failed) relayState.lastError = reply;
       if (isGit) {
-        const n = notifyQiaoOnly(`【本机】${taskName || '任务单'} ${failed ? '没做完' : '做完了'}\n${String(reply).slice(0, 1200)}`);
+        // 108：回完了却没写反馈单（超时/幻觉/中途退出，095 就这样丢了）→ 自动重发一次；重发过还没有才要人看
+        const resend = gitTaskResend(taskName, msg.text);
+        const tail = resend === 'resent' ? '\n（没写反馈单，平台已自动重发这张单一次）' : resend === 'gaveup' ? '\n（重发过一次仍没写反馈单，需要人看一下）' : '';
+        if (resend !== 'ok') relayLogLine(`${id} ${taskName} 没写反馈单：${resend === 'resent' ? '已自动重发' : '重发过仍没有，不再重发'}`);
+        const n = notifyQiaoOnly(`【本机】${taskName || '任务单'} ${failed || resend !== 'ok' ? '没做完' : '做完了'}\n${String(reply).slice(0, 1200)}${tail}`);
         relayLogLine(`${id} 飞书通知乔正一${n.ok ? '已发' : '没发出：' + n.error}`);
       }
       resolve();
