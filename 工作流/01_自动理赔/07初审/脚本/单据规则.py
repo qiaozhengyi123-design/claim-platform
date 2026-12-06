@@ -217,6 +217,44 @@ def fee_items(text):
     return out
 
 
+_CN_DIG = {"零": 0, "壹": 1, "贰": 2, "叁": 3, "肆": 4, "伍": 5, "陆": 6, "柒": 7, "捌": 8, "玖": 9}
+_CN_UNIT = {"拾": 10, "佰": 100, "仟": 1000}
+_CN_ALL = "".join(_CN_DIG) + "拾佰仟万亿元圆角分整正"
+
+
+def cn_upper_amount(text):
+    """大写金额 → 数字（「壹仟贰佰零伍元叁角整」→ 1205.3）。读不通（两个数字连着、单位乱、没有元角分）返回 None，不猜。"""
+    t = re.sub(r"[整正]+$", "", text or "")
+    if not t or not any(c in t for c in "元圆角分"):
+        return None
+    parts = re.split(r"[元圆]", t, maxsplit=1)
+    head, tail = parts if len(parts) == 2 else ("", t)
+    total, section, digit, last = 0, 0, None, 10000
+    for c in head:
+        if c in _CN_DIG:
+            if digit not in (None, 0) and _CN_DIG[c] != 0:
+                return None   # 两个非零数字连着，读不通
+            digit = _CN_DIG[c]
+        elif c in _CN_UNIT:
+            if _CN_UNIT[c] >= last:
+                return None   # 单位要从大到小（「壹拾壹佰」读不通）
+            section += (1 if digit is None else digit) * _CN_UNIT[c]
+            digit, last = None, _CN_UNIT[c]
+        elif c in "万亿":
+            section += digit or 0
+            total = (total + section) * (10000 if c == "万" else 100000000)
+            section, digit, last = 0, None, 10000
+        else:
+            return None
+    total += section + (digit or 0)
+    m = re.fullmatch(r"零?(?:([壹贰叁肆伍陆柒捌玖])角)?零?(?:([壹贰叁肆伍陆柒捌玖])分)?", tail)
+    if not m:
+        return None
+    cents = (_CN_DIG[m.group(1)] * 10 if m.group(1) else 0) + (_CN_DIG[m.group(2)] if m.group(2) else 0)
+    value = round(total + cents / 100, 2)
+    return value if value > 0 else None
+
+
 def invoice_fields(text):
     """发票上抠：号码（查重用）、合计、医院、各支付项。抠不到的不写。"""
     s = _flat(text)
@@ -233,6 +271,12 @@ def invoice_fields(text):
     m = re.search(r"[（(]小写[)）][:：]?[¥￥]?(\d[\d,]*\.\d{2})", s)
     if m:
         out["金额合计"] = float(m.group(1).replace(",", ""))
+    else:
+        # 123：票面只有「合计(大写)」没有「(小写)」（119/120/121 本机：0575 单据-01），按大写金额读；读不通的不写
+        m = re.search(r"大写[)）]?[:：]?([" + _CN_ALL + r"]{2,})", s)
+        v = cn_upper_amount(m.group(1)) if m else None
+        if v:
+            out["金额合计"] = v
     names = hospitals(s)
     if names:
         out["医院"] = names[0]
@@ -320,6 +364,11 @@ def selftest():
         ("121：全电发票「发票号码」也能抠", invoice_fields("电子发票（普通发票）\n发票号码：24442000000012345678\n价税合计（大写）壹佰元整 （小写）¥100.00").get("发票号码") == "24442000000012345678"),
         ("121：发票号码标签和号码隔开也能抠", invoice_fields("电子发票\n发票号码：\n开票日期：2026年11月20日\n24442000000012345678\n（小写）¥100.00").get("发票号码") == "24442000000012345678"),
         ("121：隔开时有两个20位数不猜", "发票号码" not in invoice_fields("发票号码：\n开票日期：\n24442000000012345678\n24442000000087654321")),
+        ("123：只有大写合计也能读金额", invoice_fields("医疗门诊收费票据\n合计(大写)：\n壹仟贰佰零伍元叁角整\n个人支付金额：").get("金额合计") == 1205.3),
+        ("123：大写金额各种写法", [cn_upper_amount(x) for x in ("壹拾元整", "拾伍元", "叁万零捌拾元零伍分", "壹佰元陆角柒分", "伍角", "壹壹元", "某某元", "元整", "壹拾壹佰元")]
+                                  == [10.0, 15.0, 30080.05, 100.67, 0.5, None, None, None, None]),
+        ("123：大小写都有时按小写", invoice_fields("金额合计(大写)壹仟元整(小写)999.00").get("金额合计") == 999.0),
+        ("123：大写后面跟的不是金额不写", "金额合计" not in invoice_fields("合计(大写)：\n个人支付金额：")),
         ("结算单不当发票", classify(settle) == "医保结算单"),
         ("无标题费用清单靠表头认", classify("项目名称 规格 单价 数量 金额") == "费用清单"),
         ("病案首页不被「户口地址」带偏", classify("住院病案首页 户口地址 某省某县") == "病案首页"),
