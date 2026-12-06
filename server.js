@@ -10141,8 +10141,10 @@ function relayPrompt(id, textValue, withHistory, msgView) {
     '初审业务规则（规则引擎.py、单据规则.py 的判断口径）以主脑补丁为准，你不改，用户要改就记进反馈单交给主脑；活太大（新做一整块功能、动付款逻辑）先说打算怎么改、问用户要不要做。',
     '平台小修：先 git pull --rebase，改完自测、commit、push。付款、给同事发消息这类撤不回的事先问用户，不要直接做；内网只读。不要自己写 与Claude\\平台消息 里的回复文件，平台会把你最后一段话当回复显示。',
     '记忆：记忆本由平台自己写（用户说「记住…」时平台已经记好了），你不要动记忆本文件，回复里确认一句「记下了」就行。',
+    '硬规则（104）：你是一次性进程，回复完就退出，没有任何「后台跑完/监视器」会再叫醒你。不要说「挂好监视器」「等跑完我接着做」；要等的命令就在这次里同步等它跑完，等不了就如实写做到哪、卡在哪。',
     '最后用中文大白话回复，开头先说结论，三句以内。',
-    msgView === 'git通道' ? '这是主脑经 Git 下发的任务单：做完后平台会自动把你的最后一段话用机器人发给乔正一。你自己绝不能用 lark-cli 或任何办法发飞书消息给任何人。' : '',
+    msgView === 'git通道' ? '这是主脑经 Git 下发的任务单：做完后平台会自动把你的最后一段话用机器人发给乔正一。你自己绝不能用 lark-cli 或任何办法发飞书消息给任何人。' +
+      '这张单最多 30 分钟、150 轮，长的扫描/认图要么在这次里同步跑完，要么只跑一部分；做不完就把已完成部分和卡点写进反馈单、commit、push，主脑会再下单。' : '',
     memory ? '\n【记忆本（用户让你长期记住的）】\n' + memory : '',
     history ? '\n【之前在平台上的对话】\n' + history : '',
     msgView ? '\n【用户发消息时正在看的页面】' + msgView : '',
@@ -10255,6 +10257,8 @@ function relayRunOne(id) {
       child.stdin.end();
     };
     const done = (reply, failed) => {
+      // 104：DeepSeek 会幻觉「挂监视器/等后台跑完再继续」然后退出，实际没人叫它回来 → 当成没做完，通知里写明
+      if (isGit && !failed && /监视器|(跑完|做完)(后)?我(就)?(会)?(自动)?(接着|继续)|跑完(后)?(会)?(自动)?通知我/.test(String(reply))) { failed = true; reply = '只说了要等后台跑完再继续，进程已经退出、没人接着做，这张单要重发：' + reply; }
       relayLogLine(`${id} 回复${failed ? '（失败）' : ''}：${String(reply).slice(0, 200)}`);
       writeJson(path.join(DSH_INBOX, id + '-回复.json'), { reply: (failed ? '⚠️ ' : '') + reply, at: nowIso(), by: '本机CC' });
       if (failed) relayState.lastError = reply;
