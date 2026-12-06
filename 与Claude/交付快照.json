@@ -1,9 +1,9 @@
 {
-  "last_task_id": "116",
-  "next_task_file": "与Claude/任务单/116-还在案池的没影像件重跑与0589找回.json",
-  "status": "116 本机回了：ego lite 浏览器挂了、07 列表 28 小时没刷新，要人打开 ego lite；117 主脑加列表没刷新提醒，没下新单",
+  "last_task_id": "117",
+  "next_task_file": "与Claude/任务单/117-R5和R1待核拆因.json",
+  "status": "117 已下：本机只读拆 R5/R1 待核原因、看 ego lite 恢复没有",
   "git_pushed": true,
   "need_new_session": false,
-  "updated_at": "2026-12-06T20:45:00+08:00",
-  "主脑最新": "117：server.js 07 列表超 60 分钟没刷新→白天飞书只提醒乔正一一次+卡片显示+重跑拒绝；没下新单"
+  "updated_at": "2026-12-06T21:40:00+08:00",
+  "主脑最新": "118 巡检：本机没新提交；下 117 拆 R5（险种覆盖）9 件、R1（自付金额）17 件待核原因"
 }
