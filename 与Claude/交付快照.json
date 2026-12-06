@@ -1,9 +1,9 @@
 {
   "last_task_id": "119",
-  "next_task_file": "与Claude/任务单/119-发票金额没抠到拆因.json",
-  "status": "119 已下发，等本机：8 件发票金额空的页用 --amount-lines 拆因",
+  "next_task_file": "",
+  "status": "119 已完成：8 件 18 张发票页 --amount-lines 拆因，根因=票号全空→analyze_invoices 去重跳过→真实自费=0（不是金额没抠到，16/18 张合计已抠到）；反馈单已推，等主脑改去重/票号来源",
   "git_pushed": true,
   "need_new_session": false,
-  "updated_at": "2026-12-06T23:20:00+08:00",
+  "updated_at": "2026-12-06T23:35:00+08:00",
   "主脑最新": "120 巡检：118 收口；发票金额前带 ¥ 也能抠、加金额行拆因工具；下 119"
 }
