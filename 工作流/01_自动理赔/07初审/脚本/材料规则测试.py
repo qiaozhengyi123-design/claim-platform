@@ -187,6 +187,17 @@ checks.append(("106 未成年、OCR号≠投保人证件号→仍待核", ocr_mi
 checks.append(("106 成年、OCR号=投保人证件号→仍待核", ocr_minor(dad, "110101199001010015", age=30)["状态"] == "待核"))
 checks.append(("106 没投保人证件号→仍待核", ocr_minor(dad, "")["状态"] == "待核"))
 
+# ---- 115：有页下载/认字失败时材料不判缺 ----
+def run_failed(pages, failed, **kw):
+    inputs = {"age": 30, "id_type": "身份证", "medical_kind": "住院医疗", "self_pay": 3000}
+    payload = {"规则输入": inputs, "理赔层": [], "单据识别": {"逐页": [dict(p, 清晰=True) for p in pages], "没认出页数": failed},
+               "影像": {"分类明细": [{"分类": "身份证明类", "页数": 2}]}}
+    return {r["编号"]: r for r in E.compare(payload)["规则"]}
+r = run_failed([{"类型": "费用清单"}, {"类型": "入院记录"}], 3)
+checks.append(("115 有 3 页没认出、没见发票→待核不判缺", st(r, "C-材料-发票") == "待核" and "没下载或没认出来" in r["C-材料-发票"]["说明"]))
+r = run_failed([{"类型": "费用清单"}, {"类型": "入院记录"}], 0)
+checks.append(("115 全认出、没见发票→仍命中", st(r, "C-材料-发票") == "命中"))
+
 passed = 0
 for name, ok in checks:
     print(("  ✓ " if ok else "  ✗ ") + name)

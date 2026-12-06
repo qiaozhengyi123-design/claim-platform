@@ -9607,10 +9607,14 @@ async function rereviewLoop() {
       if (rereview.mode === 'full') {
         const ocrPy = ['C:\\Users\\qzy\\Tools\\rapidocr\\Scripts\\python.exe'].find((x) => fs.existsSync(x)) || findPythonPath();
         const script = path.join(ROOT, '工作流', '01_自动理赔', '07初审', '脚本', '影像识别.py');
-        const r = await new Promise((resolve) => require('child_process').execFile(ocrPy, [script, '--redo', d.dir],
+        // 115：从没认过图（没单据识别文件，如影像没下载、下载中途断了）但有接口包的，按接口包里的影像地址重新下载认图（只读 GET 图片，不点内网页面）
+        const bundle = chushenLatest(d.dir, '接口包-');
+        const fresh = !chushenLatest(d.dir, '单据识别-') && bundle;
+        const r = await new Promise((resolve) => require('child_process').execFile(ocrPy, fresh ? [script, '--input', bundle, '--out', d.dir] : [script, '--redo', d.dir],
           { timeout: 30 * 60000, windowsHide: true, encoding: 'utf8', maxBuffer: 4 * 1024 * 1024, env: { ...process.env, PYTHONIOENCODING: 'utf-8' } },
           (err, out, errOut) => resolve({ ok: !err, text: String(out || '') + String(errOut || '') })));
-        if (!r.ok && !/NO_DOC_FILE/.test(r.text)) rereview.errors.push(`尾号${caseNo.slice(-4)} 重认图没成：${r.text.trim().slice(-120)}`);
+        if (!r.ok && !/NO_DOC_FILE/.test(r.text)) rereview.errors.push(`尾号${caseNo.slice(-4)} ${fresh ? '补下载认图' : '重认图'}没成：${r.text.trim().slice(-120)}`);
+        else if (!fresh && /NO_DOC_FILE/.test(r.text)) rereview.errors.push(`尾号${caseNo.slice(-4)} 没认过图也没接口包，只重算了`);
       }
       const c = chushenRecompute(d);
       if (!c.ok) rereview.errors.push(`尾号${caseNo.slice(-4)} ${c.error}`);

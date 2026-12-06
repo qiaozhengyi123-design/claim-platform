@@ -1254,6 +1254,8 @@ def compare(payload):
     else:
         kind, kind_note = "", ""
 
+    doc_failed = int((payload.get("单据识别") or {}).get("没认出页数") or 0)
+
     def put(code, name, status, detail):
         if not has_images:
             status, detail = "待核", "无影像清单，无法核对：" + name
@@ -1261,6 +1263,9 @@ def compare(payload):
             # 017 反馈：接口包没取到时影像没逐页识别，只看分类名（如「事件1-事故证明」）认不出里面有没有病历，
             # 判「缺」会误报，改待核
             status, detail = "待核", detail + "（影像没逐页识别，只看了分类名，无法确认）"
+        elif status == "命中" and doc_failed:
+            # 115：有几页下载/认字失败，缺的那份可能就在里面，同 017 不判缺
+            status, detail = "待核", detail + "（有 %d 页影像没下载或没认出来，可能就在里面，无法确认）" % doc_failed
         add(code, "材料", "材料齐全性-" + name, status, detail)
         if code == "C-材料-发票":
             rules[-1]["医疗类型"] = (kind or "未定") + kind_note

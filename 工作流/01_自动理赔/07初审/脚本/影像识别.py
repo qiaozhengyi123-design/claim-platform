@@ -375,6 +375,10 @@ def run_docs(engine, bundle, out_dir, host, case_no, extra_pages=()):
         except Exception as exc:
             pages.append({"序号": index, "类别": cat, "错误": str(exc)[:200]})
     out = Path(out_dir)
+    if not any("识别" in p for p in pages[len(extra_pages):]):
+        # 115：一张都没下载/认出来（地址过期、断网）就不写单据识别——只剩户口本页会被当成「逐页认过、没发票没病历」误判缺件
+        print("NO_DOC_FETCH 共%d张都没下载/认出来，没写单据识别" % len(picks))
+        return False
     link_continuations(pages)
     (out / ("单据识别-%s.json" % case_no)).write_text(json.dumps({
         "模型": "本地 RapidOCR + 单据规则", "识别时间": datetime.now().isoformat(timespec="seconds"),

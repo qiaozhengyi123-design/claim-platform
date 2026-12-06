@@ -448,7 +448,9 @@ def load_docs(path):
             if img in fix and fix[img] != row.get("类型"):
                 row.update({"类型": fix[img], "机器类型": row.get("类型") or "未识别", "人工更正": True, "清晰": True})
             rows.append(row)
-    return {"来源": data.get("模型"), "逐页": rows, "人工更正页数": sum(1 for r in rows if r.get("人工更正"))}
+    # 115：下载/认字失败的页（有「错误」没「识别」）记个数，材料规则据此不判缺（那页可能就是缺的那份）
+    failed = sum(1 for p in pages if isinstance(p, dict) and p.get("错误") and not p.get("识别") and p.get("图片") not in fix)
+    return {"来源": data.get("模型"), "逐页": rows, "人工更正页数": sum(1 for r in rows if r.get("人工更正")), "没认出页数": failed}
 
 
 def load_policy_occ(path):
