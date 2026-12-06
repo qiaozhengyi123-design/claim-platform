@@ -547,7 +547,9 @@ def analyze_docs(pages):
         elif p.get("清晰") is False:
             ocr_rescued.append(_cmp_text(p.get("图片")) or t)
         if t == "发票" and hospital:
-            invoice_hospitals.add(hospital)
+            # 103：一张票常认出两个院名（收款章 + 治疗医院，065 C-医院-1 已都拿来比），对应病历时也都算；章认错时另一个名字还能对上
+            others = tuple(n for n in (_cmp_text(c) for c in (p.get("医院候选") or [])) if n and n != hospital)
+            invoice_hospitals.add((hospital,) + others)
         if t in RECORD_TYPES and hospital:
             record_hospitals.add(hospital)
         if t == "费用清单" and p.get("有合计行"):
@@ -576,7 +578,8 @@ def analyze_docs(pages):
     def same_hospital(a, b):
         # OCR 认出的院名常长短不一、带错字（真实样本：「××县医院」对「××县人民医院」），相似度 ≥0.6 就算同一家
         return _org_match(a, b) or _org_match(b, a) or difflib.SequenceMatcher(None, a, b).ratio() >= 0.6
-    no_record = sorted(h for h in invoice_hospitals if not any(same_hospital(h, r) for r in record_hospitals))
+    no_record = sorted({names[0] for names in invoice_hospitals
+                        if not any(same_hospital(h, r) for h in names for r in record_hospitals)})
     return {"类型计数": types, "模糊页": unclear, "本地能读页": ocr_rescued, "缺页": gaps, "有发票无病历": no_record,
             "有总清单": has_total_list, "页数": len(pages), "事故经过": causes, "孙辈": grandchild,
             "狂犬": rabies}
