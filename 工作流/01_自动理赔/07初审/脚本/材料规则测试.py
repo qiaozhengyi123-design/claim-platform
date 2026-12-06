@@ -216,6 +216,26 @@ checks.append(("122 没票号但金额同已计入那张→当重拍不重复算
 r = run(FEE, kind="住院医疗", invoices=[{"发票号码": "1", "现金支付": 3000}, {"发票号码": "", "现金支付": 2000}])
 checks.append(("122 没票号的票补进来够 4500→普通", r["R1"].get("案件类型") == "普通案件"))
 
+# ---- 128：多事件几个不同出险日期（0544）→ 逐个核对，全在医疗险期间内才通过，否则仍待核不判命中 ----
+POL = [{"险种名称": "附加住院医疗", "状态": "有效", "生效日期": "2026-01-01", "保险止期": "2026-12-31", "保单号": "X1"}]
+def run_r5(dates, policies=POL, accident_date=None):
+    inputs = {"age": 30, "id_type": "身份证", "policies": policies}
+    if accident_date:
+        inputs["accident_date"] = accident_date
+    payload = {"规则输入": inputs, "理赔层": [{"accident_date": d} for d in dates],
+               "单据识别": {"逐页": [dict(p, 清晰=True) for p in FEE]}, "影像": {"分类明细": []}}
+    return {r["编号"]: r for r in E.compare(payload)["规则"]}
+r = run_r5(["2026-03-01", "2026-05-02"])
+checks.append(("128 两个日期都在期间内→R5 通过", st(r, "R5") == "通过" and "多事件 2 个" in r["R5"]["说明"]))
+r = run_r5(["2026-03-01", "2025-05-02"])
+checks.append(("128 有一个日期不在期间→R5 待核不命中", st(r, "R5") == "待核" and "2025-05-02" in r["R5"]["说明"]))
+r = run_r5(["2026-03-01", "2026-05-02"], policies=[dict(POL[0], 险种名称="意外伤害保险")])
+checks.append(("128 多日期但没医疗类险种→待核", st(r, "R5") == "待核" and "没有有效医疗类险种" in r["R5"]["说明"]))
+r = run_r5(["2026-03-01", "2025-05-02"], accident_date="2026-03-01")
+checks.append(("128 已有唯一事故日期→仍按原逻辑", st(r, "R5") == "通过" and "多事件" not in r["R5"]["说明"]))
+r = run_r5(["2026-03-01"])
+checks.append(("128 只有一个日期、没传事故日期→仍缺输入待核", st(r, "R5") == "待核" and "缺输入" in r["R5"]["说明"]))
+
 passed = 0
 for name, ok in checks:
     print(("  ✓ " if ok else "  ✗ ") + name)

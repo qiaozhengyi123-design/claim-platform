@@ -964,7 +964,31 @@ def compare(payload):
     date_match = re.search(r"LA\d{6}(\d{4})(\d{2})(\d{2})", _cmp_text(case_info.get("case_no")))
     if date_match:
         case_date = "%s-%s-%s" % date_match.groups()
-    if miss:
+    # 128：多事件案件（如 0544）理赔层有几个不同出险日期、取不到唯一事故日期。
+    # 逐个日期核对：全部都在有效医疗险种期间内才通过；有任何一个不在或认不出→仍待核（不判命中、不按立案日期兜底）
+    multi_dates = []
+    if "accident_date" not in inputs:
+        multi_dates = sorted({_cmp_text(r.get("accident_date")) for r in event_rows
+                              if isinstance(r, dict) and _cmp_text(r.get("accident_date"))})
+    if len(multi_dates) >= 2 and "policies" in inputs and isinstance(inputs["policies"], list):
+        try:
+            outs = [(d, check_medical_policy(inputs["policies"], d)) for d in multi_dates]
+            bad = [d for d, o in outs if not o.get("通过")]
+            if not bad:
+                add("R5", "保单层", "医疗险种覆盖出险日期", "通过",
+                    "多事件 %d 个出险日期都在有效医疗险种期间内：%s" % (len(outs), "；".join(
+                        "%s 在「%s（%s）」%s" % (d, o.get("险种名称"), o.get("保单号"), o.get("期间"))
+                        for d, o in outs)),
+                    [o.get("匹配险种") for _, o in outs])
+            elif any(o.get("原因") == "无医疗类" for _, o in outs):
+                add("R5", "保单层", "医疗险种覆盖出险日期", "待核", "没有有效医疗类险种")
+            else:
+                add("R5", "保单层", "医疗险种覆盖出险日期", "待核",
+                    "多事件 %d 个出险日期，%s 不在有效医疗险种期间内或认不出，需人工看理赔的是哪次" % (
+                        len(outs), "、".join(bad)))
+        except Exception as exc:
+            add("R5", "保单层", "医疗险种覆盖出险日期", "待核", "无法判定：%s" % exc)
+    elif miss:
         add("R5", "保单层", "医疗险种覆盖出险日期", "待核",
             "缺输入：%s；07 初审页保单表没有险种/状态/保期，需补采集" % shown(miss))
     elif not isinstance(inputs["policies"], list):
