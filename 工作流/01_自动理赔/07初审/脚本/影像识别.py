@@ -223,7 +223,8 @@ def parse_qr(text):
     if dates:
         d = dates[0].replace("-", "")
         out["开票日期"] = "%s-%s-%s" % (d[:4], d[4:6], d[6:8])
-    nums = [t for t in tokens if re.fullmatch(r"\d{8,12}", t) and t not in dates]
+    # 121：全电发票二维码「01,32,,20位发票号,金额,日期,,校验」——票号是 20 位，原来只认 8~12 位，二维码解出金额却没票号
+    nums = [t for t in tokens if (re.fullmatch(r"\d{8,12}", t) or re.fullmatch(r"\d{20}", t)) and t not in dates]
     if nums:
         out["票据号码"] = nums[-1] if len(nums) > 1 else nums[0]
     return out
@@ -547,6 +548,8 @@ def selftest():
         ("二维码：逗号分隔认出金额日期号码", parse_qr("01,41060122,0012345678,128.50,20261120,abc123") == {"金额": 128.5, "开票日期": "2026-11-20", "票据号码": "0012345678"}),
         ("二维码：网址参数也能认", parse_qr("https://pjcy.example.cn/check?code=41060122&no=0012345678&money=66.00&date=2026-11-02").get("金额") == 66.0),
         ("二维码：多个金额不猜", "金额" not in parse_qr("1,10.00,20.00,20261101")),
+        ("121：票号只给位数和尾4位", number_shape("24442000000012345678") == "20位 尾5678" and number_shape("") == "没抠到"),
+        ("121：全电发票二维码 20 位票号", parse_qr("01,32,,24442000000012345678,100.00,20261120,,B6A1") == {"金额": 100.0, "开票日期": "2026-11-20", "票据号码": "24442000000012345678"}),
         ("二维码：河南财政票据查验链接", parse_qr("http://fs.hncz.gov.cn:8094//EivcCheckH5?payer=张三&ivccode=41060122&ivcno=0195943003&ckno=ab12cd") == {"票据号码": "0195943003", "票据代码": "41060122", "校验码": "ab12cd", "查验链接": "http://fs.hncz.gov.cn:8094//EivcCheckH5?payer=张三&ivccode=41060122&ivcno=0195943003&ckno=ab12cd"}),
         ("二维码票号覆盖认错的票号并标出", apply_qr({"类型": "发票", "发票号码": "0195943008"}, "http://fs.hncz.gov.cn:8094//EivcCheckH5?payer=x&ivccode=1&ivcno=0195943003&ckno=c").get("票号不一致") == "认字 0195943008 / 二维码 0195943003"),
         ("二维码补上认字没抠到的金额", apply_qr({"类型": "发票"}, "01,41060122,0012345678,88.00,20261120")["金额来源"] == "二维码"),
@@ -651,7 +654,16 @@ def page_amounts(image_path, names=()):
     return {"机器类型": 单据规则.classify(text), "可信度": round(score, 3), "行数": len(lines),
             "抠到的金额字段": [k for k in ("现金支付", "个人账户支付", "统筹支付", "自费", "按比例自付", "金额合计") if k in got],
             "二维码": ("解出、带金额" if parse_qr(qr).get("金额") else "解出、没金额") if qr else "没解出",
+            # 121：票号空会在去重时整张被跳过，顺带看票号抠没抠到（只给位数和尾 4 位）
+            "票号": number_shape(got.get("发票号码") or parse_qr(qr).get("票据号码") or ""),
+            "票号来源": "认字" if got.get("发票号码") else ("二维码" if parse_qr(qr).get("票据号码") else ""),
+            "票号标签": [k for k in ("发票号码", "票据号码", "据号码") if k in re.sub(r"\s", "", text)][:1],
             "金额行": amount_lines(lines, names)}
+
+
+def number_shape(no):
+    no = str(no or "")
+    return "%d位 尾%s" % (len(no), no[-4:]) if no else "没抠到"
 
 
 def redo_docs(case_dir):
