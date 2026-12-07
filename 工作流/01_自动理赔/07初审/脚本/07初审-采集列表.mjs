@@ -79,6 +79,28 @@ for (let i = 0; i < 4; i++) {
   } else { await page.waitForTimeout(1500); }
 }
 
+// 132：用户口径（12-07）——「立即跑一轮」先在列表页点「查询」拿最新案池，再从第一件往下审、审过的跳过。
+// 列表页签一直开着、没人点查询时表格是老数据（没新案可审就不会回详情再回列表，永远不刷新）。只点「查询」，只读。
+let q = "notfound";
+try {
+  q = await page.evaluate(() => {
+    const vis = (e) => { const r = e.getBoundingClientRect(); return !!(e.offsetWidth || e.offsetHeight || r.width || r.height); };
+    document.querySelectorAll("[data-ab-query]").forEach((e) => e.removeAttribute("data-ab-query"));
+    for (const b of document.querySelectorAll("button,.el-button")) {
+      if (vis(b) && ((b.innerText || "") + "").replace(/\s+/g, "") === "查询") { b.setAttribute("data-ab-query", "1"); return "ok"; }
+    }
+    return "notfound";
+  });
+  if (q === "ok") {
+    await page.click("[data-ab-query='1']", { label: "查询" });
+    await page.waitForTimeout(800);
+    const shown = () => [...document.querySelectorAll(".el-loading-mask")].some((e) => getComputedStyle(e).display !== "none" && (e.offsetWidth || e.offsetHeight));
+    for (let i = 0; i < 30; i++) { if (!(await page.evaluate(shown))) break; await page.waitForTimeout(500); }
+    await page.waitForTimeout(800);
+  }
+} catch (e) { q = "fail " + String(e && e.message || e).slice(0, 80); }
+console.log("LIST_QUERY=" + q);   // 点不到也照读现在的表格，不中断
+
 const first = await page.evaluate(readFn);
 if (!first) { console.log("LIST_TABLE_NOT_FOUND"); process.exit(4); }
 const all = [];
