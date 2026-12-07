@@ -447,6 +447,7 @@ def analyze_invoices(records):
     seen = set()
     unique = []
     duplicate_numbers = []
+    duplicate_pages = []
     detail = []
     numberless = []   # 122：票号没认出但有金额的票，循环完再按金额去重计入（120 本机：0494/0571 金额整张丢）
     for index, item in enumerate(records, 1):
@@ -458,6 +459,7 @@ def analyze_invoices(records):
         # 065：一张票上常有两个院名（用户批文「治疗医院边上还有一个医院名称」），哪个对上都算
         names = [x for x in dict.fromkeys([payee] + [_cmp_text(c) for c in (item.get("收款单位候选") or [])]) if x]
         duplicated = bool(number) and number in seen
+        page = _cmp_text(item.get("来源图片"))
         if number and not duplicated:
             seen.add(number)
             unique.append({
@@ -467,9 +469,17 @@ def analyze_invoices(records):
                 "金额合计": _invoice_amount(item.get("金额合计") or item.get("合计") or item.get("金额")),
                 "收款单位": payee,
                 "院名": names,
+                "图片": page,
             })
         elif duplicated:
             duplicate_numbers.append(number)
+            # 133：用户批 0581「判断正确，多余的会删除」——写清是哪两页同号、金额一不一样，方便人直接找多余那页
+            first = next((row for row in unique if row["发票号码"] == number), None)
+            if first is not None:
+                same_money = (first["现金支付"], first["个人账户支付"], first["金额合计"]) == (
+                    cash, account, _invoice_amount(item.get("金额合计") or item.get("合计") or item.get("金额")))
+                duplicate_pages.append({"尾号": number[-4:], "先见": first.get("图片") or "",
+                                        "重复": page, "金额一样": same_money})
             # 089：同一票号的另一张（多是同票重拍/两份影像）认出的院名也留着，别把认对的那张丢了（088 尾号0549）
             for row in unique:
                 if row["发票号码"] == number:
@@ -527,6 +537,7 @@ def analyze_invoices(records):
         "案件类型": classify_case(total) if total > 0 else None,
         "重复尾号": tails,
         "重复发票": sorted(set(duplicate_numbers)),
+        "重复页": duplicate_pages,
         "收款单位": [row["收款单位"] for row in unique if row["收款单位"]],
         "院名组": [row["院名"] for row in unique if row["院名"]],
         "逐张": detail,
@@ -1178,9 +1189,16 @@ def compare(payload):
 
         duplicates = invoice_analysis["重复发票"]
         if duplicates:
+            pages = []
+            for d in invoice_analysis.get("重复页") or []:
+                if d.get("先见") and d.get("重复"):
+                    pages.append("%s 和 %s 同号（尾号 %s）%s" % (
+                        d["重复"], d["先见"], d["尾号"],
+                        "金额一样，像同一张重拍/重复上传" if d.get("金额一样") else "但金额不一样，先看是不是票号认错"))
             add("C-发票重复-1", "案件", "发票号码查重", "命中",
-                "发现 %d 张疑似重复（尾号 %s），只算一张" % (
-                    len(duplicates), "、".join(invoice_analysis["重复尾号"])))
+                "发现 %d 张疑似重复（尾号 %s），只算一张%s" % (
+                    len(duplicates), "、".join(invoice_analysis["重复尾号"]),
+                    ("：" + "；".join(pages[:5])) if pages else ""))
         else:
             add("C-发票重复-1", "案件", "发票号码查重", "通过",
                 "%d 张，无重复" % invoice_analysis["张数"])
