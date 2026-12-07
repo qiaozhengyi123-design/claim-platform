@@ -391,17 +391,17 @@
     const box = $('#dshRelay');
     if (!box.dataset.ready) {
       box.dataset.ready = '1';
-      box.innerHTML = `<p class="relay-tip">在这里说要改哪个模块、哪个工作流，消息会交给本机CC（你电脑上的 Claude Code）。这是它和你单独的对话，记得这里聊过的内容；想让它长期记住什么，就说「记住……」。</p>
+      box.innerHTML = `<p class="relay-tip">在这里说要改哪个模块、哪个工作流，消息会交给本机助手。这是它和你单独的对话，记得这里聊过的内容；想让它长期记住什么，就说「记住……」。</p>
         <div class="relay-list" id="relayList"></div>
         <form class="relay-form" id="relayForm">
           <textarea id="relayText" rows="3" placeholder="随手说平台哪里要改：例如工作台卡片字太小；初审详情里把影像放到最上面；补件通知末尾加一句“请尽快处理”…"></textarea>
-          <button class="button primary" type="submit">发给本机CC ${icon('send', 15)}</button>
+          <button class="button primary" type="submit">发送 ${icon('send', 15)}</button>
         </form>`;
       $('#relayForm').onsubmit = async (event) => {
         event.preventDefault();
         const text = $('#relayText').value.trim();
         if (!text) return;
-        try { await api('/api/dsh/inbox', { method: 'POST', body: JSON.stringify({ text, view: lastViewLabel }) }); $('#relayText').value = ''; toast('已交给本机CC'); loadRelay(); }
+        try { await api('/api/dsh/inbox', { method: 'POST', body: JSON.stringify({ text, view: lastViewLabel }) }); $('#relayText').value = ''; toast('已发送'); loadRelay(); }
         catch (error) { toast(error.message); }
       };
     }
@@ -416,8 +416,8 @@
     if (!list) return;
     list.innerHTML = items.length ? items.map((m) => `<article class="relay-item">
         <div class="relay-me"><span>${escapeHtml(relTime(m.at))}</span><p>${escapeHtml(m.text)}</p></div>
-        ${m.reply ? `<div class="relay-dsh"><span>本机CC · ${escapeHtml(relTime(m.replyAt))}</span><p>${escapeHtml(m.reply)}</p></div>`
-          : `<div class="relay-wait">${m.taken ? '本机CC 正在处理…' : '本机CC 马上接活…'}</div>`}
+        ${m.reply ? `<div class="relay-dsh"><span>本机助手 · ${escapeHtml(relTime(m.replyAt))}</span><p>${escapeHtml(m.reply)}</p></div>`
+          : `<div class="relay-wait">${m.taken ? '本机助手 正在处理…' : '本机助手 马上接活…'}</div>`}
       </article>`).join('') : '<div class="desk-empty">还没发过消息</div>';
   }
   async function loadAgentHistory() {
@@ -1496,7 +1496,7 @@
     }).join('');
     const images = (d.images || []).length ? `<section class="dt-sec ${d.images.some((i) => i.tone === 'bad') ? 'has-bad' : 'all-ok'}">
         <h3>影像逐页<span>${d.images.filter((i) => i.tone === 'bad').length ? d.images.filter((i) => i.tone === 'bad').length + ' 页认不出或不清晰' : '全部认出且清晰'}</span></h3>
-        ${d.kind === 'chushen' ? '<p class="rv-tip">图片认错了：图下面第一行选对的类型（这一件马上重判），第二行写名称如「门诊清单第1页」（可不填）；都会推给 Claude 改识别</p>' : ''}
+        ${d.kind === 'chushen' ? '<p class="rv-tip">图片认错了：图下面第一行选对的类型（这一件马上重判），第二行写名称如「门诊清单第1页」（可不填）；都会推去改识别</p>' : ''}
         <div class="dt-imgs">${d.images.map((im) => `<div class="dt-img-box"><a class="dt-img tone-${im.tone}${im.fixed ? ' img-fixed' : ''}" href="/api/desk/image?case=${encodeURIComponent(d.title)}&file=${encodeURIComponent(im.file)}" target="_blank" rel="noopener">
           ${im.file ? `<img loading="lazy" src="/api/desk/image?case=${encodeURIComponent(d.title)}&file=${encodeURIComponent(im.file)}" alt="">` : ''}
           <span>第 ${im.n} 页 · ${escapeHtml(im.type)}${im.tag && !im.fixed ? '（' + escapeHtml(im.tag) + '）' : ''}${im.fixed ? '（你改的，机器认成' + escapeHtml(im.machine) + '）' : ''}${im.clear ? '' : ' · 不清晰'}</span></a>

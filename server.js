@@ -10179,7 +10179,7 @@ function relayPrompt(id, textValue, withHistory, msgView) {
   const history = withHistory ? relayHistory(id) : '';
   const memory = relayMemory();
   return [
-    '你是本机CC（用户电脑上的 Claude Code，DeepSeek 模型），这是平台「本地 Agent」页上和用户的独立对话。这个入口专门用来随手问问题、小修平台、加小需求。先按仓库 CLAUDE.md、AGENTS.md 办事。',
+    '你是本机助手（跑在用户电脑上），这是平台「本地 Agent」页上和用户的独立对话。这个入口专门用来随手问问题、小修平台、加小需求。先按仓库 CLAUDE.md、AGENTS.md 办事。',
     '平台代码地图：页面结构 页面/index.html；页面逻辑 页面/app.js；样式 页面/主题.css、页面/工作台.css；后台接口与流程节点 server.js；运行数据 数据\\（flows.json 工作流、工作台.json 卡片顺序/名字、settings.json 接口设置）。',
     '改完要在回复里说清怎么生效：只动了 页面\\ 下的文件 → 「刷新页面就行」；动了 server.js → 「要重启平台」。不要自己重启平台（会把正在干活的你也关掉）。',
     '初审业务规则（规则引擎.py、单据规则.py 的判断口径）以主脑补丁为准，你不改，用户要改就记进反馈单交给主脑；活太大（新做一整块功能、动付款逻辑）先说打算怎么改、问用户要不要做。',
@@ -10258,14 +10258,14 @@ function gitTaskResend(taskName, text) {
   } catch (e) { return 'gaveup'; }
   if (sent >= 2) return 'gaveup';
   const id = 'P' + Date.now();
-  writeJson(path.join(DSH_INBOX, id + '.json'), { id, at: nowIso(), from: '平台（git 通道任务单自动重发）', view: 'git通道', 要求: '本机CC会立刻处理这条消息',
+  writeJson(path.join(DSH_INBOX, id + '.json'), { id, at: nowIso(), from: '平台（git 通道任务单自动重发）', view: 'git通道', 要求: '本机助手会立刻处理这条消息',
     text: (String(text || '') + '\n【自动重发】上次这张单回复了却没写反馈单。这次不管做没做完，最后都必须写 与Claude\\反馈单\\' + taskName.split('-')[0] + '-<名称>.json（做到哪、卡在哪）并 commit + push。').slice(0, 4000) });
   return 'resent';
 }
 function relayRunOne(id) {
   return new Promise((resolve) => {
     const msg = readJson(path.join(DSH_INBOX, id + '.json'), {});
-    writeJson(path.join(DSH_INBOX, id + '-接单.json'), { at: nowIso(), by: '本机CC' });
+    writeJson(path.join(DSH_INBOX, id + '-接单.json'), { at: nowIso(), by: '本机助手' });
     const saved = readJson(RELAY_SESSION_FILE, {});
     // 083：git 通道转来的任务单是独立活，不续平台聊天会话、不带聊天记录（免得互相串），给足时间
     const isGit = msg.view === 'git通道';
@@ -10274,9 +10274,9 @@ function relayRunOne(id) {
     const attempt = (sessionId, withHistory, retried) => {
       const cmd = findClaudeCommand();
       relayLogLine(`${id} 开始：CC=${cmd ? cmd.exe + (cmd.pre[0] ? ' ' + cmd.pre[0] : '') : '没找到'} session=${sessionId || '新'}`);
-      if (!cmd) return done('找不到本机 Claude Code：请确认装过（双击安装那一步），或在 PowerShell 里打 claude --version 看看。', true);
+      if (!cmd) return done('找不到本机助手：请确认装过（双击安装那一步）。', true);
       let child;
-      try { child = spawnClaudeChild(cmd, sessionId, isGit ? 150 : 40); } catch (e) { return done('启动本机CC失败：' + (e.message || e), true); }
+      try { child = spawnClaudeChild(cmd, sessionId, isGit ? 150 : 40); } catch (e) { return done('启动本机助手失败：' + (e.message || e), true); }
       relayLogLine(`${id} 已启动 pid=${child.pid}`);
       let buffer = ''; let finalText = ''; const texts = []; let stderr = ''; let ended = false; let gotResult = false; let curSession = '';
       const limitMin = isGit ? 30 : 5;
@@ -10317,7 +10317,7 @@ function relayRunOne(id) {
         if (answer) return done(answer, false);
         // 旧会话续不上（被清理/损坏）：换新会话、带上平台对话记录再来一次
         if (sessionId && !retried) { try { fs.rmSync(RELAY_SESSION_FILE, { force: true }); } catch (e) { /* ignore */ } return attempt('', true, true); }
-        return done(`本机CC没有回复（退出码 ${code}）：${stderr.trim().slice(0, 300)}`, true);
+        return done(`本机助手没有回复（退出码 ${code}）：${stderr.trim().slice(0, 300)}`, true);
       };
       child.stdin.write(relayPrompt(id, msg.text || '', withHistory, msg.view || ''));
       child.stdin.end();
@@ -10326,7 +10326,7 @@ function relayRunOne(id) {
       // 104：DeepSeek 会幻觉「挂监视器/等后台跑完再继续」然后退出，实际没人叫它回来 → 当成没做完，通知里写明
       if (isGit && !failed && /监视器|(跑完|做完)(后)?我(就)?(会)?(自动)?(接着|继续)|跑完(后)?(会)?(自动)?通知我/.test(String(reply))) { failed = true; reply = '只说了要等后台跑完再继续，进程已经退出、没人接着做：' + reply; }
       relayLogLine(`${id} 回复${failed ? '（失败）' : ''}：${String(reply).slice(0, 200)}`);
-      writeJson(path.join(DSH_INBOX, id + '-回复.json'), { reply: (failed ? '⚠️ ' : '') + reply, at: nowIso(), by: '本机CC' });
+      writeJson(path.join(DSH_INBOX, id + '-回复.json'), { reply: (failed ? '⚠️ ' : '') + reply, at: nowIso(), by: '本机助手' });
       if (failed) relayState.lastError = reply;
       if (isGit) {
         // 108：回完了却没写反馈单（超时/幻觉/中途退出，095 就这样丢了）→ 自动重发一次；重发过还没有才要人看
@@ -11249,7 +11249,7 @@ const server = http.createServer(async (req, res) => {
       fs.mkdirSync(DSH_INBOX, { recursive: true });
       const id = 'P' + Date.now();
       writeJson(path.join(DSH_INBOX, id + '.json'), { id, at: nowIso(), from: '用户（平台本地 Agent 页）', text: textValue.slice(0, 4000), view: String(body.view || '').slice(0, 80),
-        要求: '本机CC会立刻处理这条消息' });
+        要求: '本机助手会立刻处理这条消息' });
       setTimeout(relayDrain, 300);
       return sendJson(res, 200, { ok: true, id });
     }
