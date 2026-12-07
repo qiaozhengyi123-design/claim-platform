@@ -354,8 +354,15 @@ def grandchild_on_hukou(text):
 
 
 def page_marker(text):
-    m = re.search(r"第\s*(\d+)\s*页.{0,6}?共\s*(\d+)\s*页", _flat(text))
-    return "第%s页/共%s页" % m.groups() if m else ""
+    flat = _flat(text)
+    m = re.search(r"第\s*(\d+)\s*页.{0,6}?共\s*(\d+)\s*页", flat)
+    if m:
+        return "第%s页/共%s页" % m.groups()
+    # 131：不少清单/病历页脚印成「共3页 第1页」（共在前），以前认不出页码 → 统一成「第X页/共Y页」；第X页大于共Y页的当认错不写
+    m = re.search(r"共\s*(\d+)\s*页.{0,6}?第\s*(\d+)\s*页", flat)
+    if m and 1 <= int(m.group(2)) <= int(m.group(1)):
+        return "第%s页/共%s页" % (m.group(2), m.group(1))
+    return ""
 
 
 def selftest():
@@ -419,6 +426,8 @@ def selftest():
         ("普通文字不算清单", classify("患者自诉 3 天前不慎摔倒 左腕疼痛 查体 压痛 12.50") != "费用清单"),
         ("空白页", classify("  ") == "空白页"),
         ("页码", page_marker("第 2 页 / 共 3 页") == "第2页/共3页" and page_marker("没有页码") == ""),
+        ("131：「共3页 第1页」共在前也认页码", [page_marker(x) for x in ("共 3 页 第 1 页", "共3页/第3页", "共2页 第5页", "共计3页", "第 2 页 / 共 3 页")]
+                                  == ["第1页/共3页", "第3页/共3页", "", "", "第2页/共3页"]),
         ("情况说明不当事故证明", classify("调查报告 立案号：LA1，出险人：甲，申请人：乙。特此说明！") == "情况说明"),
         ("出生医学证明", classify("出生医学证明 新生儿姓名 性别 出生时间") == "出生证明"),
         ("分割单", classify("医疗费用报销分割单 已报销金额 剩余金额") == "分割单"),
