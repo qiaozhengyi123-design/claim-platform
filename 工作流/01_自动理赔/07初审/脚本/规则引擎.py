@@ -560,6 +560,22 @@ HOSPITAL_DESIGNATED = ("人民", "附属", "附院", "妇幼", "中医", "正骨
 HOSPITAL_BASIC = ("卫生所", "卫生室", "卫生院", "卫生服务中心", "服务站", "诊所", "门诊部", "疾控")
 
 
+def _list_copies(pages):
+    """141：费用清单有几份。带「第X页/共Y页」（Y>1）的按（医院, 共Y页）算一份；没页码的，带合计行的页各算一份
+    （多页清单只有最后一页有合计），一页合计都没有就整体算 1 份。宁可多算清单份数，少误报。"""
+    groups, loose, loose_total = set(), 0, 0
+    for p in pages or []:
+        if not isinstance(p, dict) or _cmp_text(p.get("类型")) != "费用清单":
+            continue
+        m = re.search(r"第\s*(\d+)\s*页.*?共\s*(\d+)\s*页", _cmp_text(p.get("页码")))
+        if m and int(m.group(2)) > 1:
+            groups.add((_cmp_text(p.get("医院")), m.group(2)))
+        else:
+            loose += 1
+            loose_total += bool(p.get("有合计行"))
+    return len(groups) + (loose_total or (1 if loose else 0))
+
+
 def analyze_docs(pages):
     """云识别逐页结果 → 单据层面的结论。纯函数。AI 认出来的东西只给待核，不直接判命中。"""
     pages = [p for p in (pages or []) if isinstance(p, dict)]
@@ -1273,6 +1289,15 @@ def compare(payload):
             status = "通过"
             checked = 2 if holder_same is not None else 1
             detail = "被保人与理赔层职业一致（%d/%d）" % (checked, checked)
+        # 141：年龄和职业明显对不上只提醒、不改判（用户批 0623：8 岁了还是学龄前儿童；067 删掉的工作单位不带回来）
+        occ_names = " ".join([_cmp_text(insured_policy.get("职业名称")), claim_insured_name])
+        try:
+            occ_age = int(inputs.get("age"))
+        except (TypeError, ValueError):
+            occ_age = None
+        if occ_age is not None and (("学龄前" in occ_names and occ_age >= 7) or ("学生" in occ_names and occ_age < 6)):
+            detail += "（提醒：被保人 %d 岁，职业写的是「%s」，可能保单职业没随年龄更新）" % (
+                occ_age, "学龄前儿童" if "学龄前" in occ_names else "学生")
         add("C-职业-1", "案件", "保单职业与理赔层职业一致性", status, detail)
         rules[-1].update({
             "被保人一致": insured_same,
@@ -1368,8 +1393,17 @@ def compare(payload):
 
     # 2. 费用清单（门诊发票也要配门诊清单）
     expense = payload.get("费用证据") or {}
+    invs = (payload.get("发票证据") or {}).get("发票") or []
     if seen("费用清单"):
-        put("C-材料-清单", "费用清单", "通过", "已见（逐页识别）：" + seen_text(["费用清单"]))
+        # 141：一张发票配一份清单（用户批 0626：有一张发票没清单却判通过；原来只看有没有清单页）。
+        # 清单页上没金额可对，先按份数比：要配清单的发票（去重后、不含已写明具体项目的）比清单份数多 → 待核，先观察准不准再改补件
+        copies = _list_copies((payload.get("单据识别") or {}).get("逐页"))
+        need = (invoice_analysis.get("去重后张数", 0) if invoice_analysis else 0) - sum(1 for inv in invs if isinstance(inv, dict) and inv.get("明细"))
+        if need > copies:
+            put("C-材料-清单", "费用清单", "待核", "发票 %d 张要配清单，费用清单约 %d 份（%s），可能有 %d 张发票没配清单，请对一下" % (
+                need, copies, seen_text(["费用清单"]), need - copies))
+        else:
+            put("C-材料-清单", "费用清单", "通过", "已见（逐页识别）：" + seen_text(["费用清单"]))
     elif expense.get("清单数"):
         put("C-材料-清单", "费用清单", "通过", "已见：费用清单 %s 张" % expense.get("清单数"))
     elif image_has("费用") and not docs["页数"]:
@@ -1377,7 +1411,6 @@ def compare(payload):
     else:
         # 用户 2026-12-01：必须要清单（补件）。例外：每张发票备注都写明了具体项目（如狂犬疫苗）可以不要；
         # 只写医药费/检查费这类大类不行。缺清单时把发票费用构成带出来供参考
-        invs = (payload.get("发票证据") or {}).get("发票") or []
         parts = {}
         for inv in invs:
             for name, amount in (inv.get("费用构成") or {}).items():
