@@ -14,6 +14,7 @@
 - **网络注意**：内网域名必须绕过本地代理（浏览器按域名匹配例外名单，`10.*` 这种 IP 段匹配不上域名）。系统代理例外里已加 `*.minshenglife.com`，原值备份在 `工具/网络/`。
 - **当前核心目标**：用真机 `ego-browser` 扫描内网工作平台（`core.minshenglife.com`）结构并输出到 `内网地图/`，后续基于地图搭建自动理赔工作流。
 - **分工（2026-12-05 起）**：主脑是云端 Claude（定规则、出补丁包）；执行是本机 VS Code 里的 Claude Code（DeepSeek 模型），**接替原来的 DSH**（DSH 已停用）。往来仍走 Git：主脑的补丁包由用户转交，本机 CC 的回复写 `与Claude\反馈单\` 并 push。与 ge（Gemini）2026-12-01 已脱钩，G 盘只作历史归档。
+- **分工补充（2026-12-08 用户要求）**：**git 通道任务单改由 DSH 执行**（`server.js` 里 `relayRunOne` 的 `isGit` 分支改成 spawn DSH headless，不再 spawn 本机 CC）；平台「本地 Agent」页的普通对话仍走本机 CC。DSH 执行时同样写 `反馈单`、commit、push，结果飞书发给乔正一。
 - **称呼**：本机 VS Code 里的 Claude Code 简称 **本机CC**；云端 Claude 简称 **主脑**。
 
 ## 上下文压缩规则（084 起，本机CC 自动跑版；替换 DSH 时代的 010 规则）

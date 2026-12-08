@@ -10272,6 +10272,42 @@ function relayRunOne(id) {
     const taskName = ((String(msg.text || '').match(/任务单\\([^\s。，]+?\.json)/) || [])[1] || '').replace(/\.json$/, '');
     if (!isGit && relayRemember(msg.text)) relayLogLine(`${id} 已写进记忆本`);
     const attempt = (sessionId, withHistory, retried) => {
+      // 用户要求（2026-12-08）：git 通道任务单改由 DSH 执行（不再走本机 CC）
+      if (isGit) {
+        const dsh = findDshCommand();
+        const settings = readSettings();
+        if (!dsh || !ensureDshHome()) return done('找不到 DSH 安装或 headless 配置；请确认 DeepSeek Harness 装好。', true);
+        if (!settings.key || !settings.enabled) return done('DSH 大脑没启用或没配 key（数据\\settings.json）。', true);
+        let child;
+        try { child = spawnDshChild('', settings); } catch (e) { return done('启动 DSH 失败：' + (e.message || e), true); }
+        if (!child) return done('启动 DSH 失败。', true);
+        relayLogLine(`${id} DSH 已启动 pid=${child.pid}`);
+        let buffer = ''; let stderr = ''; let finalText = ''; const texts = []; let ended = false;
+        const killer = setTimeout(() => { stderr += '\n超过 30 分钟没完成，已停止'; relayLogLine(`${id} DSH 超时，杀进程树`); killTree(child); }, 30 * 60000);
+        const handle = (line) => {
+          let ev; try { ev = JSON.parse(line); } catch (e) { return; }
+          if (ev.type === 'tool_call') relayLogLine(`${id} DSH 调用 ${ev.tool} ${JSON.stringify(ev.input || {}).slice(0, 200)}`);
+          if (ev.type === 'tool_result') relayLogLine(`${id} DSH 工具结果 ${ev.status || ''} ${String(ev.result || '').slice(0, 200)}`);
+          if (ev.type === 'text' && ev.text) texts.push(ev.text);
+          if (ev.type === 'final' && ev.text) finalText = ev.text;
+          if (ev.type === 'error' && ev.message) stderr += '\n' + ev.message;
+        };
+        const finish = (code) => {
+          if (ended) return;
+          ended = true;
+          clearTimeout(killer);
+          const answer = cleanModelText(finalText || texts.join('') || '');
+          if (answer) return done(answer, false);
+          return done(`DSH 没有回复（退出码 ${code}）：${stderr.trim().slice(0, 300)}`, true);
+        };
+        child.stdout.on('data', (c) => { buffer += c.toString(); const lines = buffer.split(/\r?\n/); buffer = lines.pop() || ''; lines.forEach(handle); });
+        child.stderr.on('data', (c) => { const t = c.toString(); stderr = (stderr + t).slice(-3000); relayLogLine(`${id} DSH stderr ${t.trim().slice(0, 300)}`); });
+        child.on('error', (e) => { stderr += '\n' + String(e.message || e); relayLogLine(`${id} DSH 启动出错 ${e.message || e}`); finish(-1); });
+        child.on('close', (code) => { relayLogLine(`${id} DSH 进程退出 code=${code}`); if (buffer.trim()) handle(buffer); finish(code); });
+        child.stdin.write(relayPrompt(id, msg.text || '', false, msg.view || ''));
+        child.stdin.end();
+        return;
+      }
       const cmd = findClaudeCommand();
       relayLogLine(`${id} 开始：CC=${cmd ? cmd.exe + (cmd.pre[0] ? ' ' + cmd.pre[0] : '') : '没找到'} session=${sessionId || '新'}`);
       if (!cmd) return done('找不到本机助手：请确认装过（双击安装那一步）。', true);
