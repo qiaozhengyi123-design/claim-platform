@@ -9299,7 +9299,10 @@ const fillerState = { error: '', startedAt: 0, stuckAlerted: '', downAlerted: fa
 function fillerRunning() {
   if (process.platform !== 'win32') return false;
   const r = require('child_process').spawnSync('tasklist', ['/FI', `IMAGENAME eq ${FILLER_EXE_NAME}`, '/NH'], { encoding: 'utf8', windowsHide: true });
-  return String(r.stdout || '').toLowerCase().includes(FILLER_EXE_NAME.toLowerCase());
+  // tasklist 默认把镜像名截断到 25 个字符（CaseClipboardAssistant.exe → CaseClipboardAssistant.ex），
+  // 直接比对全名会永远对不上、误判「没在跑」；这里只比对不带 .exe 的主名。
+  const stem = FILLER_EXE_NAME.replace(/\.exe$/i, '').toLowerCase();
+  return String(r.stdout || '').toLowerCase().includes(stem);
 }
 function fillerEnsure() {
   if (process.platform !== 'win32' || fillerRunning()) { fillerState.error = ''; return; }
