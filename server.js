@@ -10151,8 +10151,7 @@ function deskDetail(id, key) {
 
 
 
-/* ---------------------------------------------------------------- 本地 Agent → 本机CC（079：DSH 停用，改叫本机 Claude Code（DeepSeek 模型）；独立会话 + 最近对话 + 记忆本） */
-const RELAY_SESSION_FILE = path.join(DATA, '本机CC会话.json');     // 平台对话专用会话，和 VS Code 里的对话互不相干
+/* ---------------------------------------------------------------- 本地 Agent → DSH（2026-12-08：停掉 VS Code/本机CC 链路，平台消息全部改由 DSH headless 执行；最近对话 + 记忆本） */
 const RELAY_MEMORY_FILE = path.join(DATA, '本机CC记忆.md');        // 长期记忆本：用户说「记住…」就记这里，每次都带上
 const relayState = { busy: false, current: '', lastError: '' };
 function relayPending() {
@@ -10196,36 +10195,6 @@ function relayPrompt(id, textValue, withHistory, msgView) {
     '\n【这次的消息】\n' + textValue,
   ].join('\n');
 }
-function findClaudeCommand() {
-  // 本机 CC 装法不同位置不同：原生安装 → npm 全局（用 node 跑 cli.js）→ PATH 里的 claude
-  const home = require('os').homedir();
-  const appData = process.env.APPDATA || path.join(home, 'AppData', 'Roaming');
-  const exes = [path.join(home, '.local', 'bin', 'claude.exe'), path.join(appData, 'npm', 'node_modules', '@anthropic-ai', 'claude-code', 'bin', 'claude.exe')];
-  for (const e of exes) if (fs.existsSync(e)) return { exe: e, pre: [] };
-  const cli = path.join(appData, 'npm', 'node_modules', '@anthropic-ai', 'claude-code', 'cli.js');
-  if (fs.existsSync(cli)) return { exe: process.execPath, pre: [cli] };
-  try {
-    const w = require('child_process').spawnSync(process.platform === 'win32' ? 'where' : 'which', ['claude'], { encoding: 'utf8', windowsHide: true });
-    const hit = String(w.stdout || '').split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
-    const exe = hit.find((x) => /\.exe$/i.test(x)) || (process.platform !== 'win32' && hit[0]);
-    if (exe) return { exe, pre: [] };
-    const cmd = hit.find((x) => /\.cmd$/i.test(x));
-    if (cmd) return { exe: cmd, pre: [], shell: true };
-  } catch (e) { /* ignore */ }
-  return null;
-}
-function spawnClaudeChild(cmd, sessionId, maxTurns = 40) {
-  const args = [...cmd.pre, '-p', '--output-format', 'stream-json', '--verbose', '--permission-mode', 'acceptEdits',
-    '--allowedTools', 'Bash,PowerShell,Read,Edit,Write,Glob,Grep,WebFetch,WebSearch', '--max-turns', String(maxTurns)];
-  if (sessionId) args.push('--resume', sessionId);
-  const env = { ...process.env };
-  for (const k of Object.keys(env)) if (/^DSH_/.test(k)) delete env[k];   // 别带 DSH 沙箱标记（ego 会拒连）
-  // 085：系统 Temp\claude 在公司电脑上被锁（EPERM），CC 的 Bash 一条命令都跑不了 → 给 CC 一个平台自己的临时目录
-  const ccTemp = path.join(TEMP_DIR, 'cc');
-  try { fs.mkdirSync(ccTemp, { recursive: true }); } catch (e) { /* ignore */ }
-  env.TEMP = ccTemp; env.TMP = ccTemp; env.TMPDIR = ccTemp; env.CLAUDE_CODE_TMPDIR = ccTemp;
-  return spawn(cmd.exe, args, { cwd: ROOT, env, windowsHide: true, shell: Boolean(cmd.shell) });
-}
 const RELAY_LOG = path.join(DATA, '本机CC日志.txt');
 function relayLogLine(msg) {
   try {
@@ -10265,104 +10234,16 @@ function gitTaskResend(taskName, text) {
 function relayRunOne(id) {
   return new Promise((resolve) => {
     const msg = readJson(path.join(DSH_INBOX, id + '.json'), {});
-    writeJson(path.join(DSH_INBOX, id + '-接单.json'), { at: nowIso(), by: '本机助手' });
-    const saved = readJson(RELAY_SESSION_FILE, {});
+    writeJson(path.join(DSH_INBOX, id + '-接单.json'), { at: nowIso(), by: 'DSH' });
     // 083：git 通道转来的任务单是独立活，不续平台聊天会话、不带聊天记录（免得互相串），给足时间
     const isGit = msg.view === 'git通道';
     const taskName = ((String(msg.text || '').match(/任务单\\([^\s。，]+?\.json)/) || [])[1] || '').replace(/\.json$/, '');
     if (!isGit && relayRemember(msg.text)) relayLogLine(`${id} 已写进记忆本`);
-    const attempt = (sessionId, withHistory, retried) => {
-      // 用户要求（2026-12-08）：git 通道任务单改由 DSH 执行（不再走本机 CC）
-      if (isGit) {
-        const dsh = findDshCommand();
-        const settings = readSettings();
-        if (!dsh || !ensureDshHome()) return done('找不到 DSH 安装或 headless 配置；请确认 DeepSeek Harness 装好。', true);
-        if (!settings.key || !settings.enabled) return done('DSH 大脑没启用或没配 key（数据\\settings.json）。', true);
-        let child;
-        try { child = spawnDshChild('', settings); } catch (e) { return done('启动 DSH 失败：' + (e.message || e), true); }
-        if (!child) return done('启动 DSH 失败。', true);
-        relayLogLine(`${id} DSH 已启动 pid=${child.pid}`);
-        let buffer = ''; let stderr = ''; let finalText = ''; const texts = []; let ended = false;
-        const killer = setTimeout(() => { stderr += '\n超过 30 分钟没完成，已停止'; relayLogLine(`${id} DSH 超时，杀进程树`); killTree(child); }, 30 * 60000);
-        const handle = (line) => {
-          let ev; try { ev = JSON.parse(line); } catch (e) { return; }
-          if (ev.type === 'tool_call') relayLogLine(`${id} DSH 调用 ${ev.tool} ${JSON.stringify(ev.input || {}).slice(0, 200)}`);
-          if (ev.type === 'tool_result') relayLogLine(`${id} DSH 工具结果 ${ev.status || ''} ${String(ev.result || '').slice(0, 200)}`);
-          if (ev.type === 'text' && ev.text) texts.push(ev.text);
-          if (ev.type === 'final' && ev.text) finalText = ev.text;
-          if (ev.type === 'error' && ev.message) stderr += '\n' + ev.message;
-        };
-        const finish = (code) => {
-          if (ended) return;
-          ended = true;
-          clearTimeout(killer);
-          const answer = cleanModelText(finalText || texts.join('') || '');
-          if (answer) return done(answer, false);
-          return done(`DSH 没有回复（退出码 ${code}）：${stderr.trim().slice(0, 300)}`, true);
-        };
-        child.stdout.on('data', (c) => { buffer += c.toString(); const lines = buffer.split(/\r?\n/); buffer = lines.pop() || ''; lines.forEach(handle); });
-        child.stderr.on('data', (c) => { const t = c.toString(); stderr = (stderr + t).slice(-3000); relayLogLine(`${id} DSH stderr ${t.trim().slice(0, 300)}`); });
-        child.on('error', (e) => { stderr += '\n' + String(e.message || e); relayLogLine(`${id} DSH 启动出错 ${e.message || e}`); finish(-1); });
-        child.on('close', (code) => { relayLogLine(`${id} DSH 进程退出 code=${code}`); if (buffer.trim()) handle(buffer); finish(code); });
-        child.stdin.write(relayPrompt(id, msg.text || '', false, msg.view || ''));
-        child.stdin.end();
-        return;
-      }
-      const cmd = findClaudeCommand();
-      relayLogLine(`${id} 开始：CC=${cmd ? cmd.exe + (cmd.pre[0] ? ' ' + cmd.pre[0] : '') : '没找到'} session=${sessionId || '新'}`);
-      if (!cmd) return done('找不到本机助手：请确认装过（双击安装那一步）。', true);
-      let child;
-      try { child = spawnClaudeChild(cmd, sessionId, isGit ? 150 : 40); } catch (e) { return done('启动本机助手失败：' + (e.message || e), true); }
-      relayLogLine(`${id} 已启动 pid=${child.pid}`);
-      let buffer = ''; let finalText = ''; const texts = []; let stderr = ''; let ended = false; let gotResult = false; let curSession = '';
-      const limitMin = isGit ? 30 : 5;
-      const killer = setTimeout(() => { stderr += `\n超过 ${limitMin} 分钟没完成，已停止`; relayLogLine(`${id} 超时，杀进程树`); killTree(child); }, limitMin * 60000);
-      const handle = (line) => {
-        let ev; try { ev = JSON.parse(line); } catch (e) { return; }
-        if (ev.session_id) curSession = ev.session_id;
-        if (ev.type === 'assistant' && ev.message && Array.isArray(ev.message.content)) {
-          for (const c of ev.message.content) {
-            if (c.type === 'text' && c.text) texts.push(c.text);
-            if (c.type === 'tool_use') relayLogLine(`${id} 调用 ${c.name} ${JSON.stringify(c.input || {}).slice(0, 200)}`);
-          }
-        }
-        if (ev.type === 'user' && ev.message && Array.isArray(ev.message.content)) {
-          for (const c of ev.message.content) if (c.type === 'tool_result') relayLogLine(`${id} 工具结果${c.is_error ? '（出错）' : ''} ${JSON.stringify(c.content || '').slice(0, 200)}`);
-        }
-        if (ev.type === 'system' && ev.subtype) relayLogLine(`${id} 系统 ${ev.subtype}`);
-        if (ev.type === 'result') {
-          if (ev.is_error) stderr += '\n' + String(ev.result || ev.subtype || '出错');
-          else if (ev.result) finalText = String(ev.result);   // 088：-p 模式不落盘，session_id 续不上（086 实测），不再存
-          relayLogLine(`${id} 结束 ${ev.subtype || ''}`);
-          // 082：拿到回复后让 CC 自己退出（它要把这轮对话存盘，下次 --resume 才找得到；079 是 1.5 秒就杀，存不全）；30 秒还不退再杀
-          gotResult = true;
-          setTimeout(() => { if (!ended) { relayLogLine(`${id} 回复后 30 秒没退出，结束进程`); killTree(child); finishUp(0); } }, 30000);
-        }
-      };
-      child.stdout.on('data', (c) => { buffer += c.toString(); const lines = buffer.split(/\r?\n/); buffer = lines.pop() || ''; lines.forEach(handle); });
-      child.stderr.on('data', (c) => { const t = c.toString(); stderr = (stderr + t).slice(-3000); relayLogLine(`${id} stderr ${t.trim().slice(0, 300)}`); });
-      child.on('error', (e) => { stderr += '\n' + String(e.message || e); relayLogLine(`${id} 启动出错 ${e.message || e}`); finishUp(-1); });
-      child.on('exit', (code) => { relayLogLine(`${id} 进程退出 code=${code}`); setTimeout(() => finishUp(code), 2000); });
-      child.on('close', (code) => finishUp(code));
-      const finishUp = (code) => {
-        if (ended) return;
-        ended = true;
-        clearTimeout(killer);
-        if (buffer.trim()) handle(buffer);
-        const answer = cleanModelText(finalText || texts.slice(-1)[0] || '');
-        if (answer) return done(answer, false);
-        // 旧会话续不上（被清理/损坏）：换新会话、带上平台对话记录再来一次
-        if (sessionId && !retried) { try { fs.rmSync(RELAY_SESSION_FILE, { force: true }); } catch (e) { /* ignore */ } return attempt('', true, true); }
-        return done(`本机助手没有回复（退出码 ${code}）：${stderr.trim().slice(0, 300)}`, true);
-      };
-      child.stdin.write(relayPrompt(id, msg.text || '', withHistory, msg.view || ''));
-      child.stdin.end();
-    };
     const done = (reply, failed) => {
       // 104：DeepSeek 会幻觉「挂监视器/等后台跑完再继续」然后退出，实际没人叫它回来 → 当成没做完，通知里写明
       if (isGit && !failed && /监视器|(跑完|做完)(后)?我(就)?(会)?(自动)?(接着|继续)|跑完(后)?(会)?(自动)?通知我/.test(String(reply))) { failed = true; reply = '只说了要等后台跑完再继续，进程已经退出、没人接着做：' + reply; }
       relayLogLine(`${id} 回复${failed ? '（失败）' : ''}：${String(reply).slice(0, 200)}`);
-      writeJson(path.join(DSH_INBOX, id + '-回复.json'), { reply: (failed ? '⚠️ ' : '') + reply, at: nowIso(), by: '本机助手' });
+      writeJson(path.join(DSH_INBOX, id + '-回复.json'), { reply: (failed ? '⚠️ ' : '') + reply, at: nowIso(), by: 'DSH' });
       if (failed) relayState.lastError = reply;
       if (isGit) {
         // 108：回完了却没写反馈单（超时/幻觉/中途退出，095 就这样丢了）→ 自动重发一次；重发过还没有才要人看
@@ -10374,9 +10255,41 @@ function relayRunOne(id) {
       }
       resolve();
     };
-    // 088：086 查明 claude -p 不把对话存盘，--resume 必报 No conversation found → 不再续会话，每次新开、带最近对话和记忆本（省掉一次必败的启动）
-    if (saved.sessionId) { try { fs.rmSync(RELAY_SESSION_FILE, { force: true }); } catch (e) { /* ignore */ } }
-    attempt('', !isGit, true);
+
+    // 2026-12-08 用户要求：停掉 VS Code/本机CC 链路，平台消息（含 git 通道任务单）全部改由 DSH 执行
+    const dsh = findDshCommand();
+    const settings = readSettings();
+    if (!dsh || !ensureDshHome()) return done('找不到 DSH 安装或 headless 配置；请确认 DeepSeek Harness 装好。', true);
+    if (!settings.key || !settings.enabled) return done('DSH 大脑没启用或没配 key（数据\\settings.json）。', true);
+    let child;
+    try { child = spawnDshChild('', settings); } catch (e) { return done('启动 DSH 失败：' + (e.message || e), true); }
+    if (!child) return done('启动 DSH 失败。', true);
+    relayLogLine(`${id} DSH 已启动 pid=${child.pid}`);
+    let buffer = ''; let stderr = ''; let finalText = ''; const texts = []; let ended = false;
+    const limitMin = isGit ? 30 : 5;
+    const killer = setTimeout(() => { stderr += `\n超过 ${limitMin} 分钟没完成，已停止`; relayLogLine(`${id} DSH 超时，杀进程树`); killTree(child); }, limitMin * 60000);
+    const handle = (line) => {
+      let ev; try { ev = JSON.parse(line); } catch (e) { return; }
+      if (ev.type === 'tool_call') relayLogLine(`${id} DSH 调用 ${ev.tool} ${JSON.stringify(ev.input || {}).slice(0, 200)}`);
+      if (ev.type === 'tool_result') relayLogLine(`${id} DSH 工具结果 ${ev.status || ''} ${String(ev.result || '').slice(0, 200)}`);
+      if (ev.type === 'text' && ev.text) texts.push(ev.text);
+      if (ev.type === 'final' && ev.text) finalText = ev.text;
+      if (ev.type === 'error' && ev.message) stderr += '\n' + ev.message;
+    };
+    const finish = (code) => {
+      if (ended) return;
+      ended = true;
+      clearTimeout(killer);
+      const answer = cleanModelText(finalText || texts.join('') || '');
+      if (answer) return done(answer, false);
+      return done(`DSH 没有回复（退出码 ${code}）：${stderr.trim().slice(0, 300)}`, true);
+    };
+    child.stdout.on('data', (c) => { buffer += c.toString(); const lines = buffer.split(/\r?\n/); buffer = lines.pop() || ''; lines.forEach(handle); });
+    child.stderr.on('data', (c) => { const t = c.toString(); stderr = (stderr + t).slice(-3000); relayLogLine(`${id} DSH stderr ${t.trim().slice(0, 300)}`); });
+    child.on('error', (e) => { stderr += '\n' + String(e.message || e); relayLogLine(`${id} DSH 启动出错 ${e.message || e}`); finish(-1); });
+    child.on('close', (code) => { relayLogLine(`${id} DSH 进程退出 code=${code}`); if (buffer.trim()) handle(buffer); finish(code); });
+    child.stdin.write(relayPrompt(id, msg.text || '', !isGit, msg.view || ''));
+    child.stdin.end();
   });
 }
 async function relayDrain() {
