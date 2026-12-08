@@ -15,6 +15,7 @@
 - **当前核心目标**：用真机 `ego-browser` 扫描内网工作平台（`core.minshenglife.com`）结构并输出到 `内网地图/`，后续基于地图搭建自动理赔工作流。
 - **分工（2026-12-05 起）**：主脑是云端 Claude（定规则、出补丁包）；执行是本机 VS Code 里的 Claude Code（DeepSeek 模型），**接替原来的 DSH**（DSH 已停用）。往来仍走 Git：主脑的补丁包由用户转交，本机 CC 的回复写 `与Claude\反馈单\` 并 push。与 ge（Gemini）2026-12-01 已脱钩，G 盘只作历史归档。
 - **分工补充（2026-12-08 用户要求）**：**VS Code / 本机CC（Claude Code）链路全部停用**，平台消息（git 通道任务单 + 「本地 Agent」页普通对话）一律改由 **DSH headless** 执行（`server.js` 里 `relayRunOne` 整体改成 spawn DSH，`findClaudeCommand`/`spawnClaudeChild` 已删除）。DSH 执行时同样写 `反馈单`、commit、push，结果飞书发给乔正一。
+- **工作流闭环（2026-12-08 用户确认）**：用户批注 → **DSH 出单反馈**（汇总批注写反馈单，commit+push）→ git 通道 → **CC（云端 Claude）出修改方案**（改规则/代码，下单）→ git 通道 → **DSH 执行**（按单改/查，写反馈单 push）→ **用户按当天新逻辑测试** → 再批注，如此往复。角色：DSH = 出单反馈 + 执行；CC = 定规则出方案；用户 = 批注 + 测试验收。
 - **称呼**：本机 VS Code 里的 Claude Code 简称 **本机CC**；云端 Claude 简称 **主脑**。
 
 ## 上下文压缩规则（084 起，本机CC 自动跑版；替换 DSH 时代的 010 规则）
