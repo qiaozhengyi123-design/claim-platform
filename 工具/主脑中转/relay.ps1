@@ -1,0 +1,87 @@
+﻿# 越南电脑中转推送（083）：主脑没有 GitHub 写权限，把改动写进本机仓库，再放一个 .zhunao-push.txt（内容=提交说明）
+# 计划任务 zhunao-relay 每分钟跑一次：
+#   有 .zhunao-push.txt → 提交所有改动 → 拉一下（rebase）→ 推到 master → 删掉标记
+#   没有标记、仓库也没改动 → 只拉最新（让主脑写文件时基于最新版本）
+#   没有标记但有改动 → 主脑正在写，什么都不做
+# 状态写 relay-status.json（主脑读它确认推成功没），日志写 relay-log.txt，都在本脚本同目录
+$ErrorActionPreference = 'Continue'
+$repo   = 'C:\Users\Administrator\claim-platform'
+$marker = Join-Path $repo '.zhunao-push.txt'
+$log    = Join-Path $PSScriptRoot 'relay-log.txt'
+$status = Join-Path $PSScriptRoot 'relay-status.json'
+$lock   = Join-Path $PSScriptRoot 'relay.lock'
+function L($m) { try { Add-Content $log ('[' + (Get-Date -Format 'MM-dd HH:mm:ss') + '] ' + $m) -Encoding UTF8 } catch {} }
+function S($o) { $o.at = (Get-Date -Format s); $o | ConvertTo-Json | Set-Content $status -Encoding UTF8 }
+
+if ((Test-Path $lock) -and ((Get-Date) - (Get-Item $lock).LastWriteTime).TotalMinutes -lt 10) { exit 0 }
+Set-Content $lock $PID
+try {
+    $git = (Get-Command git.exe -ErrorAction SilentlyContinue).Source
+    if (-not $git) { $git = @('C:\Program Files\Git\cmd\git.exe', "$env:LOCALAPPDATA\Programs\Git\cmd\git.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1 }
+    if (-not $git) { L '找不到 git'; exit 1 }
+    function G { $out = & $git -C $repo @args 2>&1; $script:code = $LASTEXITCODE; ($out | Out-String).Trim() }
+
+    # 标记文件永远不进仓库
+    $ex = Join-Path $repo '.git\info\exclude'
+    if (-not (Select-String -Path $ex -SimpleMatch '.zhunao-push.txt' -Quiet -ErrorAction SilentlyContinue)) { Add-Content $ex '.zhunao-push.txt' }
+
+    # 138：DSH 推了新反馈单（与Claude/反馈单/、与Claude/问题-*），就用「模拟真人操作」叫醒主脑：
+    #      wake-claude.ps1 把 Claude 桌面应用调到前面，在输入框粘贴一句话并回车（主脑那个对话要开着）
+    # 10 分钟内最多叫一次；你正在用电脑（2 分钟内动过键盘鼠标）就等下一分钟；没叫成功下次再试；第一次运行只记下当前提交
+    # 测试：在本目录放一个 wake-test.flag，下一分钟发一句测试话
+    function Wake-Zhunao([string]$text) {
+        $o = (& powershell -NoProfile -ExecutionPolicy Bypass -STA -File (Join-Path $PSScriptRoot 'wake-claude.ps1') -Text $text 2>&1 | Out-String).Trim()
+        return $o
+    }
+    function Fire-Zhunao {
+        $st = Join-Path $PSScriptRoot 'fire-state.json'
+        $flag = Join-Path $PSScriptRoot 'wake-test.flag'
+        try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch {}
+        $probe = Join-Path $PSScriptRoot 'wake-probe.flag'
+        if (Test-Path $probe) {
+            Remove-Item $probe -Force
+            (& powershell -NoProfile -ExecutionPolicy Bypass -STA -File (Join-Path $PSScriptRoot 'wake-claude.ps1') -Probe 2>&1 | Out-String) | Set-Content (Join-Path $PSScriptRoot 'wake-probe.txt') -Encoding UTF8
+            return
+        }
+        if (Test-Path $flag) {
+            $o = Wake-Zhunao '（relay 叫醒测试）看下git有没有反馈'
+            if ($o -notmatch 'BUSY') { Remove-Item $flag -Force; L ('叫醒测试：' + $o) }
+            return
+        }
+        try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch {}
+        $head = G rev-parse HEAD
+        $s = $null; try { $s = Get-Content $st -Raw -Encoding UTF8 | ConvertFrom-Json } catch {}
+        if (-not $s -or -not $s.seen) { @{ seen = $head; firedAt = '' } | ConvertTo-Json | Set-Content $st -Encoding UTF8; return }
+        if ($s.seen -eq $head) { return }
+        if ($s.firedAt -and ((Get-Date) - [datetime]$s.firedAt).TotalMinutes -lt 10) { return }
+        $names = G -c core.quotepath=false log --author='Local Agent' --name-only --pretty=format: ($s.seen + '..' + $head)
+        $hits = @($names -split "`r?`n" | ForEach-Object { $_.Trim() } | Where-Object { $_ -match '^与Claude/(反馈单/|问题-)' } | Sort-Object -Unique)
+        if (-not $hits.Count) { @{ seen = $head; firedAt = [string]$s.firedAt } | ConvertTo-Json | Set-Content $st -Encoding UTF8; return }
+        $o = Wake-Zhunao ('看下git有没有反馈（relay 自动发：DSH 新反馈 ' + (($hits | ForEach-Object { Split-Path $_ -Leaf }) -join '、') + '）')
+        if ($o -match 'BUSY') { return }   # 你在用电脑，下一分钟再看
+        if ($o -match '^SENT') { @{ seen = $head; firedAt = (Get-Date -Format s) } | ConvertTo-Json | Set-Content $st -Encoding UTF8; L ('已叫醒主脑：' + ($hits -join '；')) }
+        else { @{ seen = $s.seen; firedAt = (Get-Date -Format s) } | ConvertTo-Json | Set-Content $st -Encoding UTF8; L ('叫醒主脑没成（10 分钟后再试）：' + $o) }
+    }
+    $dirty = G status --porcelain
+    if (Test-Path $marker) {
+        Start-Sleep -Seconds 3   # 等主脑最后几个文件落盘
+        $null = G add -A
+        $staged = G diff --cached --name-only
+        if ($staged) {
+            $c = G commit -q -F $marker
+            if ($code -ne 0) { L ('提交失败：' + $c); S @{ ok = $false; step = 'commit'; error = $c }; exit 1 }
+        }
+        $p = G pull --rebase origin master
+        if ($code -ne 0) { $null = G rebase --abort; L ('拉取冲突，没推：' + $p); S @{ ok = $false; step = 'pull'; error = $p }; exit 1 }
+        $r = G push origin HEAD:master
+        if ($code -ne 0) { L ('推送失败：' + $r); S @{ ok = $false; step = 'push'; error = $r }; exit 1 }
+        $h = G rev-parse --short HEAD
+        Remove-Item $marker -Force
+        L ('已推送 ' + $h + '：' + ($staged -split "`n").Count + ' 个文件')
+        S @{ ok = $true; step = 'pushed'; commit = $h; files = @($staged -split "`n") }
+    } elseif (-not $dirty) {
+        $null = G pull -q --ff-only origin master
+        if ($code -ne 0) { L '拉取失败（--ff-only）' } else { Fire-Zhunao }
+    }
+} catch { L ('出错：' + $_.Exception.Message) }
+finally { Remove-Item $lock -Force -ErrorAction SilentlyContinue }
