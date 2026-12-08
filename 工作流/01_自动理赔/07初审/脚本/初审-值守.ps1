@@ -2,6 +2,8 @@
 # 开关：工作台「自动初审」卡片的开关写 数据\自动初审.json 的 enabled（默认关）；关着直接退出
 # 一轮：刷新 07 初审列表 → 没跑过的新案逐件 采集/对比/出结论 → 7 项齐了就交给填表 exe 登记台账 → 结果报给平台
 $ErrorActionPreference = 'Continue'
+# 137：一键脚本把输出设成 UTF-8，这边也按 UTF-8 读，否则 RUN_FILE 中文路径按 GBK 解成乱码、找不到本轮结果，新案全走了「补登」（136 DSH 查因）
+try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}
 $Here = $PSScriptRoot
 $Root = 'C:\Users\qzy\Desktop\智能体平台总工作区\工作区\理赔助手\自动理赔平台'   # 仓库根 = 平台目录（原来用 ..\..\..\.. 相对路径算错层，2026-12-02 改成绝对路径）
 $Cfg = Join-Path $Root '数据\自动初审.json'
@@ -59,8 +61,8 @@ try {
     $runFile = (($out -split "`r?`n") | Where-Object { $_ -match '^RUN_FILE=' } | Select-Object -Last 1) -replace '^RUN_FILE=', ''
     $cases = @()
     if ($runFile -and (Test-Path -LiteralPath $runFile)) {
-        try { $cases = @((Get-Content -LiteralPath $runFile -Raw -Encoding UTF8 | ConvertFrom-Json).results) } catch {}
-    }
+        try { $cases = @((Get-Content -LiteralPath $runFile -Raw -Encoding UTF8 | ConvertFrom-Json).results) } catch { Add-Content $LocalLog "$started 读一键运行结果失败：$($_.Exception.Message)" -Encoding UTF8 }
+    } elseif ($runFile) { Add-Content $LocalLog "$started 找不到一键运行结果文件：$runFile" -Encoding UTF8 }
     # 登记台账：7 项齐了写一个整包 .txt 进收件夹，填表 exe 自己取（缺项的不登，报给平台）
     $sentMap = @{}
     try { (Get-Content $Sent -Raw -Encoding UTF8 | ConvertFrom-Json).PSObject.Properties | ForEach-Object { $sentMap[$_.Name] = $_.Value } } catch {}
