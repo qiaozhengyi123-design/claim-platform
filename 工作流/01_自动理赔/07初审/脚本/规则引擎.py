@@ -237,6 +237,9 @@ def check_medical_policy(policies, accident_date, fallback_date=None,
     医疗类：名称含 医疗/费用补偿/住院/意外伤害医疗 任一字样。
     兼容补采两种字段：rider_name/status/start/end 与 险种名称/状态/生效日期/保险止期。
     医疗案件若事件日期早于保单生效，允许按案件立案日期复核一次，并在结果里标注。
+    134：状态是采集当天的状态。出险那年在保、现在已「满期」（保期到了自然结束）的险种也算，
+    只要保期覆盖出险日期（用户批 0623/0625：续保后旧一年那条显示满期，新一年那条从出险后才生效）；
+    退保/失效/终止这类中途停掉的仍不算。
     """
     try:
         accident = _parse_date(accident_date)
@@ -246,7 +249,7 @@ def check_medical_policy(policies, accident_date, fallback_date=None,
     effective = []
     for item in policies or []:
         status = str(item.get("status") or item.get("状态") or item.get("保单状态") or "")
-        if "有效" not in status:
+        if "有效" not in status and "满期" not in status:
             continue
         name = str(item.get("rider_name") or item.get("险种名称") or item.get("险种") or "")
         if not any(word in name for word in ("医疗", "费用补偿", "住院", "意外伤害医疗")):
@@ -262,6 +265,8 @@ def check_medical_policy(policies, accident_date, fallback_date=None,
         start, end = _policy_dates(item)
         try:
             if start and end and _parse_date(start) <= accident <= _parse_date(end):
+                if "满期" in str(item.get("status") or item.get("状态") or item.get("保单状态") or ""):
+                    name += "，现已满期、出险时在保"
                 return {
                     "通过": True,
                     "问题": [],
