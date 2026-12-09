@@ -142,16 +142,29 @@ try {
             }
         }
     }
-    # ② 新任务单 → 只记日志、不起后台 DSH（12-09 用户要求：以后只走桌面这个对话，不要后台 DSH）
-    #    有新单只拉下来 + 记一行，等用户在对话里叫本机做；不再 Set-Content 锁、不再 Start-Process run-dsh-task.ps1
+    # ② 新任务单 → 命令行激活用户指定的那个 DSH 对话去做（159，用户 12-09：用命令行激活指定的对话，不要后台看不见的）
+    #    数据\git通道-DSH会话.json 里 sessionId = 用户指定的对话、auto = true 才自动发；没开就只记一行，等用户在对话里叫
+    $sessFile = Join-Path $Data 'git通道-DSH会话.json'
+    $auto = $false; try { $auto = [bool]((Get-Content $sessFile -Raw -Encoding UTF8 | ConvertFrom-Json).auto) } catch {}
     $new = @(); if (-not $busy) { $new = @(Get-ChildItem $TaskDir -Filter '*.json' | Sort-Object Name | Where-Object { $state.handled -notcontains $_.Name }) }
     foreach ($t in $new) {
         $num = ($t.Name -split '-')[0]
         if (@(Get-ChildItem $FeedDir -Filter ($num + '-*.json') -ErrorAction SilentlyContinue).Count) { $state.handled += $t.Name; Save; continue }   # 已经有反馈了
-        if (@($state.notified) -notcontains $t.Name) {
-            $state.notified = @(@($state.notified) + $t.Name); Save
-            L ('新任务单 ' + $t.Name + ' 已拉到，没起后台 DSH（用户要求），等用户在对话里叫本机做')
+        if (-not $auto) {
+            if (@($state.notified) -notcontains $t.Name) {
+                $state.notified = @(@($state.notified) + $t.Name); Save
+                L ('新任务单 ' + $t.Name + ' 已拉到；自动发没开（git通道-DSH会话.json 的 auto 不是 true），等用户在对话里叫')
+            }
+            continue
         }
+        Set-Content $dshLock ($PID.ToString() + ' ' + (Get-Date -Format 'yyyy-MM-dd HH:mm:ss')) -Encoding UTF8
+        $run = Join-Path $PSScriptRoot 'run-dsh-task.ps1'
+        $arg = '-NoProfile -ExecutionPolicy Bypass -File "' + $run + '" -TaskName "' + $t.Name + '"'
+        Start-Process -FilePath 'powershell.exe' -ArgumentList $arg -WindowStyle Hidden
+        $state.handled += $t.Name; Save
+        L ('任务单 ' + $t.Name + ' 已用命令行发进指定的 DSH 对话（跑完 run-dsh-task.ps1 自己删锁）')
+        $busy = $true
+        break   # 一次只发一张
     }
 
     # ③ 补推
