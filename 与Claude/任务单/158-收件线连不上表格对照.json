@@ -1,0 +1,33 @@
+{
+  "任务号": "158",
+  "下发方": "Claude",
+  "执行方": "DSH",
+  "目标": "看了 157：去掉 this.Handle 那行认可。查清为什么同一用户、explorer 起的收件线（bin 新编的 exe）四个 ProgID 全 CO_E_CLASSSTRING，而桌面 工具包 那份 146 exe 能连。主脑怀疑是编出来的 exe 位数不同（build.ps1 是 /platform:anycpu → 64 位；WPS 是 32 位，可能只给 32 位登记了 COM），也可能是权限级别不同。先对照，查实了按 T3 改。",
+  "先做": "git pull --rebase。不往台账写测试行、不进内网、不发飞书、不碰剪贴板那份 18088、不改除 build.ps1 以外的代码。",
+  "步骤": [
+    {
+      "编号": "T1",
+      "名称": "对照",
+      "做法": "①两个 exe 的位数：工具包 那份 和 bin 那份，读 PE 头 Machine 和 CLR 头 32BITREQUIRED/32BITPREFERRED（或 corflags）；②正在跑的 9772 和 18088：是不是 32 位进程（IsWow64Process）、是不是管理员提权（令牌 Elevation）；③在你桌面会话里分别用 C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe（64 位）和 C:\\Windows\\SysWOW64\\WindowsPowerShell\\v1.0\\powershell.exe（32 位）跑 [Runtime.InteropServices.Marshal]::GetActiveObject('Excel.Application')，各连没连上（别用 pwsh）；④注册表 HKCR\\CLSID\\{00024500-0000-0000-C000-000000000046} 在 64 位视图和 32 位视图（Wow6432Node）各在不在。",
+      "产出": "四项结果"
+    },
+    {
+      "编号": "T2",
+      "名称": "判断",
+      "做法": "如果 工具包 exe 是 32 位、bin exe 是 64 位，且 32 位 PowerShell 能连、64 位连不上 → 位数问题，做 T3。如果不是，写清对照结果，别改，收工。",
+      "产出": "是不是位数问题"
+    },
+    {
+      "编号": "T3",
+      "名称": "只在位数问题时做",
+      "做法": "build.ps1 里 /platform:anycpu 改成 /platform:x86（加一行注释：158，WPS 是 32 位）；关掉 --inbox 进程（只关它）重编译；请用户双击桌面的收件模式快捷方式；看 diagnostic-log-inbox.txt 连上表格没有、0656/0657/0658 进没进台账（复制件 + openpyxl 只读查）、窗口还是不显示。",
+      "产出": "编译 MD5、连表格结果、三件进台账没有"
+    },
+    {
+      "编号": "T4",
+      "名称": "写结果并推",
+      "做法": "写 与Claude\\反馈单\\158-收件线连不上表格对照.json（只写尾号）；当前状态.md 和变更日志各加一行；commit + push（build.ps1 改了也一起推，bin 不推）。回复第一句写：是不是位数问题、现在写得进台账没有。",
+      "产出": "反馈单 158"
+    }
+  ]
+}
