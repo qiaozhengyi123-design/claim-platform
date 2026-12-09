@@ -9307,7 +9307,7 @@ function fillerEnsure() {
   const cfg = fillerConfig();
   if (!fs.existsSync(cfg.exePath)) { fillerState.error = '找不到填表程序：' + cfg.exePath; return; }
   // 156：平台不再自己拉起收件线。平台由 git 通道计划任务起，它拉起的收件线看不到用户开着的 WPS（155 实测：心跳在、表格实例 0、一件写不进），
-  // 经 explorer 拉又报 0xc0000142（153）。改成收件线只从用户这边起：快捷方式放进 bin 和「开机启动」文件夹（开机自动起），
+  // 经 explorer 拉又报 0xc0000142（153）。改成收件线只从用户这边起：平台只建 bin\\收件模式.lnk；「开机启动」那个平台没权限建（156 UnauthorizedAccess），156 DSH 在用户这边建好了，
   // 没在跑就飞书提醒一次让用户双击 bin\收件模式.lnk（fillerWatch 发）。卡死的进程也不杀（杀了没人起）
   const lnk = path.join(path.dirname(cfg.exePath), '收件模式.lnk');
   fillerState.error = '收件线没在跑，请双击填表程序 bin 里的「收件模式」（开机会自动起）';
@@ -9315,12 +9315,12 @@ function fillerEnsure() {
   fillerState.lnkMade = true;
   const q = (x) => "'" + String(x).replace(/'/g, "''") + "'";
   const mk = (to) => `$s = (New-Object -ComObject WScript.Shell).CreateShortcut(${to}); $s.TargetPath = ${q(cfg.exePath)}; $s.Arguments = '--inbox'; $s.WorkingDirectory = ${q(path.dirname(cfg.exePath))}; $s.WindowStyle = 7; $s.Save(); `;
-  const ps = mk(q(lnk)) + mk(`(Join-Path ([Environment]::GetFolderPath('Startup')) '理赔填表-收件模式.lnk')`);
+  const ps = mk(q(lnk));
   // 149：-EncodedCommand（-Command 引号会被转义坏）；153：不 detached（detached 时 PowerShell 不执行）
   require('child_process').execFile('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', Buffer.from(ps, 'utf16le').toString('base64')],
     { windowsHide: true, timeout: 60000, encoding: 'utf8' }, (err, out, errOut) => {
       const msg = String(errOut || '').trim() || String(out || '').trim() || (err ? String(err.message || err) : '');
-      try { fs.appendFileSync(path.join(DATA, '填表看门狗日志.txt'), `${nowIso()} 建收件模式快捷方式（bin + 开机启动）：${err ? '失败' : '好了'}${msg ? '；' + msg.slice(-300) : ''}\r\n`); } catch (e) {}
+      try { fs.appendFileSync(path.join(DATA, '填表看门狗日志.txt'), `${nowIso()} 建 bin\\收件模式.lnk：${err ? '失败' : '好了'}${msg ? '；' + msg.slice(-300) : ''}\r\n`); } catch (e) {}
     });
 }
 function fillerFiles(dir) {

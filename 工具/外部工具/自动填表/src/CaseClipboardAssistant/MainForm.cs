@@ -74,6 +74,9 @@ namespace CaseClipboardAssistant
 			if (inboxMode)
 			{
 				this.Text += "（平台收件专用）";
+				// 157：收件模式后台静默跑（用户 12-09：跟自动初审一样不弹到前台）——不显示窗口、不进任务栏；先建好窗口句柄，定时器和单实例唤醒照常
+				this.ShowInTaskbar = false;
+				IntPtr unused = this.Handle;
 			}
 			this.Log(string.Concat(new string[] { (inboxMode ? "程序启动（收件模式）。" : "程序启动（剪贴板模式）。") + "workbookName=", this.workbookName, " workbookPath=", this.workbookPath, " sheetName=", this.sheetName }));
 			if (!inboxMode)
@@ -95,6 +98,12 @@ namespace CaseClipboardAssistant
 				}
 			};
 			this.fallbackTimer.Start();
+		}
+
+		// 157：收件模式永远不显示（Application.Run、再次双击叫它出来都不会弹窗）
+		protected override void SetVisibleCore(bool value)
+		{
+			base.SetVisibleCore(this.inboxMode ? false : value);
 		}
 
 		// Token: 0x0600000F RID: 15 RVA: 0x00002338 File Offset: 0x00000538
