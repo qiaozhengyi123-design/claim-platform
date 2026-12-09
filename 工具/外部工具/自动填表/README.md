@@ -7,6 +7,19 @@
 - 日志：`diagnostic-log.txt`、`last-successful-write.txt`，程序自己追加，**不要移动或清空**
 - 契约：`..\..\归档\长期文档\接口契约.md`
 
+## 两种模式（146，2026-12-09）
+
+同一个 exe，两条线各跑各的，一条卡了不影响另一条（12-08 收件夹线被剪贴板线的半截整包卡住 6 小时）：
+
+| 模式 | 谁打开 | 管什么 | 文件 |
+|---|---|---|---|
+| 收件模式 | 平台自动拉起：`bin\CaseClipboardAssistant.exe --inbox`（仓库里编译的这份＝内置） | 只处理 `台账收件\*.txt`，不听剪贴板；每 30 秒写 `inbox-heartbeat.txt` | `diagnostic-log-inbox.txt`、`last-successful-write-inbox.txt` |
+| 剪贴板模式 | 用户桌面双击（不带参数） | 只管手动复制、Chrome 插件整包，不碰收件夹 | `diagnostic-log.txt`、`last-successful-write.txt` |
+
+- 两种各只许开一份，两种可以同时开。两份同时写台账用全局写入锁排队（等 20 秒轮不到就保留整包自动重试）。
+- 平台看门狗：心跳 2 分钟没更新 → 关掉带 `--inbox` 的那份（桌面那份不碰）再拉起来。
+- 编译：`powershell -NoProfile -ExecutionPolicy Bypass -File src\CaseClipboardAssistant\build.ps1` → `src\CaseClipboardAssistant\bin\`；`bin\` 里要放一份 `config.ini`（台账路径、表名）。`bin\` 不进仓库。
+
 ## 源码
 
 `src\CaseClipboardAssistant\` —— 由 dnSpy 反编译还原（原程序无源码），文件结构与原工程一致：

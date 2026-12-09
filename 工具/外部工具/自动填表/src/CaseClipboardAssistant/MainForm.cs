@@ -59,21 +59,40 @@ namespace CaseClipboardAssistant
 		private static extern bool BringWindowToTop(IntPtr hwnd);
 
 		// Token: 0x0600000E RID: 14 RVA: 0x00002088 File Offset: 0x00000288
-		public MainForm()
+		// 146：两种模式，两条线互不牵连（用户 12-09：平台不稳动不动挂；收件夹线卡住时剪贴板线不能跟着停，反之亦然）。
+		//   收件模式（平台拉起，带 --inbox）：只处理收件夹整包，不听剪贴板，每 30 秒写一次心跳文件给平台看门狗；
+		//   剪贴板模式（桌面双击，不带参数）：只管手动复制 / Chrome 插件整包，不碰收件夹。
+		//   两份同时要写台账时用全局写入锁排队（WriteToExcel）。日志、去重签名各写各的文件。
+		public MainForm(bool inboxMode = false)
 		{
+			this.inboxMode = inboxMode;
 			this.LoadConfig();
-			this.logPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "diagnostic-log.txt");
-			this.signaturePath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "last-successful-write.txt");
+			this.logPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, inboxMode ? "diagnostic-log-inbox.txt" : "diagnostic-log.txt");
+			this.signaturePath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, inboxMode ? "last-successful-write-inbox.txt" : "last-successful-write.txt");
 			this.LoadLastSuccessfulSignature();
 			this.BuildUi();
-			this.Log(string.Concat(new string[] { "程序启动。workbookName=", this.workbookName, " workbookPath=", this.workbookPath, " sheetName=", this.sheetName }));
-			MainForm.AddClipboardFormatListener(base.Handle);
+			if (inboxMode)
+			{
+				this.Text += "（平台收件专用）";
+			}
+			this.Log(string.Concat(new string[] { (inboxMode ? "程序启动（收件模式）。" : "程序启动（剪贴板模式）。") + "workbookName=", this.workbookName, " workbookPath=", this.workbookPath, " sheetName=", this.sheetName }));
+			if (!inboxMode)
+			{
+				MainForm.AddClipboardFormatListener(base.Handle);
+			}
 			this.fallbackTimer.Interval = this.pollInterval;
 			this.fallbackTimer.Tick += delegate(object param0, EventArgs param1)
 			{
-				this.ProcessClipboard(false);
+				if (!this.inboxMode)
+				{
+					this.ProcessClipboard(false);
+				}
 				this.ProcessPendingWrite();
-				this.ProcessInbox();
+				if (this.inboxMode)
+				{
+					this.ProcessInbox();
+					this.WriteHeartbeat();
+				}
 			};
 			this.fallbackTimer.Start();
 		}
@@ -90,7 +109,7 @@ namespace CaseClipboardAssistant
 		protected override void WndProc(ref Message m)
 		{
 			base.WndProc(ref m);
-			if (m.Msg == 797)
+			if (m.Msg == 797 && !this.inboxMode)
 			{
 				this.ProcessClipboard(true);
 			}
@@ -636,7 +655,57 @@ namespace CaseClipboardAssistant
 		}
 
 		// Token: 0x0600001F RID: 31 RVA: 0x000033D4 File Offset: 0x000015D4
+		// 146：两份填表（收件模式 / 剪贴板模式）同时要写同一个台账时排队，不抢同一行；等 20 秒还轮不到就保留整包、稍后自动重试
+		private static readonly Mutex WriteLock = new Mutex(false, "CaseClipboardAssistant_WriteLock");
+
 		private int WriteToExcel()
+		{
+			bool got;
+			try
+			{
+				got = MainForm.WriteLock.WaitOne(20000);
+			}
+			catch (AbandonedMutexException)
+			{
+				got = true;   // 另一份写到一半被关掉了，锁归我
+			}
+			if (!got)
+			{
+				throw new WorkbookSaveException("另一个填表窗口正在写台账，等它写完自动重试");
+			}
+			try
+			{
+				return this.WriteToExcelLocked();
+			}
+			finally
+			{
+				try
+				{
+					MainForm.WriteLock.ReleaseMutex();
+				}
+				catch
+				{
+				}
+			}
+		}
+
+		private void WriteHeartbeat()
+		{
+			if ((DateTime.Now - this.lastHeartbeat).TotalSeconds < 30.0)
+			{
+				return;
+			}
+			this.lastHeartbeat = DateTime.Now;
+			try
+			{
+				File.WriteAllText(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "inbox-heartbeat.txt"), DateTime.Now.ToString("s"));
+			}
+			catch
+			{
+			}
+		}
+
+		private int WriteToExcelLocked()
 		{
 			Exception ex = null;
 			this.lastWriteWarning = "";
@@ -2515,6 +2584,10 @@ namespace CaseClipboardAssistant
 		private string inboxDir = "";
 
 		private DateTime lastInboxScan = DateTime.MinValue;
+
+		private bool inboxMode;
+
+		private DateTime lastHeartbeat = DateTime.MinValue;
 
 		// Token: 0x04000012 RID: 18
 		private string workbookName = "新系统理赔登记.xlsx";

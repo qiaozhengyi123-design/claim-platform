@@ -9289,30 +9289,32 @@ function runNowFlag(kind) {
 const FILLER_CFG = path.join(DATA, '自动填表.json');
 const FILLER_EXE_NAME = 'CaseClipboardAssistant.exe';
 function fillerConfig() {
-  return {
-    exePath: path.join(ROOT, '工具', '外部工具', '自动填表', 'src', 'CaseClipboardAssistant', 'bin', FILLER_EXE_NAME),
-    inbox: path.join(require('os').homedir(), 'Desktop', '智能体平台总工作区', '台账收件'),
-    ...readJson(FILLER_CFG, {}),
-  };
+  const cfg = { inbox: path.join(require('os').homedir(), 'Desktop', '智能体平台总工作区', '台账收件'), ...readJson(FILLER_CFG, {}) };
+  // 146：内置——平台只用仓库里自己编译的这份（收件模式），不再指向桌面工具包那份；桌面那份留给用户手动用（剪贴板模式）
+  cfg.exePath = path.join(ROOT, '工具', '外部工具', '自动填表', 'src', 'CaseClipboardAssistant', 'bin', FILLER_EXE_NAME);
+  return cfg;
 }
-const fillerState = { error: '', startedAt: 0, stuckAlerted: '', downAlerted: false };
+const fillerState = { error: '', startedAt: 0, stuckAlerted: '', downAlerted: false, restarts: 0 };
+// 146：收件模式每 30 秒写一次心跳；2 分钟没心跳 = 没在跑或卡死（12-08 16:23 起收件线卡住、进程还在，tasklist 看不出来）
+function fillerHeartbeatAge() {
+  try { return Date.now() - fs.statSync(path.join(path.dirname(fillerConfig().exePath), 'inbox-heartbeat.txt')).mtimeMs; } catch (e) { return Infinity; }
+}
 function fillerRunning() {
-  if (process.platform !== 'win32') return false;
-  const r = require('child_process').spawnSync('tasklist', ['/FI', `IMAGENAME eq ${FILLER_EXE_NAME}`, '/NH'], { encoding: 'utf8', windowsHide: true });
-  // tasklist 默认把镜像名截断到 25 个字符（CaseClipboardAssistant.exe → CaseClipboardAssistant.ex），
-  // 直接比对全名会永远对不上、误判「没在跑」；这里只比对不带 .exe 的主名。
-  const stem = FILLER_EXE_NAME.replace(/\.exe$/i, '').toLowerCase();
-  return String(r.stdout || '').toLowerCase().includes(stem);
+  return process.platform === 'win32' && fillerHeartbeatAge() < 2 * 60000;
 }
 function fillerEnsure() {
   if (process.platform !== 'win32' || fillerRunning()) { fillerState.error = ''; return; }
   const cfg = fillerConfig();
   if (!fs.existsSync(cfg.exePath)) { fillerState.error = '找不到填表程序：' + cfg.exePath; return; }
-  if (Date.now() - fillerState.startedAt < 60000) return;   // 刚拉过，等它起来
+  if (Date.now() - fillerState.startedAt < 90000) return;   // 刚拉过，等它起来写心跳
   fillerState.startedAt = Date.now();
   const q = (x) => "'" + String(x).replace(/'/g, "''") + "'";
-  const child = require('child_process').spawn('powershell', ['-NoProfile', '-Command', `Start-Process -FilePath ${q(cfg.exePath)} -WorkingDirectory ${q(path.dirname(cfg.exePath))} -WindowStyle Minimized`], { detached: true, stdio: 'ignore', windowsHide: true });
+  // 没心跳：先关掉卡死的收件那份（只关带 --inbox 的，桌面手动那份不碰），再拉起收件模式
+  const ps = `Get-CimInstance Win32_Process -Filter "Name='${FILLER_EXE_NAME}'" | Where-Object { $_.CommandLine -like '*--inbox*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }; ` +
+    `Start-Sleep -Seconds 1; Start-Process -FilePath ${q(cfg.exePath)} -ArgumentList '--inbox' -WorkingDirectory ${q(path.dirname(cfg.exePath))} -WindowStyle Minimized`;
+  const child = require('child_process').spawn('powershell', ['-NoProfile', '-Command', ps], { detached: true, stdio: 'ignore', windowsHide: true });
   child.unref();
+  fillerState.restarts++;
   fillerState.error = '';
 }
 function fillerFiles(dir) {

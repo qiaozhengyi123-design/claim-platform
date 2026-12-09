@@ -29,3 +29,6 @@ _*.ps1
 qr*.png
 与Claude/复核/*.bak
 工具/外部工具/自动填表/src/CaseClipboardAssistant/bin/
+# 146：自动填表编译产物和运行时文件（日志里有客户信息，绝不能进公开仓库）
+工具/外部工具/自动填表/src/CaseClipboardAssistant/bin/
+工具/外部工具/自动填表/src/CaseClipboardAssistant/obj/
