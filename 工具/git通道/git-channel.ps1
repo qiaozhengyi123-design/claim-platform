@@ -37,8 +37,8 @@ try {
     if (-not $git) { L '找不到 git.exe'; exit 1 }
     function G { $out = & $git -C $Root @args 2>&1; $script:gitCode = $LASTEXITCODE; return ($out | Out-String).Trim() }
 
-    $state = @{ handled = @(); restartedFor = 0; pendingSync = @() }
-    if (Test-Path $StateFile) { try { $j = Get-Content $StateFile -Raw -Encoding UTF8 | ConvertFrom-Json; $state.handled = @($j.handled); $state.restartedFor = [int64]$j.restartedFor; $state.pendingSync = @($j.pendingSync | Where-Object { $_ }) } catch {} }
+    $state = @{ handled = @(); restartedFor = 0; pendingSync = @(); notified = @() }
+    if (Test-Path $StateFile) { try { $j = Get-Content $StateFile -Raw -Encoding UTF8 | ConvertFrom-Json; $state.handled = @($j.handled); $state.restartedFor = [int64]$j.restartedFor; $state.pendingSync = @($j.pendingSync | Where-Object { $_ }); $state.notified = @($j.notified | Where-Object { $_ }) } catch {} }
     function Save { $state | ConvertTo-Json -Depth 3 | Set-Content $StateFile -Encoding UTF8 }
 
     # 092：07 初审脚本在仓库里的位置和运行目录（值守/一键实际跑的是运行目录那份）
@@ -142,22 +142,16 @@ try {
             }
         }
     }
-    # ② 新任务单 → 命令行起 DSH（150：不经平台，一次一张；跑完 run-dsh-task.ps1 自己删锁）
+    # ② 新任务单 → 只记日志、不起后台 DSH（12-09 用户要求：以后只走桌面这个对话，不要后台 DSH）
+    #    有新单只拉下来 + 记一行，等用户在对话里叫本机做；不再 Set-Content 锁、不再 Start-Process run-dsh-task.ps1
     $new = @(); if (-not $busy) { $new = @(Get-ChildItem $TaskDir -Filter '*.json' | Sort-Object Name | Where-Object { $state.handled -notcontains $_.Name }) }
     foreach ($t in $new) {
         $num = ($t.Name -split '-')[0]
         if (@(Get-ChildItem $FeedDir -Filter ($num + '-*.json') -ErrorAction SilentlyContinue).Count) { $state.handled += $t.Name; Save; continue }   # 已经有反馈了
-        # 会话没配好就不发，等用户填好 数据\git通道-DSH会话.json（sessionId + cwd）
-        $sessFile = Join-Path $Data 'git通道-DSH会话.json'
-        if (-not (Test-Path $sessFile)) { L ('DSH 会话没配好（没有 ' + $sessFile + '），任务单 ' + $t.Name + ' 等配好再发'); break }
-        Set-Content $dshLock ($PID.ToString() + ' ' + (Get-Date -Format 'yyyy-MM-dd HH:mm:ss')) -Encoding UTF8
-        $run = Join-Path $PSScriptRoot 'run-dsh-task.ps1'
-        $arg = '-NoProfile -ExecutionPolicy Bypass -File "' + $run + '" -TaskName "' + $t.Name + '"'
-        Start-Process -FilePath 'powershell.exe' -ArgumentList $arg -WindowStyle Hidden
-        $state.handled += $t.Name; Save
-        L ('任务单 ' + $t.Name + ' 已用命令行起 DSH（隐藏窗口、不等它，跑完自己删锁）')
-        $busy = $true
-        break   # 一次只发一张
+        if (@($state.notified) -notcontains $t.Name) {
+            $state.notified = @(@($state.notified) + $t.Name); Save
+            L ('新任务单 ' + $t.Name + ' 已拉到，没起后台 DSH（用户要求），等用户在对话里叫本机做')
+        }
     }
 
     # ③ 补推
