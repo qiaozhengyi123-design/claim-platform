@@ -1,0 +1,20 @@
+{
+  "任务号": "163-补做158位数",
+  "执行方": "DSH（桌面会话）",
+  "执行时间": "2026-12-09 22:50~23:05",
+  "结论": "不是 exe 位数问题。32 位和 64 位 PowerShell 都能连上 Excel.Application / Ket.Application（各 2 个工作簿），CLSID 在 64 位和 32 位两个注册表视图里都在；exe 是 AnyCPU（64 位运行），但 64 位 MTA 能连、收件线（64 位 WinForms STA）连不上（CO_E_CLASSSTRING）。所以不用改 x86，build.ps1 没动。",
+  "T1_位数对照": {
+    "exe位数": "bin\\CaseClipboardAssistant.exe：PE machine=0x14C(x86)、COR flags=0x1(ILONLY) → AnyCPU，64 位系统按 64 位跑（加载 Framework64 clr.dll）。",
+    "32位PS连": "Excel.Application / Ket.Application 都 OK，各 2 个工作簿。",
+    "64位PS连": "Excel.Application / Ket.Application 都 OK，各 2 个工作簿。",
+    "CLSID两视图": "64 位视图和 32 位视图（reg /reg:32）里 Excel.Application\\CLSID={00024500…}、Ket.Application\\CLSID={45540001…} 都在。",
+    "结论": "不是位数问题，两边都能连、两个视图都有注册。"
+  },
+  "T2_改编译": "不是位数问题，按单不改 build.ps1（bin exe 没动，MD5 仍 79A3FFCC…）。",
+  "额外发现": "powershell.exe -STA 跑 GetActiveObject 直接 StackOverflowException 崩，-MTA 才正常连上。收件线是 WinForms STA（[STAThread] + 157 静默模式 SetVisibleCore 恒 false），它每次 4 个 ProgID 全 CO_E_CLASSSTRING、表格实例 0。怀疑跟「STA 公寓 + 157 静默（窗口永远不显示）」有关，不是位数。",
+  "待主脑": [
+    "① 不是位数：建议主脑重点查「WinForms STA + SetVisibleCore 恒 false 的静默模式」对 COM(GetActiveObject) 的影响——157 之前（有窗口）的 146 版能连上，157 静默版连不上，这是最可疑的差别。",
+    "② 收件线 9772 从 16:43 起每分钟退件重试到现在（6 小时+），收件夹已堆 6 件（0656~0661）没进台账。要不要先关掉它别空转？"
+  ],
+  "红线": "没改代码（build.ps1 没动）、没往台账写测试行、没进内网、没发飞书、没碰剪贴板 18088、没重启平台、没自己起收件线。"
+}
