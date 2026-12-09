@@ -2,7 +2,7 @@
   "任务号": "152-收件线重启后验证",
   "执行方": "DSH（git 通道命令行会话）",
   "执行时间": "2026-12-09 15:26~15:40",
-  "结论": "不能。平台已经用上新 server.js（startedAt 15:24:49 晚于 server.js mtime 15:16:36），但 bin\\收件模式.lnk 没出现、没有 --inbox 进程、心跳还停在 14:53:36；0655/0657/0658 三件都还在待处理，只读查台账都没有。根因是 fillerEnsure 用 spawn(..., {detached:true}) 起 PowerShell：本机用平台自己的 node 复现，detached:true 时 PowerShell 退出码 0 但命令根本没执行（建 lnk/写标记都不生效），去掉 detached 同一条命令就生成。",
+  "结论": "不能。平台已经用上新 server.js（startedAt 15:24:49 晚于 server.js mtime 15:16:36），但 bin\\收件模式.lnk 没出现、没有 --inbox 进程、心跳还停在 14:53:36；0655/0657/0658 三件都还在待处理，只读查台账都没有。根因（本机复现，最可能）是 fillerEnsure 用 spawn(..., {detached:true}) 起 PowerShell：本机用平台自己的 node 复现，detached:true 时 PowerShell 退出码 0 但命令根本没执行（建 lnk/写标记都不生效），去掉 detached 同一条命令就生成。",
   "T1_现场": {
     "平台": "pid 35724，startedAt 2026-12-09 15:24:49，server.js mtime 2026-12-09 15:16:36 → 平台已是新代码；父链 node 35724 ← cmd 8124 ← git 通道 powershell 17296。",
     "收件模式lnk": "不存在（bin\\收件模式.lnk 没有）。",
@@ -23,7 +23,7 @@
   "根因复现": {
     "代码": "server.js fillerEnsure: spawn('powershell', ['-NoProfile','-ExecutionPolicy','Bypass','-EncodedCommand', base64], { detached: true, stdio: 'ignore', windowsHide: true })。",
     "实验": "用平台自己的 程序\\node.exe 跑同一段 -EncodedCommand：detached:true + stdio:'ignore' → 退出码 0、lnk 不生成；detached:true + pipe → 退出码 0、lnk 不生成；detached:false + ignore → 退出码 0、lnk 生成。再简化成 Set-Content 写标记文件，detached:true 连标记都不写，detached:false 正常写。",
-    "结论": "不是 -EncodedCommand 的引号问题（149 已修），是 detached:true 让 PowerShell 起了但没执行命令。平台看门狗每分钟都在“拉”，实际什么都没做；所以 lnk、--inbox、心跳都没有。"
+    "结论": "不是 -EncodedCommand 的引号问题（149 已修），是 detached:true 让 PowerShell 起了但没执行命令。平台看门狗每分钟都在“拉”，实际什么都没做；所以 lnk、--inbox、心跳都没有。注：这次复现是在本会话（受限令牌）用平台自己的 node 跑的；平台是正常令牌，但同一段 spawn 参数在同一台机器上复现失败，建议主脑去掉 detached 后重启验证。"
   },
   "待主脑": [
     "① server.js fillerEnsure 去掉 detached:true（保留 windowsHide:true 和 child.unref() 即可），或改成直接 spawn 收件 exe / 用 cmd start；改完让平台下次重启生效。",
