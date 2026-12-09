@@ -1,0 +1,33 @@
+{
+  "任务号": "150",
+  "下发方": "Claude",
+  "执行方": "DSH",
+  "目标": "用户 12-09 重新规定运行模式：主脑决策改代码出方案 → git → DSH 执行、反馈 → git → 主脑，循环；git→主脑已经自动（越南电脑 relay 叫醒主脑），现在要 git→DSH 也自动，而且走命令行、不经平台、不经图形界面（平台不稳，148/149 就因为平台转单卡了 2 个多小时没人做）。旧流程规则主脑已删，新规则在 AGENTS.md「工作流程」，git 通道的做法写在 工具\\git通道\\说明.md「run-dsh-task.ps1（150）」。这张单：照说明写 run-dsh-task.ps1、改 git-channel.ps1 第②步改调它、装好、实测一张。",
+  "先做": "git pull --rebase；先读 AGENTS.md「工作流程」和 工具\\git通道\\说明.md。起 DSH 的参数、环境变量照抄 server.js 的 findDshCommand / spawnDshChild，不要猜。不改业务规则、不进内网、不往台账写数据。改完的脚本和说明一起 commit + push。",
+  "步骤": [
+    {
+      "编号": "T1",
+      "名称": "写 run-dsh-task.ps1",
+      "做法": "按 说明.md 写 工具\\git通道\\run-dsh-task.ps1（UTF-8 带 BOM、CRLF）：参数 -TaskName <任务单文件名>；拼提示词；读 数据\\settings.json 的 key；起 DeepSeek Harness.exe（参数、环境变量照 spawnDshChild），提示词从标准输入写入后关掉输入；逐行读 JSON 写 数据\\git通道-DSH\\<单号>.log（final/text 全文，tool_call/tool_result/error 截 300 字）；30 分钟超时杀进程树；结束后看 与Claude\\反馈单\\ 有没有这个单号开头的文件，没有就再起一次（提示词加「必须写反馈单并 push」），还没有就日志记「要人看」。输出最后一行 RESULT=ok/nofeedback/timeout/error。",
+      "产出": "脚本"
+    },
+    {
+      "编号": "T2",
+      "名称": "改 git-channel.ps1 第②步",
+      "做法": "把「POST 平台 /api/dsh/inbox」那段换成：有锁就跳过；没锁就写锁（数据\\git通道-DSH.lock，pid+时间，超过 35 分钟的旧锁清掉），对最早一张没做过的任务单 Start-Process powershell 跑 run-dsh-task.ps1（隐藏窗口、不等它），在 handled 里记上，跑完由 run-dsh-task.ps1 自己删锁。平台开着时，结束后调平台现有的飞书一句话通知（找 server.js 里 git 通道任务单结束时发「【本机】…」的那段用的接口；没有现成接口就先不发，写进反馈单）。其余（拉取、补推、server.js 改过空闲重启平台）不动。",
+      "产出": "git-channel.ps1 改动"
+    },
+    {
+      "编号": "T3",
+      "名称": "装好并实测",
+      "做法": "计划任务 claims-git-channel 不用重注册（调的还是 git-channel.vbs）。实测：把 数据\\git通道.json 的 handled 里去掉 148（148 是平台转单卡住没做的那张），等下一分钟 git 通道用命令行起 DSH 做 148；看 数据\\git通道日志.txt、数据\\git通道-DSH\\148*.log、DSH 进程的父进程是不是 git 通道起的 powershell（不是平台 node）。148 做完会自己推反馈单。149 是主脑直接改的代码，没有任务单，不用跑。",
+      "产出": "148 有没有被命令行 DSH 做完"
+    },
+    {
+      "编号": "T4",
+      "名称": "写结果并推",
+      "做法": "写 与Claude\\反馈单\\150-git通道命令行直起DSH.json（改了哪些文件、实测日志要点、DSH 父进程链；严禁 key/token、客户信息）；当前状态.md 和变更日志各加一行；commit + push（数据\\ 不进仓库）。回复第一句写：git→DSH 命令行直起通没通、148 做完没有。",
+      "产出": "反馈单 150"
+    }
+  ]
+}
