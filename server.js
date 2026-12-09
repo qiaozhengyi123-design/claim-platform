@@ -10253,7 +10253,10 @@ function relayRunOne(id) {
         const resend = gitTaskResend(taskName, msg.text);
         const tail = resend === 'resent' ? '\n（没写反馈单，平台已自动重发这张单一次）' : resend === 'gaveup' ? '\n（重发过一次仍没写反馈单，需要人看一下）' : '';
         if (resend !== 'ok') relayLogLine(`${id} ${taskName} 没写反馈单：${resend === 'resent' ? '已自动重发' : '重发过仍没有，不再重发'}`);
-        const n = notifyQiaoOnly(`【本机】${taskName || '任务单'} ${failed || resend !== 'ok' ? '没做完' : '做完了'}\n${String(reply).slice(0, 1200)}${tail}`);
+        // 143：用户要求飞书别写一大堆，只说哪张单、干了什么——取回复第一句（最多 60 字），全文看反馈单
+        const brief = (String(reply).replace(/^[⚠️\s]+/, '').replace(/\s+/g, ' ').split(/[。！？\n]/)
+          .map((x) => x.trim()).find((x) => x && !/git pull|pull --rebase|Already up to date|已是最新/i.test(x)) || '').slice(0, 60);
+        const n = notifyQiaoOnly(`【本机】${taskName || '任务单'}：${failed || resend !== 'ok' ? '没做完' : '做完了'}${brief ? '，' + brief : ''}${tail.replace(/^\n/, ' ')}`);
         relayLogLine(`${id} 飞书通知乔正一${n.ok ? '已发' : '没发出：' + n.error}`);
       }
       resolve();

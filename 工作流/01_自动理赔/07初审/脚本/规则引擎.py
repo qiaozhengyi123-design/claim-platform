@@ -583,9 +583,9 @@ def _list_copies(pages):
 
 
 def _invoices_needing_list(invs):
-    """142：要配清单的发票张数——按票号去重（没票号按金额），金额都是 0 的不算（0564 等），
+    """142/143：要配清单的发票 [(页, 票面合计或 None)]——按票号去重（没票号按金额），金额都是 0 的不算（0564 等），
     写明具体项目的（明细）和只收挂号/诊察费的小票不算（用户 12-01 口径：写明具体项目可以不要清单）。"""
-    keys = set()
+    out, keys = [], set()
     for inv in invs or []:
         if not isinstance(inv, dict):
             continue
@@ -595,8 +595,37 @@ def _invoices_needing_list(invs):
         fees = inv.get("费用构成") or {}
         if fees and all(any(w in str(k) for w in _SMALL_FEES) for k in fees):
             continue
-        keys.add(_cmp_text(inv.get("发票号码")) or amounts)
-    return len(keys)
+        key = _cmp_text(inv.get("发票号码")) or amounts
+        if key in keys:
+            continue
+        keys.add(key)
+        out.append((_cmp_text(inv.get("来源图片")).replace(".jpg", "") or "发票", amounts[0] or None))
+    return out
+
+
+def _unmatched_invoices(need, totals):
+    """143：发票票面合计和清单合计逐张对（差 0.5 元或 0.5% 内算对上，一份清单只对一张）；
+    剩下没对上的，几张加起来等于某份清单合计的也算对上（一份汇总清单/发票明细清单对多张，0595/0626 汇总表）。
+    没读到票面合计的发票没法对，不算没对上。"""
+    tol = lambda v: max(0.5, v * 0.005)
+    used, left = set(), []
+    for name, amt in need:
+        if amt is None:
+            continue
+        j = next((k for k, t in enumerate(totals) if k not in used and abs(amt - t) <= tol(amt)), None)
+        if j is None:
+            left.append((name, amt))
+        else:
+            used.add(j)
+    for k, t in enumerate(totals):
+        if k in used or not left or len(left) > 12:
+            continue
+        for mask in range(1, 1 << len(left)):
+            if abs(sum(left[i][1] for i in range(len(left)) if mask >> i & 1) - t) <= tol(t):
+                left = [x for i, x in enumerate(left) if not mask >> i & 1]
+                used.add(k)
+                break
+    return left
 
 
 def analyze_docs(pages):
@@ -1418,15 +1447,25 @@ def compare(payload):
     expense = payload.get("费用证据") or {}
     invs = (payload.get("发票证据") or {}).get("发票") or []
     if seen("费用清单"):
-        # 141：一张发票配一份清单（用户批 0626：有一张发票没清单却判通过；原来只看有没有清单页）。
-        # 清单页上没金额可对，先按份数比：要配清单的发票比清单份数多 → 待核，先观察准不准再改补件（142 按 141 抽查压误报）
-        copies, detail_list = _list_copies((payload.get("单据识别") or {}).get("逐页"))
+        # 141→143：一张发票配一份清单（用户批 0626：有一张发票没清单却判通过）。按金额对：清单页读出的「合计」和发票票面合计逐张对，
+        # 对不上的发票 → 待核。清单上一个合计都没读到（老案件没重新认图、或认不出）就按份数粗看，只在说明里提醒、不改判
+        # （141/142 试算按份数误报多、还会漏真缺）
+        doc_pages = (payload.get("单据识别") or {}).get("逐页") or []
+        totals = [float(t) for p in doc_pages if isinstance(p, dict) and _cmp_text(p.get("类型")) == "费用清单"
+                  for t in (p.get("清单合计") or []) if isinstance(t, (int, float))]
         need = _invoices_needing_list(invs)
-        if need > copies and not detail_list:
-            put("C-材料-清单", "费用清单", "待核", "发票 %d 张要配清单，费用清单约 %d 份（%s），可能有 %d 张发票没配清单，请对一下" % (
-                need, copies, seen_text(["费用清单"]), need - copies))
+        if totals:
+            miss = _unmatched_invoices(need, totals)
+            if miss:
+                put("C-材料-清单", "费用清单", "待核", "这几张发票找不到金额对得上的清单：%s；请看是不是没交清单" % "、".join(
+                    "%s（%.2f 元）" % m for m in miss))
+            else:
+                put("C-材料-清单", "费用清单", "通过", "每张发票都有金额对得上的清单：" + seen_text(["费用清单"]))
         else:
-            put("C-材料-清单", "费用清单", "通过", "已见（逐页识别）：" + seen_text(["费用清单"]))
+            copies, detail_list = _list_copies(doc_pages)
+            hint = ("（清单上没读到合计金额，按份数粗看可能有 %d 张发票没配清单，请扫一眼）" % (len(need) - copies)
+                    if len(need) > copies and not detail_list else "")
+            put("C-材料-清单", "费用清单", "通过", "已见（逐页识别）：" + seen_text(["费用清单"]) + hint)
     elif expense.get("清单数"):
         put("C-材料-清单", "费用清单", "通过", "已见：费用清单 %s 张" % expense.get("清单数"))
     elif image_has("费用") and not docs["页数"]:

@@ -154,6 +154,10 @@ def page_record(index, cat, lines, score, layout=None):
     if kind == "发票":
         rec.update(单据规则.invoice_fields(text))
         rec["住院"] = "住院" in text
+    elif rec["有合计行"]:
+        totals = 单据规则.list_totals(text)
+        if totals:
+            rec["清单合计"] = totals   # 143：清单按金额对发票（不是发票的页都记，续页接成清单也能用）
     elif 单据规则.hospital(text):
         rec["医院"] = 单据规则.hospital(text)   # 病历也要有医院名，才能和发票对上
     if kind in 单据规则.RECORD_TYPES:

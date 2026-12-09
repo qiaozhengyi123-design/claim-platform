@@ -115,6 +115,22 @@ def _flat(text):
 _AMT_LINE = r"[:：;；]?\n?[¥￥]?([0-9][0-9,]*\.?[0-9]{0,2})"
 
 
+def list_totals(text):
+    """143：费用清单页上每个「合计/总计」的金额（一页可能印几份清单，0498/0531），按出现顺序去重。
+    取那一行里最大的带小数金额（合计行常带数量、统筹/自付几列），这一行没有就看下一行；不读「小计」，不把日期当金额。"""
+    lines = (text or "").splitlines()
+    num = r"(?<![\d.])(\d[\d,]*\.\d{1,2})(?![\d.])"
+    out = []
+    for i, ln in enumerate(lines):
+        if not re.search(r"(?<!小)(合\s*计|总\s*计|费用总额|总\s*金\s*额)", ln):
+            continue
+        nums = re.findall(num, ln) or (re.findall(num, lines[i + 1]) if i + 1 < len(lines) else [])
+        vals = [float(x.replace(",", "")) for x in nums]
+        if vals and max(vals) > 0 and max(vals) not in out:
+            out.append(max(vals))
+    return out
+
+
 def invoice_amounts(text):
     s = "\n".join(re.sub(r"\s", "", ln) for ln in (text or "").splitlines())
     out = {}
@@ -379,6 +395,10 @@ def selftest():
         ("发票：错字标签也能抠金额", invoice_amounts(invoice) == {"现金支付": 300.0, "个人账户支付": 0.0, "统筹支付": 700.0, "自费": 0.0, "按比例自付": 120.5}),
         ("发票：号码、小写合计、医院", invoice_fields(invoice).get("发票号码") == "0012345678" and invoice_fields(invoice).get("金额合计") == 1000.0 and invoice_fields(invoice).get("医院") == "某县人民医院"),
         ("标题扫糊的发票靠字段认", classify(no_title) == "发票"),
+        ("143：清单合计取合计行金额", list_totals("项目 数量 金额\n西药 2 10.00\n合计 3 411.00") == [411.0]),
+        ("143：合计在行尾、金额在下一行；小计不算", list_totals("小计 10.00\n合计：\n411.00") == [411.0]),
+        ("143：日期不当金额", list_totals("合计 411.00 打印日期 2026.12.08") == [411.0]),
+        ("143：一页两份清单两个合计", list_totals("合计 120.50\n门诊收费清单\n合计 80.00") == [120.5, 80.0]),
         ("140：个人账户 0 后面一行是流水号，不粘成大数（139 0617）", invoice_amounts("个人账户支付：0\n2006123\n现金支付：12.00") == {"个人账户支付": 0.0, "现金支付": 12.0}),
         ("140：标签在行尾、金额在下一行仍能抠", invoice_amounts("个人账户支付：\n35.50") == {"个人账户支付": 35.5}),
         ("140：invoice_fields 也不跨行粘", invoice_fields("医疗门诊收费票据\n现金支付：12.00\n个人账户支付：0\n1234567\n统筹基金支付：5.00").get("个人账户支付") == 0.0),
