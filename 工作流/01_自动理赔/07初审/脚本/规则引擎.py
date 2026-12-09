@@ -560,20 +560,43 @@ HOSPITAL_DESIGNATED = ("人民", "附属", "附院", "妇幼", "中医", "正骨
 HOSPITAL_BASIC = ("卫生所", "卫生室", "卫生院", "卫生服务中心", "服务站", "诊所", "门诊部", "疾控")
 
 
+_SMALL_FEES = ("挂号费", "诊察费", "诊查费", "一般诊疗费")   # 142：票面只收这些的小票，项目本身就写明了，不用另配清单（141 DSH 抽查 0536）
+
+
 def _list_copies(pages):
-    """141：费用清单有几份。带「第X页/共Y页」（Y>1）的按（医院, 共Y页）算一份；没页码的，带合计行的页各算一份
-    （多页清单只有最后一页有合计），一页合计都没有就整体算 1 份。宁可多算清单份数，少误报。"""
-    groups, loose, loose_total = set(), 0, 0
+    """141/142：费用清单有几份、有没有「发票明细清单」。宁可多算清单份数，少误报（141 DSH 抽查 6 件 4 件误报）：
+    带「第X页/共Y页」（Y>1）的：第 1 页的个数和（医院, 共Y页）组数取大的（同院几份都是「共2页」也不并成 1 份，0519）；
+    没页码的每页算 1 份（门诊清单多是一页一份，合计行常认不出，0571/0627）；
+    标题有「发票明细」的是按结算时间列多张发票的明细，一份对多张（0595）。"""
+    starts, groups, loose, detail = 0, set(), 0, False
     for p in pages or []:
         if not isinstance(p, dict) or _cmp_text(p.get("类型")) != "费用清单":
             continue
+        detail = detail or "发票明细" in _cmp_text(p.get("标题"))
         m = re.search(r"第\s*(\d+)\s*页.*?共\s*(\d+)\s*页", _cmp_text(p.get("页码")))
         if m and int(m.group(2)) > 1:
             groups.add((_cmp_text(p.get("医院")), m.group(2)))
+            starts += m.group(1) == "1"
         else:
             loose += 1
-            loose_total += bool(p.get("有合计行"))
-    return len(groups) + (loose_total or (1 if loose else 0))
+    return max(starts, len(groups)) + loose, detail
+
+
+def _invoices_needing_list(invs):
+    """142：要配清单的发票张数——按票号去重（没票号按金额），金额都是 0 的不算（0564 等），
+    写明具体项目的（明细）和只收挂号/诊察费的小票不算（用户 12-01 口径：写明具体项目可以不要清单）。"""
+    keys = set()
+    for inv in invs or []:
+        if not isinstance(inv, dict):
+            continue
+        amounts = tuple(_invoice_amount(inv.get(k)) for k in ("金额合计", "现金支付", "个人账户支付"))
+        if not any(amounts) or inv.get("明细"):
+            continue
+        fees = inv.get("费用构成") or {}
+        if fees and all(any(w in str(k) for w in _SMALL_FEES) for k in fees):
+            continue
+        keys.add(_cmp_text(inv.get("发票号码")) or amounts)
+    return len(keys)
 
 
 def analyze_docs(pages):
@@ -1396,10 +1419,10 @@ def compare(payload):
     invs = (payload.get("发票证据") or {}).get("发票") or []
     if seen("费用清单"):
         # 141：一张发票配一份清单（用户批 0626：有一张发票没清单却判通过；原来只看有没有清单页）。
-        # 清单页上没金额可对，先按份数比：要配清单的发票（去重后、不含已写明具体项目的）比清单份数多 → 待核，先观察准不准再改补件
-        copies = _list_copies((payload.get("单据识别") or {}).get("逐页"))
-        need = (invoice_analysis.get("去重后张数", 0) if invoice_analysis else 0) - sum(1 for inv in invs if isinstance(inv, dict) and inv.get("明细"))
-        if need > copies:
+        # 清单页上没金额可对，先按份数比：要配清单的发票比清单份数多 → 待核，先观察准不准再改补件（142 按 141 抽查压误报）
+        copies, detail_list = _list_copies((payload.get("单据识别") or {}).get("逐页"))
+        need = _invoices_needing_list(invs)
+        if need > copies and not detail_list:
             put("C-材料-清单", "费用清单", "待核", "发票 %d 张要配清单，费用清单约 %d 份（%s），可能有 %d 张发票没配清单，请对一下" % (
                 need, copies, seen_text(["费用清单"]), need - copies))
         else:
