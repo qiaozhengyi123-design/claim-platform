@@ -1,0 +1,31 @@
+{
+  "任务号": "157-收件线后台静默重编译",
+  "执行方": "DSH（桌面会话）",
+  "执行时间": "2026-12-09 16:26~16:47",
+  "结论": "崩溃修好了、后台静默生效了（没窗口、不进任务栏、心跳在跳），但**还是连不上表格**（四个 ProgID 全 CO_E_CLASSSTRING、表格实例 0），这次是桌面正常资源管理器起的（父进程 4808），不是 COM 上下文的事。比 156 判断的「平台受限」更深，得主脑查。",
+  "T1_重编译": {
+    "第一次": "按 157 原码编译：56832 字节、MD5 3D919BFE795083899E28527F0D2C7F91；用户双击 → 一启动就崩（Windows 事件 16:39:04、16:39:19 两次 Application Error：CaseClipboardAssistant.exe 崩在 clr.dll，异常 0xc0000005，偏移 0x70cc0），没有「程序启动（收件模式）」日志。",
+    "定位与修": "崩在构造函数 157 新加的 `IntPtr unused = this.Handle;`（提前建窗口句柄），真机一访问就 0xc0000005。去掉这一行（句柄交给 Application.Run 建，SetVisibleCore 恒 false 照样静默），留了注释；其余 157 改动没动。备份 MainForm.cs.bak-157。",
+    "第二次": "去掉崩溃行后编译：56832 字节、MD5 79A3FFCC7149080BCE0819B3495CA9B4、16:41:12。"
+  },
+  "T2_用户双击": "两次：① 先点了聊天里的文件链接 → Windows 用 COM 起了 explorer（18868，/factory,... -Embedding，父 svchost），收件线 32532 挂在它下面，连不上；我关掉并建了桌面快捷方式。② 双击桌面快捷方式 → 收件线 9772，父进程 4808（正常资源管理器），16:43:56 起。",
+  "T3_验证": {
+    "①--inbox进程": "有，pid 9772，父 4808（explorer）。",
+    "②无窗口": "对。MainWindowHandle=0，进程 Responding=True，内存 45MB。",
+    "③心跳": "每 30 秒更新（16:43:57、16:45:57 都在跳）。",
+    "④连表格": "**失败**。16:44:01、16:45:06 日志：Excel.Application/Ket.Application/ET.Application/WPS.Application 四个全 CO_E_CLASSSTRING 0x800401F3「无效的类字符串」，「表格程序实例数量：0」→ WorkbookNotFoundException。",
+    "⑤进台账": "0655 已挪到 已处理（20261209-164310-…0655）但台账没有（疑似丢件，要人工补登）；0656/0657/0658 还在收件夹，每 30 秒取出重试 4 次失败后退回。"
+  },
+  "对照": {
+    "注册表": "HKCR\\Excel.Application\\CLSID = {00024500-…} 在；HKCU\\Software\\Classes\\Excel.Application\\CLSID 也在；Wow6432Node 没有。",
+    "本 DSH 会话": "64 位 pwsh，GetActiveObject('Excel.Application') 和 ('Ket.Application') 都连上、各读到 2 个工作簿（新系统理赔登记.xlsx、工作簿1）。",
+    "剪贴板那份 18088": "146 版 exe（56320，工具包），父 4808，15:24 首次连表格就「找到 Excel.Application 实例、实例数=1」、写成功；16:04/16:12 也写成功（走缓存连接）。",
+    "代码差异": "git diff 从 146(cf00402) 到现在 MainForm.cs，COM 相关行（GetActiveObject/ProgId/FindSpreadsheet）没变。"
+  },
+  "待主脑": [
+    "① 收件线（--inbox）在正常 explorer 上下文里、注册表明明有 Excel.Application 的情况下，GetActiveObject 仍报 CO_E_CLASSSTRING；同一台机器、同一用户、同 64 位，DSH 会话和剪贴板 18088 都能连。怀疑跟 --inbox 模式的进程/线程 COM 初始化、或 148/157 这版编译出来的 exe 有关，得主脑查（不是平台受限、也不是 WPS 文字/表格能解释的）。",
+    "② 0655 进了 已处理 但台账没有，要人工补登（148 的「写失败退回收件夹」这次没生效在这件上？）。",
+    "③ 我保留了一条「去掉崩溃行」的源码改动和 MainForm.cs.bak-157，请主脑确认；如果主脑自己有别的静默写法，以主脑为准。"
+  ],
+  "红线": "没往台账写测试行、没进内网、没发飞书、没碰剪贴板 18088；只重编译 + 去掉一行崩溃代码 + 建了一个桌面快捷方式。"
+}

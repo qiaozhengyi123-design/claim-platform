@@ -76,7 +76,7 @@ namespace CaseClipboardAssistant
 				this.Text += "（平台收件专用）";
 				// 157：收件模式后台静默跑（用户 12-09：跟自动初审一样不弹到前台）——不显示窗口、不进任务栏；先建好窗口句柄，定时器和单实例唤醒照常
 				this.ShowInTaskbar = false;
-				IntPtr unused = this.Handle;
+				// 157修（DSH 12-09）：原 `IntPtr unused = this.Handle;` 在真机一启动就 0xc0000005 崩（clr.dll），去掉；句柄交给 Application.Run 建，SetVisibleCore 恒 false 照样静默
 			}
 			this.Log(string.Concat(new string[] { (inboxMode ? "程序启动（收件模式）。" : "程序启动（剪贴板模式）。") + "workbookName=", this.workbookName, " workbookPath=", this.workbookPath, " sheetName=", this.sheetName }));
 			if (!inboxMode)
