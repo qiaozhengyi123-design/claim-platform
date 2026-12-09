@@ -9294,7 +9294,7 @@ function fillerConfig() {
   cfg.exePath = path.join(ROOT, '工具', '外部工具', '自动填表', 'src', 'CaseClipboardAssistant', 'bin', FILLER_EXE_NAME);
   return cfg;
 }
-const fillerState = { error: '', startedAt: 0, stuckAlerted: '', downAlerted: false, restarts: 0 };
+const fillerState = { error: '', startedAt: 0, stuckAlerted: '', downAlerted: false, restarts: 0, tries: 0 };
 // 146：收件模式每 30 秒写一次心跳；2 分钟没心跳 = 没在跑或卡死（12-08 16:23 起收件线卡住、进程还在，tasklist 看不出来）
 function fillerHeartbeatAge() {
   try { return Date.now() - fs.statSync(path.join(path.dirname(fillerConfig().exePath), 'inbox-heartbeat.txt')).mtimeMs; } catch (e) { return Infinity; }
@@ -9303,19 +9303,22 @@ function fillerRunning() {
   return process.platform === 'win32' && fillerHeartbeatAge() < 2 * 60000;
 }
 function fillerEnsure() {
-  if (process.platform !== 'win32' || fillerRunning()) { fillerState.error = ''; return; }
+  if (process.platform !== 'win32' || fillerRunning()) { fillerState.error = ''; fillerState.tries = 0; return; }
   const cfg = fillerConfig();
   if (!fs.existsSync(cfg.exePath)) { fillerState.error = '找不到填表程序：' + cfg.exePath; return; }
   if (Date.now() - fillerState.startedAt < 90000) return;   // 刚拉过，等它起来写心跳
+  // 154：连拉 3 次没心跳就停（153 拉 explorer 一直失败、弹窗循环），飞书一次让用户双击 bin\收件模式.lnk；心跳一回来自动清零
+  if (fillerState.tries >= 3) { fillerState.error = '收件线连拉 3 次没起来，已停止自动拉起，请双击 bin\\收件模式.lnk'; return; }
+  fillerState.tries++;
   fillerState.startedAt = Date.now();
   const q = (x) => "'" + String(x).replace(/'/g, "''") + "'";
   // 没心跳：先关掉卡死的收件那份（只关带 --inbox 的，桌面手动那份不碰），再拉起收件模式。
-  // 147：经快捷方式交给 explorer（Windows 桌面）去开——平台若是在受限环境里起的，直接 Start-Process 的子进程也受限、
-  // 连不上用户开着的 WPS（12-09 11:41 收件线报 CO_E_CLASSSTRING、表格实例数 0）；explorer 开的跟用户双击一样
+  // 147 曾改成经 explorer 开（怕平台在受限环境里起、子进程连不上 WPS）；154 撤回：平台现在由 git 通道计划任务（用户身份）或用户双击起，
+  // 直接起的收件线跟它同权限；12-09 连不上 WPS 的那几份是 DSH 会话里起的。平台千万别让 DSH 起
   const lnk = path.join(path.dirname(cfg.exePath), '收件模式.lnk');
   const ps = `Get-CimInstance Win32_Process -Filter "Name='${FILLER_EXE_NAME}'" | Where-Object { $_.CommandLine -like '*--inbox*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }; ` +
     `$s = (New-Object -ComObject WScript.Shell).CreateShortcut(${q(lnk)}); $s.TargetPath = ${q(cfg.exePath)}; $s.Arguments = '--inbox'; $s.WorkingDirectory = ${q(path.dirname(cfg.exePath))}; $s.WindowStyle = 7; $s.Save(); ` +
-    `Start-Sleep -Seconds 1; Start-Process -FilePath explorer.exe -ArgumentList ${q('"' + lnk + '"')}`;
+    `Start-Process -FilePath ${q(cfg.exePath)} -ArgumentList '--inbox' -WorkingDirectory ${q(path.dirname(cfg.exePath))}`;   // 154：不再经 explorer（计划任务起的平台拉 explorer 报 0xc0000142 循环弹窗），直接起；lnk 留给用户手动双击
   // 149：node 在 Windows 上传参会把脚本里的双引号转义坏，-Command 跑了个空（146 实测看门狗 228 秒没动作）→ 改 -EncodedCommand（UTF-16LE base64）
   // 153：去掉 detached（152 本机复现：detached 时 PowerShell 退出码 0 但命令根本没执行），跑完把结果记进 数据\填表看门狗日志.txt，失败看得见
   require('child_process').execFile('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', Buffer.from(ps, 'utf16le').toString('base64')],
