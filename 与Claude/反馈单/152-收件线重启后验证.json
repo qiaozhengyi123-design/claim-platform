@@ -1,0 +1,35 @@
+{
+  "任务号": "152-收件线重启后验证",
+  "执行方": "DSH（git 通道命令行会话）",
+  "执行时间": "2026-12-09 15:26~15:40",
+  "结论": "不能。平台已经用上新 server.js（startedAt 15:24:49 晚于 server.js mtime 15:16:36），但 bin\\收件模式.lnk 没出现、没有 --inbox 进程、心跳还停在 14:53:36；0655/0657/0658 三件都还在待处理，只读查台账都没有。根因是 fillerEnsure 用 spawn(..., {detached:true}) 起 PowerShell：本机用平台自己的 node 复现，detached:true 时 PowerShell 退出码 0 但命令根本没执行（建 lnk/写标记都不生效），去掉 detached 同一条命令就生成。",
+  "T1_现场": {
+    "平台": "pid 35724，startedAt 2026-12-09 15:24:49，server.js mtime 2026-12-09 15:16:36 → 平台已是新代码；父链 node 35724 ← cmd 8124 ← git 通道 powershell 17296。",
+    "收件模式lnk": "不存在（bin\\收件模式.lnk 没有）。",
+    "inbox进程": "没有带 --inbox 的 CaseClipboardAssistant。只有桌面那份剪贴板模式 18088（父进程 explorer 4808，命令行无参数，15:24:07 起，桌面 工具包 那份），不是收件线。",
+    "心跳": "bin\\inbox-heartbeat.txt 还是 2026-12-09T14:53:36，重启后没更新。",
+    "日志": "bin\\diagnostic-log-inbox.txt 最后一行还是 14:53:58「程序关闭。」；重启后没有新记录，没有新的 CO_E_CLASSSTRING、没有「表格程序实例数量」、没有「已退回收件夹」。"
+  },
+  "T2_台账": {
+    "待处理": ["0655（13:55:05）", "0657（15:07:07）", "0658（15:07:07）"],
+    "只读查台账": "把 新系统理赔登记.xlsx 复制到 数据\\临时\\152\\，openpyxl 只读 立案台账（表头第 2 行、立案号第 1 列，扫 4782 行）：0655/0657/0658 都没有（NO）。",
+    "逐件": {
+      "0655": "没写进；收件线没起，一直在待处理（不是重试）",
+      "0657": "没写进；同上",
+      "0658": "没写进；同上"
+    },
+    "已处理": "最新还是 20261209-115622-…0654（11:56:21），重启后没有新文件；所以不是写失败退回，是收件线根本没跑。"
+  },
+  "根因复现": {
+    "代码": "server.js fillerEnsure: spawn('powershell', ['-NoProfile','-ExecutionPolicy','Bypass','-EncodedCommand', base64], { detached: true, stdio: 'ignore', windowsHide: true })。",
+    "实验": "用平台自己的 程序\\node.exe 跑同一段 -EncodedCommand：detached:true + stdio:'ignore' → 退出码 0、lnk 不生成；detached:true + pipe → 退出码 0、lnk 不生成；detached:false + ignore → 退出码 0、lnk 生成。再简化成 Set-Content 写标记文件，detached:true 连标记都不写，detached:false 正常写。",
+    "结论": "不是 -EncodedCommand 的引号问题（149 已修），是 detached:true 让 PowerShell 起了但没执行命令。平台看门狗每分钟都在“拉”，实际什么都没做；所以 lnk、--inbox、心跳都没有。"
+  },
+  "待主脑": [
+    "① server.js fillerEnsure 去掉 detached:true（保留 windowsHide:true 和 child.unref() 即可），或改成直接 spawn 收件 exe / 用 cmd start；改完让平台下次重启生效。",
+    "② 现在没有 lnk 可点，收件线只能等修好；0655/0657/0658 还在收件夹，修好后会补登。0646 已在台账第 5433 行。",
+    "③ 建议给 fillerEnsure 的 child 加 error/close 日志（现在 catch 掉了，失败看不出来），否则下次还只能靠 lnk/心跳倒推。"
+  ],
+  "红线": "只读：没改代码、没往台账写测试行、没进内网、没发飞书、没手动起 CaseClipboardAssistant、没重启平台；仓库只提交反馈单/当前状态/变更日志。",
+  "备注": "台账原文件 15:24:11 有过改动（不是收件线：收件线没进程、已处理没新文件），三件待处理仍查不到；剪贴板模式 18088 是用户/资源管理器起的，没动它。"
+}
