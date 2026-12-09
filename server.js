@@ -9317,8 +9317,13 @@ function fillerEnsure() {
     `$s = (New-Object -ComObject WScript.Shell).CreateShortcut(${q(lnk)}); $s.TargetPath = ${q(cfg.exePath)}; $s.Arguments = '--inbox'; $s.WorkingDirectory = ${q(path.dirname(cfg.exePath))}; $s.WindowStyle = 7; $s.Save(); ` +
     `Start-Sleep -Seconds 1; Start-Process -FilePath explorer.exe -ArgumentList ${q('"' + lnk + '"')}`;
   // 149：node 在 Windows 上传参会把脚本里的双引号转义坏，-Command 跑了个空（146 实测看门狗 228 秒没动作）→ 改 -EncodedCommand（UTF-16LE base64）
-  const child = require('child_process').spawn('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', Buffer.from(ps, 'utf16le').toString('base64')], { detached: true, stdio: 'ignore', windowsHide: true });
-  child.unref();
+  // 153：去掉 detached（152 本机复现：detached 时 PowerShell 退出码 0 但命令根本没执行），跑完把结果记进 数据\填表看门狗日志.txt，失败看得见
+  require('child_process').execFile('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', Buffer.from(ps, 'utf16le').toString('base64')],
+    { windowsHide: true, timeout: 60000, encoding: 'utf8' }, (err, out, errOut) => {
+      const msg = String(errOut || '').trim() || String(out || '').trim() || (err ? String(err.message || err) : '');
+      try { fs.appendFileSync(path.join(DATA, '填表看门狗日志.txt'), `${nowIso()} 拉收件线：${err ? '失败' : '跑完'}，lnk${fs.existsSync(lnk) ? '有' : '没有'}${msg ? '；' + msg.slice(-300) : ''}\r\n`); } catch (e) {}
+      if (err) fillerState.error = '拉起收件线失败：' + msg.slice(-200);
+    });
   fillerState.restarts++;
   fillerState.error = '';
 }
@@ -9608,9 +9613,19 @@ function chushenImageText(d, caseNo, file) {
 // 每件两步：①影像识别.py --redo 用本机已存图片重认（不联网、不碰内网）②本地重算。后台排队一件件来，不卡平台。
 const REREVIEW_FILE = path.join(DATA, '批注对照.json');
 const rereview = { running: false, queue: [], current: '', done: 0, total: 0, startedAt: '', mode: 'full', errors: [] };
+// 152：队列存盘——平台一重启（git 通道见 server.js 更新就重启）内存队列就没了，145 排的 9 件只跑完 1 件。起来 1 分钟后接着跑（正在跑那件从头来）
+const REREVIEW_QUEUE_FILE = path.join(DATA, '重审队列.json');
+function rereviewPersist() {
+  try { writeJson(REREVIEW_QUEUE_FILE, { mode: rereview.mode, cases: rereview.running ? [rereview.current, ...rereview.queue].filter(Boolean) : [] }); } catch (e) {}
+}
+setTimeout(() => {
+  const q = readJson(REREVIEW_QUEUE_FILE, {});
+  if (Array.isArray(q.cases) && q.cases.length) rereviewStart(q.cases, q.mode);
+}, 60000);
 function rereviewStart(cases, mode) {
   const add = cases.filter((c) => c && !rereview.queue.includes(c) && c !== rereview.current);
   rereview.queue.push(...add);
+  rereviewPersist();
   if (!rereview.running) {
     Object.assign(rereview, { running: true, done: 0, total: rereview.queue.length, startedAt: nowIso(), mode: mode === 'quick' ? 'quick' : 'full', errors: [] });
     rereviewLoop();
@@ -9621,6 +9636,7 @@ async function rereviewLoop() {
   while (rereview.queue.length) {
     const caseNo = rereview.queue.shift();
     rereview.current = caseNo;
+    rereviewPersist();
     const d = chushenCaseDirs().find((x) => x.caseNo === caseNo);
     try {
       if (!d) throw new Error('找不到案件目录');
@@ -9646,6 +9662,7 @@ async function rereviewLoop() {
   }
   rereview.running = false;
   rereview.current = '';
+  rereviewPersist();
   rereviewExport();
   const sum = rereviewSummary();
   feishuToSelf(`🔁 重审完了 ${rereview.done} 件：你标过的规则 ${sum.rulesFixed}/${sum.rules} 条现在对了，你改过的图 ${sum.imgsFixed}/${sum.imgs} 张现在认对了。` + (rereview.errors.length ? `${rereview.errors.length} 件出了问题。` : '') + '详细在工作台「自动初审」→「批注对照」。');

@@ -593,8 +593,8 @@ def _invoices_needing_list(invs):
         if not any(amounts) or inv.get("明细"):
             continue
         fees = inv.get("费用构成") or {}
-        if fees and all(any(w in str(k) for w in _SMALL_FEES) for k in fees):
-            continue
+        if (fees and all(any(w in str(k) for w in _SMALL_FEES) for k in fees)) or (not fees and inv.get("只收诊费")):
+            continue   # 152：费用构成没抠到、但票面只有诊察/挂号费的也免（0626）
         key = _cmp_text(inv.get("发票号码")) or amounts
         if key in keys:
             continue

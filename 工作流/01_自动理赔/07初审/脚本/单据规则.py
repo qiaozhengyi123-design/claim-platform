@@ -120,12 +120,17 @@ def list_totals(text):
     取那一行里最大的带小数金额（合计行常带数量、统筹/自付几列），这一行没有就看下一行；不读「小计」，不把日期当金额。"""
     lines = (text or "").splitlines()
     num = r"(?<![\d.])(\d[\d,]*\.\d{1,2})(?![\d.])"
+    # 152：OCR 把合计和右边一列粘成一串（「合计：1234.5678.90」，0626），取开头那个数到两位小数（对发票有 0.5 元容差）；
+    # 中段要 3 位以上，日期「2026.12.08」不算
+    glued = r"(?<![\d.])(\d[\d,]*)\.(\d{3,})\.\d{1,2}(?![\d.])"
     out = []
     for i, ln in enumerate(lines):
         if not re.search(r"(?<!小)(合\s*计|总\s*计|费用总额|总\s*金\s*额)", ln):
             continue
-        nums = re.findall(num, ln) or (re.findall(num, lines[i + 1]) if i + 1 < len(lines) else [])
-        vals = [float(x.replace(",", "")) for x in nums]
+        vals = [float(x.replace(",", "")) for x in re.findall(num, ln)] + \
+               [float(a.replace(",", "") + "." + b[:2]) for a, b in re.findall(glued, ln)]
+        if not vals and i + 1 < len(lines):
+            vals = [float(x.replace(",", "")) for x in re.findall(num, lines[i + 1])]
         if vals and max(vals) > 0 and max(vals) not in out:
             out.append(max(vals))
     return out
@@ -211,6 +216,9 @@ def _looks_like_list(s):
 FEE_ITEMS = ("西药费", "中成药费", "中药饮片", "中草药费", "检查费", "化验费", "治疗费", "手术费", "床位费",
              "护理费", "诊察费", "一般诊疗费", "挂号费", "卫生材料费", "材料费", "放射费", "输血费", "输氧费", "麻醉费",
              "其他费", "其他门急诊收费", "其他住院费用")
+
+
+SMALL_FEES = ("挂号费", "诊察费", "诊查费", "一般诊疗费")   # 只收这些的小票不用配清单（142）
 
 
 # 用户 2026-12-01：发票备注写明了具体项目（如西药费备注「狂犬疫苗」）可以不要清单；只写医药费/检查费这类大类必须要清单
@@ -313,6 +321,8 @@ def invoice_fields(text):
     items = fee_items(text)
     if items:
         out["费用构成"] = items
+    elif any(w in s for w in SMALL_FEES) and not any(k in s for k in FEE_ITEMS if k not in SMALL_FEES):
+        out["只收诊费"] = True   # 152：诊察费后面隔「1/项」金额抠不到（0626 单据-02/04），费用构成空就靠这个免清单
     detail = specific_items(text)
     if detail:
         out["明细"] = detail
@@ -398,6 +408,9 @@ def selftest():
         ("143：清单合计取合计行金额", list_totals("项目 数量 金额\n西药 2 10.00\n合计 3 411.00") == [411.0]),
         ("143：合计在行尾、金额在下一行；小计不算", list_totals("小计 10.00\n合计：\n411.00") == [411.0]),
         ("143：日期不当金额", list_totals("合计 411.00 打印日期 2026.12.08") == [411.0]),
+        ("152：合计和右列粘成一串取开头那个（0626）", list_totals("合计：1234.5678.90\n678.90\n12345") == [1234.56]),
+        ("152：没项目金额的诊察费小票标只收诊费（0626）", invoice_fields("医疗门诊收费票据\n项目名称\n诊察费\n1/项\n金额\n15.00\n(小写)15.00").get("只收诊费") is True),
+        ("152：有检查费的不标只收诊费", "只收诊费" not in invoice_fields("项目名称\n诊察费\n1/项\n检查费\n1/项\n(小写)75.00")),
         ("143：一页两份清单两个合计", list_totals("合计 120.50\n门诊收费清单\n合计 80.00") == [120.5, 80.0]),
         ("140：个人账户 0 后面一行是流水号，不粘成大数（139 0617）", invoice_amounts("个人账户支付：0\n2006123\n现金支付：12.00") == {"个人账户支付": 0.0, "现金支付": 12.0}),
         ("140：标签在行尾、金额在下一行仍能抠", invoice_amounts("个人账户支付：\n35.50") == {"个人账户支付": 35.5}),
