@@ -15,7 +15,7 @@
 主脑（云端 Claude，也叫 CC）：做决策、改代码、出方案、下任务单
         │ git（主脑写进越南电脑仓库，zhunao-relay 推送）
         ▼
-DSH（公司电脑 DeepSeek Harness，命令行激活用户指定的那个对话）：按任务单执行、写反馈单、commit + push
+DSH（公司电脑 DeepSeek Harness，用户指定的那个桌面对话）：按任务单执行、写反馈单、commit + push
         │ git
         ▼
 主脑：越南电脑 relay 发现 DSH 新反馈单 → 自动叫醒主脑 → 看反馈接着改 → 再下单 → 循环
@@ -23,7 +23,7 @@ DSH（公司电脑 DeepSeek Harness，命令行激活用户指定的那个对话
 
 - **两头都自动**：
   - git → 主脑：越南电脑计划任务 `zhunao-relay` 每分钟拉，发现作者 `Local Agent` 新推的 `与Claude/反馈单/`、`与Claude/问题-*`，就在主脑对话里发「看下git有没有反馈」（`工具/主脑中转/`）。
-  - git → DSH：公司电脑计划任务 `claims-git-channel` 每分钟拉，发现没做过的 `与Claude/任务单/*.json`，**直接用命令行起 DSH**（不经平台、不经图形界面），一次一张，做完再下一张（`工具/git通道/`）。平台开没开都不影响。159：命令行把任务单发进用户指定的对话（`数据\git通道-DSH会话.json` 的 `sessionId`），`auto: true` 才自动发，没开就等用户在对话里叫。
+  - git → DSH：公司电脑计划任务 `claims-git-channel` 每分钟拉，发现没做过的 `与Claude/任务单/*.json`，**直接用命令行起 DSH**（不经平台、不经图形界面），一次一张，做完再下一张（`工具/git通道/`）。平台开没开都不影响。160：用 `工具/git通道/notify-dsh.ps1` 走 DSH 桌面版本地接口，给用户指定的对话（`数据\git通道-DSH会话.json` 的 `sessionId`）追加一条「做 XX 单」，桌面版在窗口里干、用户看得见；`auto: true` 才自动发，没开就等用户在对话里叫。
 - **用户**：批注、测试验收、拍板口径。用户在平台批注后，DSH 汇总成反馈单推上来，进同一个循环。
 - **DSH 每张单一个新会话**（最多 30 分钟）：先 `git pull --rebase`；读 `CLAUDE.md` → `AGENTS.md` → `当前状态.md` 顶部 → 任务单；做完写 `与Claude/反馈单/<单号>-<名>.json`，`当前状态.md` 和 `项目总览与变更日志.md` 各加一行，自己 commit + push。
 - **分工红线**：业务规则口径、改动用户原意、拿不准的——主脑不自己定，问用户；DSH 不改业务规则，发现问题写进反馈单等主脑。

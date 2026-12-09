@@ -37,8 +37,8 @@ try {
     if (-not $git) { L '找不到 git.exe'; exit 1 }
     function G { $out = & $git -C $Root @args 2>&1; $script:gitCode = $LASTEXITCODE; return ($out | Out-String).Trim() }
 
-    $state = @{ handled = @(); restartedFor = 0; pendingSync = @(); notified = @() }
-    if (Test-Path $StateFile) { try { $j = Get-Content $StateFile -Raw -Encoding UTF8 | ConvertFrom-Json; $state.handled = @($j.handled); $state.restartedFor = [int64]$j.restartedFor; $state.pendingSync = @($j.pendingSync | Where-Object { $_ }); $state.notified = @($j.notified | Where-Object { $_ }) } catch {} }
+    $state = @{ handled = @(); restartedFor = 0; pendingSync = @(); notified = @(); sentTask = ''; sentAt = '' }
+    if (Test-Path $StateFile) { try { $j = Get-Content $StateFile -Raw -Encoding UTF8 | ConvertFrom-Json; $state.handled = @($j.handled); $state.restartedFor = [int64]$j.restartedFor; $state.pendingSync = @($j.pendingSync | Where-Object { $_ }); $state.notified = @($j.notified | Where-Object { $_ }); $state.sentTask = [string]$j.sentTask; $state.sentAt = [string]$j.sentAt } catch {} }
     function Save { $state | ConvertTo-Json -Depth 3 | Set-Content $StateFile -Encoding UTF8 }
 
     # 092：07 初审脚本在仓库里的位置和运行目录（值守/一键实际跑的是运行目录那份）
@@ -75,6 +75,13 @@ try {
         $lockAge = (Get-Date) - (Get-Item $dshLock).LastWriteTime
         if ($lockAge.TotalMinutes -lt 35) { $busy = $true }
         else { Remove-Item $dshLock -Force -ErrorAction SilentlyContinue; L '清掉超过 35 分钟的旧 DSH 锁' }
+    }
+    # 160：上一张发进 DSH 桌面对话的单还没反馈、没过 40 分钟 → 当忙（不拉不推不重启、不发下一张），免得动 DSH 手里的文件
+    if ($state.sentTask) {
+        $sn = ([string]$state.sentTask -split '-')[0]
+        $sentDone = @(Get-ChildItem $FeedDir -Filter ($sn + '-*.json') -ErrorAction SilentlyContinue).Count -gt 0
+        $sentAge = 999; try { $sentAge = ((Get-Date) - [datetime]$state.sentAt).TotalMinutes } catch {}
+        if (-not $sentDone -and $sentAge -lt 40) { $busy = $true }
     }
 
     # ① 拉 Git
@@ -142,28 +149,28 @@ try {
             }
         }
     }
-    # ② 新任务单 → 命令行激活用户指定的那个 DSH 对话去做（159，用户 12-09：用命令行激活指定的对话，不要后台看不见的）
-    #    数据\git通道-DSH会话.json 里 sessionId = 用户指定的对话、auto = true 才自动发；没开就只记一行，等用户在对话里叫
+    # ② 新任务单 → 给用户指定的那个 DSH 桌面对话发一句「做 XX」（160，用户 12-09：用命令行激活指定的对话、静默、不走图形界面）
+    #    notify-dsh.ps1（DSH 160 写）走 DSH 桌面版自己的本地接口往那个对话追加一条用户消息，桌面版在窗口里接着干、用户看得见。
+    #    数据\git通道-DSH会话.json：sessionId = 指定对话，auto = true 才发。上一张发出去的还没反馈、没过 40 分钟，就不发下一张
     $sessFile = Join-Path $Data 'git通道-DSH会话.json'
     $auto = $false; try { $auto = [bool]((Get-Content $sessFile -Raw -Encoding UTF8 | ConvertFrom-Json).auto) } catch {}
+    $notify = Join-Path $PSScriptRoot 'notify-dsh.ps1'
     $new = @(); if (-not $busy) { $new = @(Get-ChildItem $TaskDir -Filter '*.json' | Sort-Object Name | Where-Object { $state.handled -notcontains $_.Name }) }
     foreach ($t in $new) {
         $num = ($t.Name -split '-')[0]
         if (@(Get-ChildItem $FeedDir -Filter ($num + '-*.json') -ErrorAction SilentlyContinue).Count) { $state.handled += $t.Name; Save; continue }   # 已经有反馈了
-        if (-not $auto) {
+        if (-not $auto -or -not (Test-Path $notify)) {
             if (@($state.notified) -notcontains $t.Name) {
                 $state.notified = @(@($state.notified) + $t.Name); Save
-                L ('新任务单 ' + $t.Name + ' 已拉到；自动发没开（git通道-DSH会话.json 的 auto 不是 true），等用户在对话里叫')
+                L ('新任务单 ' + $t.Name + ' 已拉到；自动发没开（auto 不是 true 或没有 notify-dsh.ps1），等用户在对话里叫')
             }
-            continue
+            break
         }
-        Set-Content $dshLock ($PID.ToString() + ' ' + (Get-Date -Format 'yyyy-MM-dd HH:mm:ss')) -Encoding UTF8
-        $run = Join-Path $PSScriptRoot 'run-dsh-task.ps1'
-        $arg = '-NoProfile -ExecutionPolicy Bypass -File "' + $run + '" -TaskName "' + $t.Name + '"'
-        Start-Process -FilePath 'powershell.exe' -ArgumentList $arg -WindowStyle Hidden
-        $state.handled += $t.Name; Save
-        L ('任务单 ' + $t.Name + ' 已用命令行发进指定的 DSH 对话（跑完 run-dsh-task.ps1 自己删锁）')
-        $busy = $true
+        $r = (& powershell -NoProfile -ExecutionPolicy Bypass -File $notify -TaskName $t.Name 2>&1 | Out-String).Trim()
+        if ($LASTEXITCODE -eq 0) {
+            $state.handled += $t.Name; $state.sentTask = $t.Name; $state.sentAt = (Get-Date -Format s); Save
+            L ('任务单 ' + $t.Name + ' 已发进指定的 DSH 对话：' + $r)
+        } else { L ('任务单 ' + $t.Name + ' 发进 DSH 对话没成，下一分钟再试：' + $r) }
         break   # 一次只发一张
     }
 
