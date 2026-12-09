@@ -1,6 +1,7 @@
 ﻿# git 通道（062，083 改名）：让主脑（云端 Claude）和本机（公司电脑上的 Claude Code）通过 Git 自动来回，不用用户传话
 # 计划任务 claims-git-channel 每 1 分钟跑一次（注册脚本在同目录）。每次做四件事：
 #   ① 拉 Git：本机正在干活时不拉，免得把它手里的文件换掉
+#   （155：顺序是 ① → ④ → ⑤ → ② → ③，先重启平台/同步脚本，再起 DSH）
 #   ② 有没处理过的新任务单（与Claude\任务单\*.json）→ 发到平台「本地 Agent」，平台马上叫起本机按单执行；本机做完平台用机器人把结果发给乔正一（只发他一个人）
 #   ③ 本机有没推上去的提交 → 补推（本机提交了但推失败的情况）
 #   ④ server.js 比后台服务新、且本机空闲 → 重启后台服务让改动生效（窗口不关，刷新一下就行）
@@ -93,41 +94,7 @@ try {
         }
     }
 
-    # ② 新任务单 → 命令行起 DSH（150：不经平台，一次一张；跑完 run-dsh-task.ps1 自己删锁）
-    $new = @(); if (-not $busy) { $new = @(Get-ChildItem $TaskDir -Filter '*.json' | Sort-Object Name | Where-Object { $state.handled -notcontains $_.Name }) }
-    foreach ($t in $new) {
-        $num = ($t.Name -split '-')[0]
-        if (@(Get-ChildItem $FeedDir -Filter ($num + '-*.json') -ErrorAction SilentlyContinue).Count) { $state.handled += $t.Name; Save; continue }   # 已经有反馈了
-        # 会话没配好就不发，等用户填好 数据\git通道-DSH会话.json（sessionId + cwd）
-        $sessFile = Join-Path $Data 'git通道-DSH会话.json'
-        if (-not (Test-Path $sessFile)) { L ('DSH 会话没配好（没有 ' + $sessFile + '），任务单 ' + $t.Name + ' 等配好再发'); break }
-        Set-Content $dshLock ($PID.ToString() + ' ' + (Get-Date -Format 'yyyy-MM-dd HH:mm:ss')) -Encoding UTF8
-        $run = Join-Path $PSScriptRoot 'run-dsh-task.ps1'
-        $arg = '-NoProfile -ExecutionPolicy Bypass -File "' + $run + '" -TaskName "' + $t.Name + '"'
-        Start-Process -FilePath 'powershell.exe' -ArgumentList $arg -WindowStyle Hidden
-        $state.handled += $t.Name; Save
-        L ('任务单 ' + $t.Name + ' 已用命令行起 DSH（隐藏窗口、不等它，跑完自己删锁）')
-        $busy = $true
-        break   # 一次只发一张
-    }
-
-    # ③ 补推
-    if (-not $busy) {
-        # 085：本机写好反馈单却没能 commit（Bash 被挡之类）→ 通道替它提交；只提交这几处交接文件，别的不碰
-        $hand = @('与Claude/反馈单', '与Claude/交付快照.json', '当前状态.md', '项目总览与变更日志.md')
-        $dirty = G status --porcelain -- @hand
-        if ($gitCode -eq 0 -and $dirty) {
-            G add -- @hand | Out-Null
-            $r = G '-c' 'user.name=Local Agent' '-c' 'user.email=agent@local' 'commit' '-m' '本机反馈（git 通道代提交：本机自己没提交成）' '--' @hand
-            if ($gitCode -eq 0) { L '代提交了本机没提交的反馈' } else { L ('代提交失败：' + $r) }
-        }
-        $ahead = G rev-list --count origin/master..HEAD
-        if ($gitCode -eq 0 -and [int]$ahead -gt 0) {
-            $r = G push origin HEAD:master
-            if ($gitCode -eq 0) { L ('补推了 ' + $ahead + ' 个提交') } else { L ('补推失败：' + $r) }
-        }
-    }
-
+    # 155：④⑤ 挪到 ② 前面——先让新 server.js / 07 初审脚本生效，再起 DSH 做单（原来 ② 先起 DSH、锁住后 ④ 跳过，单子里看到的永远是上一版平台，153/154 都卡在这）
     # ④ server.js 改过 → 后台空闲时重启后台服务（只重启 node 服务，不动窗口）
     if (-not $busy -and (Up)) {
         $server = Join-Path $Root 'server.js'
@@ -175,6 +142,41 @@ try {
             }
         }
     }
+    # ② 新任务单 → 命令行起 DSH（150：不经平台，一次一张；跑完 run-dsh-task.ps1 自己删锁）
+    $new = @(); if (-not $busy) { $new = @(Get-ChildItem $TaskDir -Filter '*.json' | Sort-Object Name | Where-Object { $state.handled -notcontains $_.Name }) }
+    foreach ($t in $new) {
+        $num = ($t.Name -split '-')[0]
+        if (@(Get-ChildItem $FeedDir -Filter ($num + '-*.json') -ErrorAction SilentlyContinue).Count) { $state.handled += $t.Name; Save; continue }   # 已经有反馈了
+        # 会话没配好就不发，等用户填好 数据\git通道-DSH会话.json（sessionId + cwd）
+        $sessFile = Join-Path $Data 'git通道-DSH会话.json'
+        if (-not (Test-Path $sessFile)) { L ('DSH 会话没配好（没有 ' + $sessFile + '），任务单 ' + $t.Name + ' 等配好再发'); break }
+        Set-Content $dshLock ($PID.ToString() + ' ' + (Get-Date -Format 'yyyy-MM-dd HH:mm:ss')) -Encoding UTF8
+        $run = Join-Path $PSScriptRoot 'run-dsh-task.ps1'
+        $arg = '-NoProfile -ExecutionPolicy Bypass -File "' + $run + '" -TaskName "' + $t.Name + '"'
+        Start-Process -FilePath 'powershell.exe' -ArgumentList $arg -WindowStyle Hidden
+        $state.handled += $t.Name; Save
+        L ('任务单 ' + $t.Name + ' 已用命令行起 DSH（隐藏窗口、不等它，跑完自己删锁）')
+        $busy = $true
+        break   # 一次只发一张
+    }
+
+    # ③ 补推
+    if (-not $busy) {
+        # 085：本机写好反馈单却没能 commit（Bash 被挡之类）→ 通道替它提交；只提交这几处交接文件，别的不碰
+        $hand = @('与Claude/反馈单', '与Claude/交付快照.json', '当前状态.md', '项目总览与变更日志.md')
+        $dirty = G status --porcelain -- @hand
+        if ($gitCode -eq 0 -and $dirty) {
+            G add -- @hand | Out-Null
+            $r = G '-c' 'user.name=Local Agent' '-c' 'user.email=agent@local' 'commit' '-m' '本机反馈（git 通道代提交：本机自己没提交成）' '--' @hand
+            if ($gitCode -eq 0) { L '代提交了本机没提交的反馈' } else { L ('代提交失败：' + $r) }
+        }
+        $ahead = G rev-list --count origin/master..HEAD
+        if ($gitCode -eq 0 -and [int]$ahead -gt 0) {
+            $r = G push origin HEAD:master
+            if ($gitCode -eq 0) { L ('补推了 ' + $ahead + ' 个提交') } else { L ('补推失败：' + $r) }
+        }
+    }
+
 } catch {
     L ('出错：' + $_.Exception.Message)
 } finally {
