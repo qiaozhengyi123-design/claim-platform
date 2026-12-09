@@ -80,6 +80,7 @@ function Run-Dsh([string]$prompt) {
         if ($null -eq $ev) { $s = $t; if ($s.Length -gt 300) { $s = $s.Substring(0, 300) }; L $s; continue }
         $ty = [string]$ev.type
         if ($ty -eq 'final' -or $ty -eq 'text') { L ($ty + ': ' + [string]$ev.text) }
+        if ($ty -eq 'final' -and $ev.text) { $script:FinalText = [string]$ev.text }
         else { $s = $t; if ($s.Length -gt 300) { $s = $s.Substring(0, 300) }; L $s }
     }
     if ($errText.Trim()) { $e = $errText.Trim(); if ($e.Length -gt 500) { $e = $e.Substring(0, 500) }; L ('stderr: ' + $e) }
@@ -107,5 +108,11 @@ if ($result -eq 'ok') {
 } else {
     Write-Output ('RESULT=' + $result)
 }
+# 151：平台开着就发飞书一句话（只发乔正一，平台那边锁死收件人）；平台没开就不发
+try {
+    $nb = @{ task = $TaskName; ok = ($result -eq 'ok' -and (Has-Feedback)); reply = [string]$script:FinalText } | ConvertTo-Json -Compress
+    Invoke-RestMethod 'http://127.0.0.1:8772/api/git-channel/notify' -Method Post -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($nb)) -TimeoutSec 15 | Out-Null
+    L '飞书一句话已交平台发'
+} catch { L ('飞书没发（平台没开或出错）：' + $_.Exception.Message) }
 # 删锁，让 git 通道下一分钟能发下一张
 Remove-Item $LockFile -Force -ErrorAction SilentlyContinue

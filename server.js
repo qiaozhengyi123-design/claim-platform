@@ -11202,6 +11202,17 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 404, { ok: false, error: '没有这个案例' });
     }
 
+    // —— 151：git 通道（命令行 DSH）做完一张任务单 → 飞书一句话，只发乔正一（收件人锁死在 notifyQiaoOnly）——
+    if (pathname === '/api/git-channel/notify' && req.method === 'POST') {
+      const ip = String((req.socket && req.socket.remoteAddress) || '');
+      if (!/^(::1|127\.0\.0\.1|::ffff:127\.0\.0\.1)$/.test(ip)) return sendJson(res, 403, { ok: false, error: '只收本机请求' });
+      const body = await readBody(req);
+      const task = String(body.task || '').replace(/\.json$/i, '').slice(0, 60) || '任务单';
+      const brief = (String(body.reply || '').replace(/^[⚠️\s]+/, '').replace(/\s+/g, ' ').split(/[。！？\n]/)
+        .map((x) => x.trim()).find((x) => x && !/git pull|pull --rebase|Already up to date|已是最新/i.test(x)) || '').slice(0, 60);
+      const n = notifyQiaoOnly(`【本机】${task}：${body.ok ? '做完了' : '没做完'}${brief ? '，' + brief : ''}`);
+      return sendJson(res, 200, { ok: Boolean(n && n.ok), error: n && n.error });
+    }
     // —— 本地 Agent → DSH 收件箱 ——
     if (pathname === '/api/dsh/inbox' && req.method === 'GET') return sendJson(res, 200, { ok: true, items: dshInboxList() });
     if (pathname === '/api/dsh/inbox' && req.method === 'POST') {
