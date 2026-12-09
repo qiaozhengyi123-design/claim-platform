@@ -300,6 +300,10 @@ namespace CaseClipboardAssistant
 			{
 				return;
 			}
+			if (DateTime.Now < this.inboxPauseUntil)
+			{
+				return;
+			}
 			if ((DateTime.Now - this.lastInboxScan).TotalMilliseconds < 1000.0)
 			{
 				return;
@@ -331,6 +335,8 @@ namespace CaseClipboardAssistant
 				Directory.CreateDirectory(done);
 				string target = Path.Combine(done, DateTime.Now.ToString("yyyyMMdd-HHmmss-") + Path.GetFileName(file));
 				File.Move(file, target);
+				this.inboxDoneFile = target;
+				this.inboxSourceFile = file;
 			}
 			catch (Exception ex)
 			{
@@ -551,6 +557,8 @@ namespace CaseClipboardAssistant
 				this.lastSuccessfulWriteSignature = this.BuildCurrentWriteSignature();
 				this.SaveLastSuccessfulSignature();
 				this.pendingAutoWrite = false;
+				this.inboxDoneFile = null;
+				this.inboxSourceFile = null;
 				this.ClearCurrentSilent();
 				this.SetStatus(string.Concat(new object[]
 				{
@@ -573,11 +581,38 @@ namespace CaseClipboardAssistant
 			{
 				this.ShowAlert("写入失败", ex2.Message);
 				this.SetStatus("写入失败：" + ex2.Message);
+				this.RequeueInbox("写入失败：" + ex2.Message);
 			}
 			finally
 			{
 				this.isWriting = false;
 			}
+		}
+
+		// 147：收件模式写不进台账（找不到 WPS 窗口等），把这件从 已处理 挪回收件夹、清掉手上的，1 分钟后再试；
+		// 不再「先挪进已处理、写失败就丢了」（12-09 0646）。剪贴板模式不受影响
+		private void RequeueInbox(string reason)
+		{
+			if (!this.inboxMode || string.IsNullOrEmpty(this.inboxDoneFile))
+			{
+				return;
+			}
+			try
+			{
+				if (File.Exists(this.inboxDoneFile) && !File.Exists(this.inboxSourceFile))
+				{
+					File.Move(this.inboxDoneFile, this.inboxSourceFile);
+				}
+				this.Log("收件模式：这件没写进台账，已退回收件夹，1 分钟后再试。" + reason);
+			}
+			catch (Exception ex)
+			{
+				this.Log("收件模式：退回收件夹失败：" + ex.Message);
+			}
+			this.inboxDoneFile = null;
+			this.inboxSourceFile = null;
+			this.inboxPauseUntil = DateTime.Now.AddMinutes(1.0);
+			this.ClearCurrentSilent();
 		}
 
 		// Token: 0x0600001C RID: 28 RVA: 0x000031E8 File Offset: 0x000013E8
@@ -636,6 +671,15 @@ namespace CaseClipboardAssistant
 
 		private void SchedulePendingWrite(string reason, string statusMessage)
 		{
+			if (!this.pendingAutoWrite)
+			{
+				this.pendingSince = DateTime.Now;
+			}
+			if (this.inboxMode && (DateTime.Now - this.pendingSince).TotalMinutes > 5.0)
+			{
+				this.RequeueInbox("后台重试 5 分钟仍没写进去：" + reason);
+				return;
+			}
 			this.pendingAutoWrite = true;
 			this.nextPendingWriteAt = DateTime.Now.AddSeconds(1.5);
 			this.Log("已保留整包并进入后台重试。reason=" + reason);
@@ -2477,6 +2521,12 @@ namespace CaseClipboardAssistant
 		// Token: 0x06000048 RID: 72 RVA: 0x00006DB9 File Offset: 0x00004FB9
 		private void ShowAlert(string title, string message)
 		{
+			if (this.inboxMode)
+			{
+				// 147：收件模式没人看着，弹窗会把程序卡死（12-09 11:41 收件线写不进台账就停了）；只记日志
+				this.Log("收件模式不弹窗：" + title + "：" + message);
+				return;
+			}
 			this.FlashTaskbar();
 			base.TopMost = true;
 			base.Activate();
@@ -2586,6 +2636,14 @@ namespace CaseClipboardAssistant
 		private DateTime lastInboxScan = DateTime.MinValue;
 
 		private bool inboxMode;
+
+		private string inboxDoneFile;
+
+		private string inboxSourceFile;
+
+		private DateTime inboxPauseUntil = DateTime.MinValue;
+
+		private DateTime pendingSince = DateTime.MinValue;
 
 		private DateTime lastHeartbeat = DateTime.MinValue;
 

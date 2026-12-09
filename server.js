@@ -9309,9 +9309,13 @@ function fillerEnsure() {
   if (Date.now() - fillerState.startedAt < 90000) return;   // 刚拉过，等它起来写心跳
   fillerState.startedAt = Date.now();
   const q = (x) => "'" + String(x).replace(/'/g, "''") + "'";
-  // 没心跳：先关掉卡死的收件那份（只关带 --inbox 的，桌面手动那份不碰），再拉起收件模式
+  // 没心跳：先关掉卡死的收件那份（只关带 --inbox 的，桌面手动那份不碰），再拉起收件模式。
+  // 147：经快捷方式交给 explorer（Windows 桌面）去开——平台若是在受限环境里起的，直接 Start-Process 的子进程也受限、
+  // 连不上用户开着的 WPS（12-09 11:41 收件线报 CO_E_CLASSSTRING、表格实例数 0）；explorer 开的跟用户双击一样
+  const lnk = path.join(path.dirname(cfg.exePath), '收件模式.lnk');
   const ps = `Get-CimInstance Win32_Process -Filter "Name='${FILLER_EXE_NAME}'" | Where-Object { $_.CommandLine -like '*--inbox*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }; ` +
-    `Start-Sleep -Seconds 1; Start-Process -FilePath ${q(cfg.exePath)} -ArgumentList '--inbox' -WorkingDirectory ${q(path.dirname(cfg.exePath))} -WindowStyle Minimized`;
+    `$s = (New-Object -ComObject WScript.Shell).CreateShortcut(${q(lnk)}); $s.TargetPath = ${q(cfg.exePath)}; $s.Arguments = '--inbox'; $s.WorkingDirectory = ${q(path.dirname(cfg.exePath))}; $s.WindowStyle = 7; $s.Save(); ` +
+    `Start-Sleep -Seconds 1; Start-Process -FilePath explorer.exe -ArgumentList ${q('"' + lnk + '"')}`;
   const child = require('child_process').spawn('powershell', ['-NoProfile', '-Command', ps], { detached: true, stdio: 'ignore', windowsHide: true });
   child.unref();
   fillerState.restarts++;
