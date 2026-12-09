@@ -9294,7 +9294,7 @@ function fillerConfig() {
   cfg.exePath = path.join(ROOT, '工具', '外部工具', '自动填表', 'src', 'CaseClipboardAssistant', 'bin', FILLER_EXE_NAME);
   return cfg;
 }
-const fillerState = { error: '', startedAt: 0, stuckAlerted: '', downAlerted: false, restarts: 0, tries: 0 };
+const fillerState = { error: '', startedAt: 0, stuckAlerted: '', downAlerted: false, restarts: 0, lnkMade: false };
 // 146：收件模式每 30 秒写一次心跳；2 分钟没心跳 = 没在跑或卡死（12-08 16:23 起收件线卡住、进程还在，tasklist 看不出来）
 function fillerHeartbeatAge() {
   try { return Date.now() - fs.statSync(path.join(path.dirname(fillerConfig().exePath), 'inbox-heartbeat.txt')).mtimeMs; } catch (e) { return Infinity; }
@@ -9303,32 +9303,25 @@ function fillerRunning() {
   return process.platform === 'win32' && fillerHeartbeatAge() < 2 * 60000;
 }
 function fillerEnsure() {
-  if (process.platform !== 'win32' || fillerRunning()) { fillerState.error = ''; fillerState.tries = 0; return; }
+  if (process.platform !== 'win32' || fillerRunning()) { fillerState.error = ''; return; }
   const cfg = fillerConfig();
   if (!fs.existsSync(cfg.exePath)) { fillerState.error = '找不到填表程序：' + cfg.exePath; return; }
-  if (Date.now() - fillerState.startedAt < 90000) return;   // 刚拉过，等它起来写心跳
-  // 154：连拉 3 次没心跳就停（153 拉 explorer 一直失败、弹窗循环），飞书一次让用户双击 bin\收件模式.lnk；心跳一回来自动清零
-  if (fillerState.tries >= 3) { fillerState.error = '收件线连拉 3 次没起来，已停止自动拉起，请双击 bin\\收件模式.lnk'; return; }
-  fillerState.tries++;
-  fillerState.startedAt = Date.now();
-  const q = (x) => "'" + String(x).replace(/'/g, "''") + "'";
-  // 没心跳：先关掉卡死的收件那份（只关带 --inbox 的，桌面手动那份不碰），再拉起收件模式。
-  // 147 曾改成经 explorer 开（怕平台在受限环境里起、子进程连不上 WPS）；154 撤回：平台现在由 git 通道计划任务（用户身份）或用户双击起，
-  // 直接起的收件线跟它同权限；12-09 连不上 WPS 的那几份是 DSH 会话里起的。平台千万别让 DSH 起
+  // 156：平台不再自己拉起收件线。平台由 git 通道计划任务起，它拉起的收件线看不到用户开着的 WPS（155 实测：心跳在、表格实例 0、一件写不进），
+  // 经 explorer 拉又报 0xc0000142（153）。改成收件线只从用户这边起：快捷方式放进 bin 和「开机启动」文件夹（开机自动起），
+  // 没在跑就飞书提醒一次让用户双击 bin\收件模式.lnk（fillerWatch 发）。卡死的进程也不杀（杀了没人起）
   const lnk = path.join(path.dirname(cfg.exePath), '收件模式.lnk');
-  const ps = `Get-CimInstance Win32_Process -Filter "Name='${FILLER_EXE_NAME}'" | Where-Object { $_.CommandLine -like '*--inbox*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }; ` +
-    `$s = (New-Object -ComObject WScript.Shell).CreateShortcut(${q(lnk)}); $s.TargetPath = ${q(cfg.exePath)}; $s.Arguments = '--inbox'; $s.WorkingDirectory = ${q(path.dirname(cfg.exePath))}; $s.WindowStyle = 7; $s.Save(); ` +
-    `Start-Process -FilePath ${q(cfg.exePath)} -ArgumentList '--inbox' -WorkingDirectory ${q(path.dirname(cfg.exePath))}`;   // 154：不再经 explorer（计划任务起的平台拉 explorer 报 0xc0000142 循环弹窗），直接起；lnk 留给用户手动双击
-  // 149：node 在 Windows 上传参会把脚本里的双引号转义坏，-Command 跑了个空（146 实测看门狗 228 秒没动作）→ 改 -EncodedCommand（UTF-16LE base64）
-  // 153：去掉 detached（152 本机复现：detached 时 PowerShell 退出码 0 但命令根本没执行），跑完把结果记进 数据\填表看门狗日志.txt，失败看得见
+  fillerState.error = '收件线没在跑，请双击填表程序 bin 里的「收件模式」（开机会自动起）';
+  if (fillerState.lnkMade) return;
+  fillerState.lnkMade = true;
+  const q = (x) => "'" + String(x).replace(/'/g, "''") + "'";
+  const mk = (to) => `$s = (New-Object -ComObject WScript.Shell).CreateShortcut(${to}); $s.TargetPath = ${q(cfg.exePath)}; $s.Arguments = '--inbox'; $s.WorkingDirectory = ${q(path.dirname(cfg.exePath))}; $s.WindowStyle = 7; $s.Save(); `;
+  const ps = mk(q(lnk)) + mk(`(Join-Path ([Environment]::GetFolderPath('Startup')) '理赔填表-收件模式.lnk')`);
+  // 149：-EncodedCommand（-Command 引号会被转义坏）；153：不 detached（detached 时 PowerShell 不执行）
   require('child_process').execFile('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', Buffer.from(ps, 'utf16le').toString('base64')],
     { windowsHide: true, timeout: 60000, encoding: 'utf8' }, (err, out, errOut) => {
       const msg = String(errOut || '').trim() || String(out || '').trim() || (err ? String(err.message || err) : '');
-      try { fs.appendFileSync(path.join(DATA, '填表看门狗日志.txt'), `${nowIso()} 拉收件线：${err ? '失败' : '跑完'}，lnk${fs.existsSync(lnk) ? '有' : '没有'}${msg ? '；' + msg.slice(-300) : ''}\r\n`); } catch (e) {}
-      if (err) fillerState.error = '拉起收件线失败：' + msg.slice(-200);
+      try { fs.appendFileSync(path.join(DATA, '填表看门狗日志.txt'), `${nowIso()} 建收件模式快捷方式（bin + 开机启动）：${err ? '失败' : '好了'}${msg ? '；' + msg.slice(-300) : ''}\r\n`); } catch (e) {}
     });
-  fillerState.restarts++;
-  fillerState.error = '';
 }
 function fillerFiles(dir) {
   try { return fs.readdirSync(dir).filter((n) => n.toLowerCase().endsWith('.txt')).map((n) => ({ name: n, mtime: fs.statSync(path.join(dir, n)).mtimeMs })); } catch (e) { return []; }
