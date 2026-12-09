@@ -1,0 +1,16 @@
+{
+  "任务号": "150-git通道命令行直起DSH",
+  "执行方": "DSH",
+  "执行时间": "2026-12-09 14:46~15:05",
+  "结论": "git→DSH 命令行直起通了。命令行 DSH 用 --profile headless + DSH_HOME=%USERPROFILE%\\.dsh + --session-id session-<uuid> + cwd=桌面版工作目录，就能进 DSH 桌面版里看得见的那个对话（新建会话、续写同一会话都实测成功）。已写 run-dsh-task.ps1、改 git-channel.ps1 第②步改调它（不经平台），计划任务 claims-git-channel 之前是 Disabled 已启用，148 已从 handled 移除等通道接起。飞书通知暂没接（server.js 没暴露 HTTP 接口，见待主脑①）。",
+  "T0_查参数": "（实测，不是猜）程序=DeepSeek Harness.exe + resources\\app.asar\\dsh\\node_modules\\@deepseek-ai\\dsh-desktop-host\\lib\\cli.js，ELECTRON_RUN_AS_NODE=1。参数=--profile headless --json --approval-policy never --session-id <会话号> -（提示词从 stdin）。环境变量 DSH_HOME=C:\\Users\\qzy\\.dsh（桌面版数据目录，别用 数据\\dsh-home）、DEEPSEEK_API_KEY=数据\\settings.json 的 key。会话按 cwd 分桶存（%USERPROFILE%\\.dsh\\sessions\\<cwd编码>\\session-<uuid>\\），所以 cwd 必须=桌面版工作目录（C:\\Users\\qzy\\Desktop\\智能体平台总工作区），否则进不了同一个对话列表；提示词里让 DSH 先 cd 到仓库根目录再干活。会话号=session-<uuid>（目录名）。实测：新建会话 session-0027f17b… 回复「收到」，再 --session-id 续写 turn 1→2 回复正常，exit 0。坑：提示词必须按 UTF-8 字节写 stdin（StreamWriter 默认编码中文会乱码，DSH 收到的是乱码）。",
+  "T1_run-dsh-task": "写了 工具\\git通道\\run-dsh-task.ps1（UTF-8 带 BOM、CRLF）：读 数据\\git通道-DSH会话.json（sessionId+cwd）和 数据\\settings.json 的 key；起 DSH 进那个对话，30 分钟超时 taskkill /T /F 杀进程树；逐行读 stdout JSON 写 数据\\git通道-DSH\\<单号>.log（final/text 全文、tool_call/tool_result/error 截 300 字）；跑完没反馈单就自动重起一次（提示词加「必须写反馈单并 push」），还没有就记「要人看」；最后一行输出 RESULT=ok/nofeedback/timeout/error；结束删锁。",
+  "T2_git-channel": "git-channel.ps1 第②步从「POST 平台 /api/dsh/inbox」换成：有 数据\\git通道-DSH.lock（<35 分钟）就跳过、超 35 分钟清旧锁；对最早一张没做过的单 Set-Content 写锁 + Start-Process powershell 跑 run-dsh-task.ps1（隐藏窗口不等）+ handled 记上，跑完由 run-dsh-task.ps1 自己删锁。开头加了锁存在就 $busy=$true，让拉取/补推/重启平台也停一轮。其余①③④⑤没动。",
+  "T3_装好实测": "会话配置 数据\\git通道-DSH会话.json 已填测试会话 session-0027f17b…（用户在桌面版里能看到这个测试对话）；147/150 已记 handled（147 按用户「先做 148」跳过，要恢复删掉即可），只留 148 待接；计划任务 claims-git-channel 之前是 Disabled，已启用。148 接起/做完的结果见 148 自己的反馈单。",
+  "待主脑": [
+    "① 飞书「【本机】单号：做完了，第一句」这步没接：server.js 里 notifyQiaoOnly 是内部 lark-cli 直发、没暴露 HTTP 接口（/api/feishu/send 是发任意收件人的，不是锁乔正一的那个）。要接建议加一个 POST /api/git通道/通知（body 传单号+一句话，服务端拼「【本机】…」调 notifyQiaoOnly），run-dsh-task.ps1 结尾平台开着时调一下、平台没开就不发。",
+    "② 147（清单九件结果收齐）我按用户「先做 148」记了 handled 跳过；如果还要做，在 数据\\git通道.json 的 handled 里删掉 147 即可，通道下一分钟会接。",
+    "③ 桌面版看到新消息多半要刷新/重开这个对话才看到；用户正开着这个对话打字时命令行再写可能打架，所以要用专用对话（「git 任务单」），用户平时别在里面打字。当前用的测试会话 session-0027f17b…，想换正式对话就照 工具\\git通道\\说明.md 填 sessionId。"
+  ],
+  "红线": "没进内网、没写台账、没发飞书、没改业务规则；只改 git 通道脚本和说明/状态/变更日志；数据\\ 和 key/token 不进仓库。"
+}
