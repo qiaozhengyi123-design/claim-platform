@@ -1,0 +1,27 @@
+{
+  "任务号": "156-收件线改用户起",
+  "执行方": "DSH（桌面会话，按用户要求不再后台）",
+  "执行时间": "2026-12-09 16:14~16:22",
+  "结论": "判断对：写不进台账不是「WPS 文字」的问题，是平台拉起的收件线连不上用户的 WPS。33064 已关、现在没有 --inbox 进程，用户可以双击了。但 156 新代码有个小问题：平台建「开机启动」快捷方式失败（UnauthorizedAccessException），bin 那个在；我在用户上下文手动把开机启动那个补建好了。",
+  "T1_验证判断": {
+    "①DSH会话GetActiveObject": "Excel.Application 连上、工作簿 2 个（新系统理赔登记.xlsx、工作簿1）；Ket.Application 也连上 2 个。",
+    "②剪贴板那份": "18088（父进程 explorer、无参数）15:24:08 首次连表格：找到 Excel.Application 实例、表格程序实例数量=1、按完整路径找到目标工作簿、写成功；16:04:11 写 row 5439、16:12:20 写 row 5443。剪贴板那份一直写得进。",
+    "③台账开在哪": "窗口「新系统理赔登记.xlsx - WPS Office」属于 wps.exe（28048）；et.exe（30028）没窗口。但剪贴板那份照样能连（走 wps 的 Excel 兼容 COM），所以不是 WPS 文字/表格的问题。",
+    "平台拉起的收件线": "33064（--inbox、父进程 23124 已退出、不是 explorer）连不上：155 已记 表格实例 0、ET/WPS CO_E_CLASSSTRING、Excel/Ket WorkbookNotFound。"
+  },
+  "T2_平台版本与快捷方式": {
+    "平台": "startedAt 16:13:15（pid 6016）晚于 server.js mtime 16:12:34 → 已是 156 代码。",
+    "bin收件模式lnk": "有（目标 bin\\CaseClipboardAssistant.exe --inbox）。",
+    "开机启动lnk": "**平台建失败**：数据\\填表看门狗日志.txt 16:18:18「建收件模式快捷方式（bin + 开机启动）：失败」，错误是 PowerShell 的 UnauthorizedAccessException（.NET 异常，没有具体 cmdlet）。开机启动文件夹里原来没有「理赔填表-收件模式.lnk」。",
+    "补建": "我在用户上下文（本 DSH 桌面会话）用 WScript.Shell 手动建好了 开机启动\\理赔填表-收件模式.lnk（目标 bin exe、参数 --inbox），已验证在。"
+  },
+  "T3_关平台起的收件线": {
+    "关了": "33064（--inbox、父进程 23124 已退出、不是 explorer）。",
+    "关后": "确认没有 --inbox 进程；只剩 18088（剪贴板那份，父进程 explorer，没动）。"
+  },
+  "待主脑": [
+    "① 平台建「开机启动」快捷方式失败（UnauthorizedAccessException）：平台是受限令牌，写用户 StartUp 目录被拒。建议建快捷方式也放到用户上下文（或让用户/装脚本建一次），别只在看门狗里建。",
+    "② 现在没 --inbox 进程，收件线不会自己起（按 156 设计就是要用户双击）；0655/0657/0658 还在收件夹，用户双击 bin\\收件模式.lnk 后会补登。"
+  ],
+  "红线": "没改代码、没往台账写测试行、没进内网、没发飞书、没手动起 CaseClipboardAssistant、没重启平台、没碰剪贴板 18088。"
+}
