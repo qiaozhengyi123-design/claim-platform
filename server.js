@@ -9316,7 +9316,8 @@ function fillerEnsure() {
   const ps = `Get-CimInstance Win32_Process -Filter "Name='${FILLER_EXE_NAME}'" | Where-Object { $_.CommandLine -like '*--inbox*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }; ` +
     `$s = (New-Object -ComObject WScript.Shell).CreateShortcut(${q(lnk)}); $s.TargetPath = ${q(cfg.exePath)}; $s.Arguments = '--inbox'; $s.WorkingDirectory = ${q(path.dirname(cfg.exePath))}; $s.WindowStyle = 7; $s.Save(); ` +
     `Start-Sleep -Seconds 1; Start-Process -FilePath explorer.exe -ArgumentList ${q('"' + lnk + '"')}`;
-  const child = require('child_process').spawn('powershell', ['-NoProfile', '-Command', ps], { detached: true, stdio: 'ignore', windowsHide: true });
+  // 149：node 在 Windows 上传参会把脚本里的双引号转义坏，-Command 跑了个空（146 实测看门狗 228 秒没动作）→ 改 -EncodedCommand（UTF-16LE base64）
+  const child = require('child_process').spawn('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', Buffer.from(ps, 'utf16le').toString('base64')], { detached: true, stdio: 'ignore', windowsHide: true });
   child.unref();
   fillerState.restarts++;
   fillerState.error = '';
