@@ -68,6 +68,14 @@ try {
 
     $busy = RelayBusy
 
+    # 150：DSH 正在做上一张任务单（数据\git通道-DSH.lock 还在、没过 35 分钟）就当成忙，这分钟不拉不推不重启，免得动它手里的文件
+    $dshLock = Join-Path $Data 'git通道-DSH.lock'
+    if (Test-Path $dshLock) {
+        $lockAge = (Get-Date) - (Get-Item $dshLock).LastWriteTime
+        if ($lockAge.TotalMinutes -lt 35) { $busy = $true }
+        else { Remove-Item $dshLock -Force -ErrorAction SilentlyContinue; L '清掉超过 35 分钟的旧 DSH 锁' }
+    }
+
     # ① 拉 Git
     if (-not $busy) {
         $null = G fetch --quiet origin
@@ -85,33 +93,22 @@ try {
         }
     }
 
-    # ② 新任务单 → 平台本地 Agent → 本机（本机忙着就下一分钟再说）
-    # 083：server.js 比正在跑的平台新 → 这一分钟先不发单，等下面 ④ 重启平台后下一分钟再发（任务单要跑在新代码上）
-    $stale = $false
-    if (-not $busy -and (Up)) {
-        try {
-            $h0 = Invoke-RestMethod "$Url/api/health" -TimeoutSec 10
-            $m0 = [DateTimeOffset]::new((Get-Item (Join-Path $Root 'server.js')).LastWriteTimeUtc).ToUnixTimeMilliseconds()
-            if ($h0.startedAt -and $m0 -gt [int64]$h0.startedAt) { $stale = $true }
-        } catch {}
-    }
-    $new = @(); if (-not $busy -and -not $stale) { $new = @(Get-ChildItem $TaskDir -Filter '*.json' | Sort-Object Name | Where-Object { $state.handled -notcontains $_.Name }) }
+    # ② 新任务单 → 命令行起 DSH（150：不经平台，一次一张；跑完 run-dsh-task.ps1 自己删锁）
+    $new = @(); if (-not $busy) { $new = @(Get-ChildItem $TaskDir -Filter '*.json' | Sort-Object Name | Where-Object { $state.handled -notcontains $_.Name }) }
     foreach ($t in $new) {
         $num = ($t.Name -split '-')[0]
         if (@(Get-ChildItem $FeedDir -Filter ($num + '-*.json') -ErrorAction SilentlyContinue).Count) { $state.handled += $t.Name; Save; continue }   # 已经有反馈了
-        if (-not (Up)) { L ('平台没开，任务单 ' + $t.Name + ' 等平台开了再发'); break }
-        $text = "【主脑通过 Git 下发的任务单，自动转来】请按 与Claude\任务单\$($t.Name) 执行。`n" +
-                "规则：这是主脑下的单，按单直接做，不用再问用户（付款、给同事发消息、内网点提交/保存这类撤不回的事除外，这些只在反馈里问）。`n" +
-                "单里有「先做：git am」的，补丁文件在 与Claude\补丁\ 下。做完把结果写进 与Claude\反馈单\$num-<名称>.json（只写立案号尾号、字段名、对错，不写客户姓名证件），commit + push。`n" +
-                "动了 server.js 不用你重启平台，git 通道会在你忙完后自动重启后台服务。`n" +
-                "飞书：平台会自动把你最后一段话发给乔正一；你自己绝不能用 lark-cli 或任何办法给任何人发飞书消息。"
-        try {
-            $body = @{ text = $text; view = 'git通道' } | ConvertTo-Json -Compress
-            $resp = Invoke-RestMethod "$Url/api/dsh/inbox" -Method Post -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($body)) -TimeoutSec 15
-            if ($resp.ok) { $state.handled += $t.Name; Save; L ('任务单 ' + $t.Name + ' 已发给本机（' + $resp.id + '）'); $busy = $true }
-            else { L ('发任务单 ' + $t.Name + ' 失败：' + ($resp | ConvertTo-Json -Compress)) }
-        } catch { L ('发任务单 ' + $t.Name + ' 出错：' + $_.Exception.Message) }
-        break   # 一次只发一张，本机一次只处理一条
+        # 会话没配好就不发，等用户填好 数据\git通道-DSH会话.json（sessionId + cwd）
+        $sessFile = Join-Path $Data 'git通道-DSH会话.json'
+        if (-not (Test-Path $sessFile)) { L ('DSH 会话没配好（没有 ' + $sessFile + '），任务单 ' + $t.Name + ' 等配好再发'); break }
+        Set-Content $dshLock ($PID.ToString() + ' ' + (Get-Date -Format 'yyyy-MM-dd HH:mm:ss')) -Encoding UTF8
+        $run = Join-Path $PSScriptRoot 'run-dsh-task.ps1'
+        $arg = '-NoProfile -ExecutionPolicy Bypass -File "' + $run + '" -TaskName "' + $t.Name + '"'
+        Start-Process -FilePath 'powershell.exe' -ArgumentList $arg -WindowStyle Hidden
+        $state.handled += $t.Name; Save
+        L ('任务单 ' + $t.Name + ' 已用命令行起 DSH（隐藏窗口、不等它，跑完自己删锁）')
+        $busy = $true
+        break   # 一次只发一张
     }
 
     # ③ 补推
