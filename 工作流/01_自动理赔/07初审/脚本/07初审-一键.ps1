@@ -83,6 +83,28 @@ function Ego([string]$mjs, [int]$TimeoutSec = 480) {
     foreach ($f in @($out, $err)) { try { $text += (Get-Content -LiteralPath $f -Raw -Encoding utf8) + "`n" } catch {} ; Remove-Item -LiteralPath $f -ErrorAction SilentlyContinue }
     [pscustomobject]@{ code = $code; text = $text.Trim() }
 }
+# 143：刷列表连不上 ego 就自动重启 ego 再刷一次（12-08 20:41 起 ego 更新到新版、旧进程没重启，bootstrap 连不上，列表停了 14 小时）。
+# 判断「更新了还跑旧版」：update_telemetry.json 的 lite_version（启动时写）≠ Application\Current 指向的版本目录（143 DSH 查证）。
+# 防误伤：1 小时最多重启 1 次；有别的 ego-browser 命令在跑（自动付款/财务机器人可能正在用）就不重启，留给下一轮
+function EgoVersions() {
+    $run = ''; try { $run = [string](Get-Content -LiteralPath (Join-Path $env:LOCALAPPDATA 'Citro Labs\ego lite\update_telemetry.json') -Raw -Encoding utf8 | ConvertFrom-Json).lite_version } catch {}
+    $cur = ''; try { $cur = Split-Path -Leaf ([string]@((Get-Item -LiteralPath (Join-Path $egoDir 'Current')).Target)[0]) } catch {}
+    [pscustomobject]@{ running = $run; current = $cur }
+}
+function Restart-EgoIfStuck([string]$why) {
+    $st = Join-Path $Base 'ego重启记录.json'
+    $last = $null; try { $last = [datetime](Get-Content -LiteralPath $st -Raw -Encoding utf8 | ConvertFrom-Json).at } catch {}
+    if ($last -and ((Get-Date) - $last).TotalMinutes -lt 60) { Say 'EGO_RESTART=skip 1 小时内已重启过'; return $false }
+    $busy = @(Get-Process -Name 'ego-browser' -ErrorAction SilentlyContinue)
+    if ($busy.Count) { Say ('EGO_RESTART=skip 有 ' + $busy.Count + ' 个 ego 命令在跑'); return $false }
+    @{ at = (Get-Date -Format s); why = $why } | ConvertTo-Json | Set-Content -LiteralPath $st -Encoding utf8
+    Get-Process -Name 'ego' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+    Start-Sleep -Seconds 5
+    Start-Process -FilePath (Join-Path $egoDir 'ego.exe') -ArgumentList '--source-shortcut-location=desktop'
+    Start-Sleep -Seconds 25
+    Say ('EGO_RESTART=done ' + $why)
+    return $true
+}
 function LatestFile([string]$Dir, [string]$Pattern) {
     $f = Get-ChildItem -LiteralPath $Dir -Filter $Pattern -File -ErrorAction SilentlyContinue |
         Sort-Object LastWriteTime -Descending | Select-Object -First 1
@@ -322,6 +344,14 @@ try {
         if (-not (Step-Check)) { throw 'TICKET_LOST' }
         $o = Ego $ListMjs 300
         Say ('列表刷新 exit=' + $o.code)
+        if ($o.code -ne 0) {
+            $v = EgoVersions
+            $stale = $v.running -and $v.current -and ($v.running -ne $v.current)
+            if ($stale -or $o.code -eq 5 -or $o.text -match 'bootstrap') {
+                $why = if ($stale) { 'ego 已更新到 ' + $v.current + '，跑的还是 ' + $v.running } else { '连不上 ego（exit=' + $o.code + '）' }
+                if (Restart-EgoIfStuck $why) { $o = Ego $ListMjs 300; Say ('重启 ego 后列表刷新 exit=' + $o.code) }
+            }
+        }
         $o.text -split "`n" | Where-Object { $_ -match 'LIST_' } | ForEach-Object { Say $_.Trim() }
     }
     # ---------- 2. 定案件范围 ----------
