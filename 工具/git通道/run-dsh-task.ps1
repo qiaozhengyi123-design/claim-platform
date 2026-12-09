@@ -54,6 +54,8 @@ function Run-Dsh([string]$prompt) {
     $psi.RedirectStandardInput = $true
     $psi.RedirectStandardOutput = $true
     $psi.RedirectStandardError = $true
+    $psi.StandardOutputEncoding = [System.Text.Encoding]::UTF8   # 150 修：不设就按控制台 GBK 解码，日志里中文乱码
+    $psi.StandardErrorEncoding = [System.Text.Encoding]::UTF8
     $p = New-Object System.Diagnostics.Process
     $p.StartInfo = $psi
     try { $p.Start() | Out-Null } catch { L ('起 DSH 失败：' + $_.Exception.Message); return 'error' }
