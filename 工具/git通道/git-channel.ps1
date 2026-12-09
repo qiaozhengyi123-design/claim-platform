@@ -166,20 +166,16 @@ try {
             }
             break
         }
-        if (-not (Test-Path $notify)) {
-            # 还没有 notify-dsh.ps1：退回 159 的办法——命令行 headless --session-id 写进指定对话（桌面版刷新才看到），跑完 run-dsh-task.ps1 自己删锁
-            Set-Content $dshLock ($PID.ToString() + ' ' + (Get-Date -Format 'yyyy-MM-dd HH:mm:ss')) -Encoding UTF8
-            $arg = '-NoProfile -ExecutionPolicy Bypass -File "' + (Join-Path $PSScriptRoot 'run-dsh-task.ps1') + '" -TaskName "' + $t.Name + '"'
-            Start-Process -FilePath 'powershell.exe' -ArgumentList $arg -WindowStyle Hidden
-            $state.handled += $t.Name; Save
-            L ('任务单 ' + $t.Name + ' 已用命令行写进指定的 DSH 对话（headless --session-id，桌面版刷新可见）')
-            break
-        }
-        $r = (& powershell -NoProfile -ExecutionPolicy Bypass -File $notify -TaskName $t.Name 2>&1 | Out-String).Trim()
-        if ($LASTEXITCODE -eq 0) {
+        # 163：DSH 实测 headless --session-id 进不了桌面对话（桌面对话是 cordis 预设，一次性 runner 不认），159 那条退路作废；
+        #      只用 notify-dsh.ps1（POST 桌面版 /api/session/prompt，窗口里实时出现）。发不出去就记一行、下一分钟再试
+        $sid = ''; try { $sid = [string]((Get-Content $sessFile -Raw -Encoding UTF8 | ConvertFrom-Json).sessionId) } catch {}
+        if (-not $sid -or -not (Test-Path $notify)) { L ('新任务单 ' + $t.Name + ' 没发：缺 sessionId 或 notify-dsh.ps1'); break }
+        $text = 'git 有新任务单：与Claude\任务单\' + $t.Name + '。先 git pull --rebase，再照单做；做完写反馈单、当前状态和变更日志各加一行，commit + push。'
+        $r = (& powershell -NoProfile -ExecutionPolicy Bypass -File $notify -SessionId $sid -Text $text 2>&1 | Out-String).Trim()
+        if ($r -match 'RESULT=ok') {
             $state.handled += $t.Name; $state.sentTask = $t.Name; $state.sentAt = (Get-Date -Format s); Save
-            L ('任务单 ' + $t.Name + ' 已发进指定的 DSH 对话：' + $r)
-        } else { L ('任务单 ' + $t.Name + ' 发进 DSH 对话没成，下一分钟再试：' + $r) }
+            L ('任务单 ' + $t.Name + ' 已发进指定的 DSH 桌面对话')
+        } else { L ('任务单 ' + $t.Name + ' 发进 DSH 对话没成，下一分钟再试：' + ($r -replace 'dsh-auth-\S+', '<cookie>')) }
         break   # 一次只发一张
     }
 
