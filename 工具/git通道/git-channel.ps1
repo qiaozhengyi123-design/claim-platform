@@ -159,11 +159,20 @@ try {
     foreach ($t in $new) {
         $num = ($t.Name -split '-')[0]
         if (@(Get-ChildItem $FeedDir -Filter ($num + '-*.json') -ErrorAction SilentlyContinue).Count) { $state.handled += $t.Name; Save; continue }   # 已经有反馈了
-        if (-not $auto -or -not (Test-Path $notify)) {
+        if (-not $auto) {
             if (@($state.notified) -notcontains $t.Name) {
                 $state.notified = @(@($state.notified) + $t.Name); Save
-                L ('新任务单 ' + $t.Name + ' 已拉到；自动发没开（auto 不是 true 或没有 notify-dsh.ps1），等用户在对话里叫')
+                L ('新任务单 ' + $t.Name + ' 已拉到；自动发没开（auto 不是 true），等用户在对话里叫')
             }
+            break
+        }
+        if (-not (Test-Path $notify)) {
+            # 还没有 notify-dsh.ps1：退回 159 的办法——命令行 headless --session-id 写进指定对话（桌面版刷新才看到），跑完 run-dsh-task.ps1 自己删锁
+            Set-Content $dshLock ($PID.ToString() + ' ' + (Get-Date -Format 'yyyy-MM-dd HH:mm:ss')) -Encoding UTF8
+            $arg = '-NoProfile -ExecutionPolicy Bypass -File "' + (Join-Path $PSScriptRoot 'run-dsh-task.ps1') + '" -TaskName "' + $t.Name + '"'
+            Start-Process -FilePath 'powershell.exe' -ArgumentList $arg -WindowStyle Hidden
+            $state.handled += $t.Name; Save
+            L ('任务单 ' + $t.Name + ' 已用命令行写进指定的 DSH 对话（headless --session-id，桌面版刷新可见）')
             break
         }
         $r = (& powershell -NoProfile -ExecutionPolicy Bypass -File $notify -TaskName $t.Name 2>&1 | Out-String).Trim()

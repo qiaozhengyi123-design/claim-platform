@@ -71,7 +71,8 @@ try {
             $c = G commit -q -F $marker
             if ($code -ne 0) { L ('提交失败：' + $c); S @{ ok = $false; step = 'commit'; error = $c }; exit 1 }
         }
-        $p = G pull --rebase origin master
+        # 160：当前状态.md / 变更日志 两头都往末尾加行，rebase 常冲突（12-09 主脑 160 卡住）→ 这两个文件用 union 合并（两边的行都留），规则在同目录 attributes
+        $p = G -c ('core.attributesFile=' + (Join-Path $PSScriptRoot 'attributes')) pull --rebase origin master
         if ($code -ne 0) { $null = G rebase --abort; L ('拉取冲突，没推：' + $p); S @{ ok = $false; step = 'pull'; error = $p }; exit 1 }
         $r = G push origin HEAD:master
         if ($code -ne 0) { L ('推送失败：' + $r); S @{ ok = $false; step = 'push'; error = $r }; exit 1 }
