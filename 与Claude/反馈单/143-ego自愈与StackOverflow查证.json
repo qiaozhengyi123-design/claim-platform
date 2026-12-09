@@ -1,0 +1,63 @@
+{
+  "任务号": "143-ego自愈与StackOverflow查证",
+  "执行方": "DSH",
+  "执行时间": "2026-12-09 10:34~11:05",
+  "结论": "①ego 装在 C:\\Program Files\\Citro Labs\\ego lite（Chromium 式多版本目录），现在跑的是 0.6.4.33，判断「更新了还跑旧版」看 %LOCALAPPDATA%\\Citro Labs\\ego lite\\update_telemetry.json 的 lite_version 与 Application\\Current 指向、Application 下最大版本目录三者是否一致，process 的 ExecutablePath 是版本无关启动器、看不出版本。②10:08/10:14 的 StackOverflow 是 powershell.exe（Windows PowerShell 5.1）栈溢出，不是 node/mjs、也不是 ego；今天 11 次、12-08 15 次，属长期问题、约 1-2 小时一次，不是每轮初审都崩。③列表没刷新这条提醒：夜里 21:00~8:00 按设计不发；8:00~9:30 不发是因为「自动初审」开关当时是关的（9:30:37 才打开）。",
+  "先做_git_pull": "git pull --rebase 已是最新（Already up to date，HEAD 81c6b23）。",
+  "只读声明": "没重启 ego、没杀进程、没进内网点任何按钮、没改代码、没改 数据\\、没发飞书、没动记忆本。",
+  "T1_ego安装和启动方式": {
+    "安装根": "C:\\Program Files\\Citro Labs\\ego lite",
+    "目录结构": "Application\\0.6.4.33（唯一版本目录）+ Application\\Current（目录联接/junction）+ Application\\ego.exe（启动器，FileVersion 0.6.4.33，2026-12-08 16:55:02）+ Application\\SetupMetrics + Temp",
+    "Current指向": "C:\\Program Files\\Citro Labs\\ego lite\\Application\\0.6.4.33",
+    "版本目录内容要点": "ego-browser.exe（CLI，3.77MB）、chrome.dll（337MB）、Installer\\setup.exe、local-ego-daemon\\、ego-skills\\；版本目录里没有 ego.exe，只有 ego.exe.sig",
+    "用户态状态目录": "C:\\Users\\qzy\\.local\\share\\ego：active_version_dir（junction → Application\\Current）、lite_running_version（纯文本，内容是运行中版本目录完整路径）、ego-skills（junction）",
+    "lite_running_version内容": "C:\\Program Files\\Citro Labs\\ego lite\\Application\\0.6.4.33，文件时间 2026-12-09 10:32:28（=这次启动时间）",
+    "更新遥测": "%LOCALAPPDATA%\\Citro Labs\\ego lite\\update_telemetry.json，字段 lite_version=0.6.4.33，文件时间 10:32:28（每次启动重写）",
+    "快捷方式": [
+      "C:\\Users\\Public\\Desktop\\ego (lite).lnk → Target=C:\\Program Files\\Citro Labs\\ego lite\\Application\\ego.exe，Args=--source-shortcut-location=desktop，WorkDir=...\\Application",
+      "C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\ego (lite).lnk → 同上，Args=--source-shortcut-location=start-menu"
+    ],
+    "CLI怎么找bootstrap": "07初审-一键.ps1 不用 ~\\.local\\share\\ego 的 junction，而是扫 Application\\* 目录、挑「有 ego-browser.exe 且版本号最大」的那个，拼 ...\\<版本>\\ego-browser.exe；用户目录里另有 active_version_dir junction 指向 Current。只找到 lite_running_version 和 active_version_dir 两个状态文件，没找到端口文件/管道名/密钥配置（连接细节在 CLI 内部）。",
+    "进程表_查询时": "查询时间 10:37~10:40：ego.exe 共 14 个，全是子进程（1 个 gpu-process、1 个 utility、12 个 renderer），ExecutablePath 都是 Application\\ego.exe（无版本号），CreationDate 2026-12-09 10:32:27~10:35:39，ParentProcessId 全为 17416；**17416 这个主浏览器进程已不存在**（Get-Process/CIM 都查不到）。取值时把 --metrics-shmem-handle/--field-trial-handle 这类句柄值省略了。",
+    "重要修正": "116 反馈说「主进程死了 CLI 就废了」，这次不完全成立：主进程 17416 不在的同时，值守 10:39:15「打开案件 OK」、10:39:54「采集 OK」、10:40:09「影像清单 OK」，说明 ego-browser CLI 每次命令会自己拉起浏览器实例、用完退出，或主进程不常驻。**自愈判断别只看「有没有 ego 主进程」**，看「列表刷新 exit 码 + 案件清单文件 mtime」更可靠。",
+    "现在怎么打开": "双击桌面/开始菜单的 ego (lite).lnk（本质是 Application\\ego.exe，带 --source-shortcut-location 参数）"
+  },
+  "T2_怎么判断更新了但跑的还是旧版": {
+    "能自动判断": "能，用三个字段比：①update_telemetry.json 的 lite_version（=正在跑的版本，每次启动重写，文件 mtime=本次启动时间）；②Application\\Current 的 junction Target 里的目录名；③Application 下版本号最大的目录名。三者一致=正常；lite_version 比 Current/最大目录小=装好了新版但进程还是旧的（需要重启 ego）；文件时间很旧=这个实例很久没重启。",
+    "辅助字段": "C:\\Users\\qzy\\.local\\share\\ego\\lite_running_version（完整路径，同样在启动时写）",
+    "不能用的字段": "进程 ExecutablePath 永远是 Application\\ego.exe，不带版本号，判断不了版本；进程里加载的 chrome.dll 路径能看出版本，但要多取模块信息。",
+    "升级痕迹": "EgoUpdater 目录只有 .update_identity.json（uuid），没有更新日志；User Data\\Local State 里 toast.non_milestone_update_toast_version=0.6.4.31（=升级前的上一版）、stats_version=0.6.4.33-64-devel、last_version=158.0.8127.89（Chromium 内核版本），可作为「刚从 .31 升到 .33」的佐证。",
+    "错位风险点": "07初审-一键.ps1 按「版本号最大的目录」挑 ego-browser.exe（不看 Current）。若哪天新版本目录装好、Current 还没切/浏览器还是旧版，脚本会用新 CLI 去连旧浏览器，可能导致连不上（exit=5）。自愈检查建议直接比 lite_version 与 Current。",
+    "实测连接": "没有另跑 07初审-采集列表.mjs（值守本轮正在用浏览器跑案件，再起一个 ego 命令可能把当前页顶掉，破坏本轮）。用值守日志作证：10:32:27 ego 起来 → 10:32:44「列表刷新 exit=0 / LIST_QUERY=ok / LIST_OK total=6 rows=6 pages=1」，之前每轮都是 exit=5（10:02:38、10:22:40 都是 exit=5）。即：ego 重启后能连上，重启前连不上。"
+  },
+  "T3_StackOverflow是谁": {
+    "崩的进程": "powershell.exe（C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe，版本 10.0.26100.9818），不是 node/mjs，也不是 ego.exe。",
+    "异常": "异常代码 0xc00000fd（STATUS_STACK_OVERFLOW）；WER 事件名 CLR20r3，异常类型 System.StackOverflowException；出错模块 clr.dll（10:14:01）/ KERNELBASE.dll（10:08:22、09:01）、mscorlib.ni.dll（多次）。",
+    "两个时间点": "10:08:22 崩溃 PID 15492（0x3C84）；10:14:01 崩溃 PID 2884（0xB44）。10:12 那轮初审没有一键运行文件（10:02:39 → 10:22:41 中间空了 20 分钟），这一轮就是崩掉了、没跑成。",
+    "崩溃前在干什么": "PowerShell 操作日志(4104)：10:12:44~10:12:48 有进程 PID 17108 连续加载一大批 CDXML 模块脚本（含 InterfaceMetric、MemoryPressureProtection、Get-Net*/Storage 等片段），10:12:46 报「4100 错误消息=系统错误」。这更像「命令名解析不到 → PowerShell 扫描全部模块自动加载」时栈溢出，不像初审脚本自己的死循环递归。10:13:03、10:14:03 的计划任务（初审-值守.ps1）都还正常起来了。",
+    "精确到函数/行号": "做不到：调用栈只在 WER dump 里（C:\\ProgramData\\Microsoft\\Windows\\WER\\ReportArchive\\AppCrash_powershell.exe_*），当前权限读不到 Report.wer 之外的内容，也没有 cdb/dotnet-dump。要定位得用管理员拿 dump 或开 PowerShell 模块日志。",
+    "历史次数": "Application Error 1000（powershell + c00000fd）按天：12-09 11 次（00:19、01:29、02:28、02:50、05:28、06:10、06:51、07:01、08:27、09:00、10:08、10:14 里含 CLR20r3）、12-08 15 次、12-07 14 次、12-06 21 次、12-05 15 次、12-04 7 次、12-03 7 次、12-02 3 次、12-01 3 次、11-30 4 次，再往前 11 月也有零星。属于长期问题，约 1-2 小时一次，不是每轮初审都崩。另外今天 08:00:57 有一条 BlueScreen 记录（MEMORY_MANAGEMENT 1a），当晚还有 00:19/01:29/04:37 几条同类记录，机器本身也在掉。",
+    "对自愈的含义": "ego 掉线（exit=5）和这个 StackOverflow 是两件事：前者是浏览器/登录，后者是后台某个 PowerShell 崩。重启 ego 解决不了 StackOverflow；StackOverflow 也不会让 ego 起不来。建议分开处理。"
+  },
+  "T4_这次为啥没人发现": {
+    "提醒代码": "server.js watchTick（每 60 秒）：条件 = 自动初审开关开 + 40 分钟内值守有报结果 + 列表超 60 分钟没刷新 + 小时在 8~21 + 平台启动超 15 分钟 + 本轮还没提醒过；只发乔正一，恢复后发一条「又能刷新了」。notifyQiaoOnly 不落盘，本地没有飞书发送记录（~/.lark-cli/logs 只有 12-01/12-02 的 auth 日志），所以「到底发没发」只能看飞书聊天记录，文件里无法 100% 证实。",
+    "按条件推断": "①20:41~21:00 只有 19 分钟，没到 60 分钟阈值，不发（正常）。②21:00~次日 08:00 小时不在 8~21，按 117 设计整夜不发。③08:00~09:30 不发，因为数据\\自动初审.json 当时 enabled=false（.bak 22 字节内容 {\"enabled\": false}，09:30:37 改的；现文件 {\"enabled\": true}，09:30:39）——这是「为什么早上没提醒」的主因。④09:30:39 开关打开后，平台从 12-08 17:55:53 就一直在跑（node PID 34372，启动超 15 分钟条件满足）、值守每 10 分钟都有报结果、列表已是前一天 12:41 的（21 小时），按代码下一分钟内应发一次「⚠️ 07 列表已经 X 小时没刷新」，10:32:44 列表刷新后应再发一次「✅ 又能刷新了」。",
+    "结论": "夜里没提醒＝21 点~8 点不提醒 + 开关关着，两重都挡住了；9:30 打开后理论上提醒过，需看飞书确认。若要「夜里也能叫醒人」，得改 117 的时段限制和开关依赖。"
+  },
+  "T5_改动与自测": {
+    "改的文件": [
+      "与Claude/反馈单/143-ego自愈与StackOverflow查证.json（新增）",
+      "当前状态.md（加一行 143）",
+      "项目总览与变更日志.md（加一行 143 DSH）"
+    ],
+    "没改": "server.js、页面\\、数据\\、任何脚本、记忆本、ego/内网",
+    "自测": "只读查证，无代码改动，不需要跑脚本自测；node --check 未跑（没改 server.js）。",
+    "生效方式": "只动了反馈单和两个 md，不涉及平台运行，刷新页面都不用。"
+  },
+  "待主脑": [
+    "自愈判断用 update_telemetry.json 的 lite_version vs Application\\Current，不要用进程路径；重启 ego 就双击桌面 ego (lite).lnk 或 Start-Process Application\\ego.exe。",
+    "自愈别只看「ego 主进程在不在」——这次主进程不在时 CLI 照样能干活，看列表刷新 exit 码/清单文件时间更准。",
+    "StackOverflow 是 powershell.exe 长期问题（约 1-2 小时一次，11 月就有），跟 ego 无关；要根治得拿 WER dump 或开模块日志定位是哪个 ps1/哪次命令解析，本机现在权限不够。",
+    "提醒要「夜里也叫」的话，得放开 8~21 点限制；另外自动初审开关关着时这条提醒永远不会发，要不要改成不受开关影响由主脑定。"
+  ]
+}
