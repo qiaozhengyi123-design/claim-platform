@@ -2,13 +2,19 @@
   "任务号": "150",
   "下发方": "Claude",
   "执行方": "DSH",
-  "目标": "用户 12-09 重新规定运行模式：主脑决策改代码出方案 → git → DSH 执行、反馈 → git → 主脑，循环；git→主脑已经自动（越南电脑 relay 叫醒主脑），现在要 git→DSH 也自动，而且走命令行、不经平台、不经图形界面（平台不稳，148/149 就因为平台转单卡了 2 个多小时没人做）。旧流程规则主脑已删，新规则在 AGENTS.md「工作流程」，git 通道的做法写在 工具\\git通道\\说明.md「run-dsh-task.ps1（150）」。这张单：照说明写 run-dsh-task.ps1、改 git-channel.ps1 第②步改调它、装好、实测一张。",
+  "目标": "用户 12-09 重新规定运行模式：主脑决策改代码出方案 → git → DSH 执行、反馈 → git → 主脑，循环；git→主脑已经自动（越南电脑 relay 叫醒主脑），现在要 git→DSH 也自动，而且走命令行、不经平台、不经图形界面（平台不稳，148/149 就因为平台转单卡了 2 个多小时没人做）。旧流程规则主脑已删，新规则在 AGENTS.md「工作流程」，git 通道的做法写在 工具\\git通道\\说明.md「run-dsh-task.ps1（150）」。用户补充：命令行起的 DSH 要进用户指定的、在 DSH 桌面版里看得见的那个对话，不要 headless 后台会话。这张单：先查清怎么进那个对话，再照说明写 run-dsh-task.ps1、改 git-channel.ps1 第②步改调它、装好、实测一张。",
   "先做": "git pull --rebase；先读 AGENTS.md「工作流程」和 工具\\git通道\\说明.md。起 DSH 的参数、环境变量照抄 server.js 的 findDshCommand / spawnDshChild，不要猜。不改业务规则、不进内网、不往台账写数据。改完的脚本和说明一起 commit + push。",
   "步骤": [
     {
+      "编号": "T0",
+      "名称": "查清怎么进用户看得见的那个对话",
+      "做法": "在本机查：DSH 桌面版的数据目录和 profile 在哪（%USERPROFILE%\\.dsh 下的 profiles、会话文件存哪、会话号长什么样）；cli.js 的参数里有没有指定 profile/home/session 的（cli.js --help 或读源码，只写参数名）；用桌面版的 profile + --session-id <一个测试对话> 从命令行发一句「测试：请回复 收到」，看桌面版里这个对话能不能看到这条消息和回复（要不要刷新/重开对话才看到）；桌面版正开着这个对话、或它正在回复时，命令行再发会不会出错或把会话写坏。用户这个对话叫什么由用户定，测试用你自己新建的测试对话，别动用户现有对话。",
+      "产出": "能不能进同一个看得见的对话、要什么参数、有什么限制；做不到就写清原因和可选办法，先别做 T1~T3"
+    },
+    {
       "编号": "T1",
       "名称": "写 run-dsh-task.ps1",
-      "做法": "按 说明.md 写 工具\\git通道\\run-dsh-task.ps1（UTF-8 带 BOM、CRLF）：参数 -TaskName <任务单文件名>；拼提示词；读 数据\\settings.json 的 key；起 DeepSeek Harness.exe（参数、环境变量照 spawnDshChild），提示词从标准输入写入后关掉输入；逐行读 JSON 写 数据\\git通道-DSH\\<单号>.log（final/text 全文，tool_call/tool_result/error 截 300 字）；30 分钟超时杀进程树；结束后看 与Claude\\反馈单\\ 有没有这个单号开头的文件，没有就再起一次（提示词加「必须写反馈单并 push」），还没有就日志记「要人看」。输出最后一行 RESULT=ok/nofeedback/timeout/error。",
+      "做法": "按 说明.md 写 工具\\git通道\\run-dsh-task.ps1（UTF-8 带 BOM、CRLF）：参数 -TaskName <任务单文件名>；拼提示词；读 数据\\settings.json 的 key；起 DeepSeek Harness.exe 进 数据\\git通道-DSH会话.json 里指定的那个对话（用 T0 查清的桌面版 profile/home 和 --session-id，不用 headless），提示词从标准输入写入后关掉输入；逐行读 JSON 写 数据\\git通道-DSH\\<单号>.log（final/text 全文，tool_call/tool_result/error 截 300 字）；30 分钟超时杀进程树；结束后看 与Claude\\反馈单\\ 有没有这个单号开头的文件，没有就再起一次（提示词加「必须写反馈单并 push」），还没有就日志记「要人看」。输出最后一行 RESULT=ok/nofeedback/timeout/error。",
       "产出": "脚本"
     },
     {
@@ -20,7 +26,7 @@
     {
       "编号": "T3",
       "名称": "装好并实测",
-      "做法": "计划任务 claims-git-channel 不用重注册（调的还是 git-channel.vbs）。实测：把 数据\\git通道.json 的 handled 里去掉 148（148 是平台转单卡住没做的那张），等下一分钟 git 通道用命令行起 DSH 做 148；看 数据\\git通道日志.txt、数据\\git通道-DSH\\148*.log、DSH 进程的父进程是不是 git 通道起的 powershell（不是平台 node）。148 做完会自己推反馈单。149 是主脑直接改的代码，没有任务单，不用跑。",
+      "做法": "请用户在 DSH 桌面版新建一个对话（比如叫「git 任务单」），把会话号写进 数据\\git通道-DSH会话.json（你把文件和填法准备好，在反馈单里告诉用户怎么填）。填好后实测：把 数据\\git通道.json 的 handled 里去掉 148，等下一分钟 git 通道用命令行把 148 送进那个对话；看 数据\\git通道日志.txt、数据\\git通道-DSH\\148*.log，以及用户在桌面版那个对话里能不能看到 148 在执行。149 是主脑直接改的代码，没有任务单，不用跑。",
       "产出": "148 有没有被命令行 DSH 做完"
     },
     {
