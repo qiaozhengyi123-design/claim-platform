@@ -9124,6 +9124,8 @@ function serveFile(res, file) {
       '.html': 'text/html; charset=utf-8',
       '.css': 'text/css; charset=utf-8',
       '.js': 'text/javascript; charset=utf-8',
+      '.mjs': 'text/javascript; charset=utf-8',   // 174：条款查询用的 ES 模块（PDF.js、拼音搜索），不给这个浏览器拒绝加载
+      '.gif': 'image/gif',
       '.json': 'application/json; charset=utf-8',
       '.png': 'image/png',
       '.jpg': 'image/jpeg',
