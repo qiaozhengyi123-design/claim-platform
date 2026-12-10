@@ -278,6 +278,25 @@ def invoices_from(pages):
     return rows
 
 
+def save_upright(img_path, data, rec):
+    """167：认字时转正过的页，另存一张转正的图（影像\\转正-原名），平台详情里显示它（用户：说转正了其实图还是横的）。"""
+    turn = (rec.get("识别") or {}).get("转正方向")
+    if turn not in (0, 1, 2):
+        return
+    try:
+        import cv2
+        import numpy as np
+        img = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
+        if img is None:
+            return
+        img = cv2.rotate(img, (cv2.ROTATE_90_CLOCKWISE, cv2.ROTATE_180, cv2.ROTATE_90_COUNTERCLOCKWISE)[turn])
+        ok, buf = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 85])
+        if ok:
+            Path(img_path).with_name("转正-" + Path(img_path).name).write_bytes(buf.tobytes())
+    except Exception:
+        pass
+
+
 def doc_page(engine, index, cat, data):
     """一页单据：认字 → 分类抠字段；发票认不出院名就转向重认；发票扫二维码。（067 拆出来，--redo 也用）"""
     # 017 反馈平均 14 秒/页、慢的 20 秒：病历/报告只要认类型和关键词，缩到 1024；费用类要抠金额，保持 1280
@@ -297,6 +316,7 @@ def doc_page(engine, index, cat, data):
     rec = page_record(index, cat, lines, score, lay)
     if turned is not None:
         rec["识别"]["转正"] = True
+        rec["识别"]["转正方向"] = turned   # 167：0 顺时针 90°、2 逆时针 90°；save_upright 照这个存一张转正的图给平台看
     kind0 = rec["识别"].get("类型")
     if not rec["识别"].get("医院") and (kind0 == "发票" or ("费用" in cat and kind0 in ("未识别", "空白页"))):
         # 065/067：用户批文「发票摆正以后左下角是第六人民医院」——横着拍的票认不出医院（甚至认不出是发票），
@@ -307,6 +327,7 @@ def doc_page(engine, index, cat, data):
             names = 单据规则.hospitals("\n".join(l2))
             if kind0 != "发票" and r2["识别"].get("类型") == "发票":
                 rec = r2
+                rec["识别"]["转正方向"] = turn   # 167：转过来才认出是发票 = 图是歪的
             elif not names:
                 continue
             if names:
@@ -376,6 +397,7 @@ def run_docs(engine, bundle, out_dir, host, case_no, extra_pages=()):
             data = fetch(url)
             (img_dir / ("单据-%02d.jpg" % index)).write_bytes(data)
             rec = doc_page(engine, index, cat, data)
+            save_upright(img_dir / ("单据-%02d.jpg" % index), data, rec)
             pages.append(rec)
         except Exception as exc:
             pages.append({"序号": index, "类别": cat, "错误": str(exc)[:200]})
@@ -694,6 +716,7 @@ def redo_docs(case_dir):
             rec = page_record(p.get("序号"), p.get("类别"), lines, score)
         else:
             rec = doc_page(engine, p.get("序号"), p.get("类别") or "", data)
+            save_upright(img, data, rec)
         rec["图片"] = p["图片"]
         pages.append(rec)
         redone += 1

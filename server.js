@@ -10130,8 +10130,11 @@ function deskDetail(id, key) {
         const mine = fix[p.图片 || ''] || '';
         const note = ((reviewAll()[key] || {}).images || []).find((x) => x.file === (p.图片 || ''));
         const bad = !mine && (p.错误 || !rec.类型 || rec.类型 === '未识别' || rec.清晰 === false);
-        const tag = [rec.续页 ? '续页' : '', rec.转正 ? '已转正' : ''].filter(Boolean).join('、');   // 069
-        return { n: p.序号, type: mine || machine, machine, fixed: !!mine, tag, name: (note && note.name) || '', clear: !!mine || (rec.清晰 !== false && !p.错误), tone: bad ? 'bad' : 'ok', file: p.图片 || '' };
+        // 167：只有真存了转正的图（影像\\转正-原名）才显示它、才标「已转正」；老结果只记了「认字时转过」，图没转，不标（用户：说转正了其实没转正）
+        const up = p.图片 ? '转正-' + p.图片 : '';
+        const view = up && fs.existsSync(path.join(d.dir, '影像', up)) ? up : '';
+        const tag = [rec.续页 ? '续页' : '', view ? '已转正' : ''].filter(Boolean).join('、');   // 069
+        return { n: p.序号, type: mine || machine, machine, fixed: !!mine, tag, name: (note && note.name) || '', clear: !!mine || (rec.清晰 !== false && !p.错误), tone: bad ? 'bad' : 'ok', file: p.图片 || '', view };
       });
     } catch (e) { /* 没有逐页识别 */ }
     return { title: key, kind: 'chushen', level: r.结论级别 || '', conclusion: r.结论 || '', counts: chushenCounts(r), sections, images, docTypes: DOC_TYPES, review: reviewAll()[key] || null };

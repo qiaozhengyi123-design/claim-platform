@@ -1496,16 +1496,13 @@
     }).join('');
     const images = (d.images || []).length ? `<section class="dt-sec ${d.images.some((i) => i.tone === 'bad') ? 'has-bad' : 'all-ok'}">
         <h3>影像逐页<span>${d.images.filter((i) => i.tone === 'bad').length ? d.images.filter((i) => i.tone === 'bad').length + ' 页认不出或不清晰' : '全部认出且清晰'}</span></h3>
-        ${d.kind === 'chushen' ? '<p class="rv-tip">图片认错了：图下面第一行选对的类型（这一件马上重判），第二行写名称如「门诊清单第1页」（可不填）；都会推去改识别</p>' : ''}
-        <div class="dt-imgs">${d.images.map((im) => `<div class="dt-img-box"><a class="dt-img tone-${im.tone}${im.fixed ? ' img-fixed' : ''}" href="/api/desk/image?case=${encodeURIComponent(d.title)}&file=${encodeURIComponent(im.file)}" target="_blank" rel="noopener">
-          ${im.file ? `<img loading="lazy" src="/api/desk/image?case=${encodeURIComponent(d.title)}&file=${encodeURIComponent(im.file)}" alt="">` : ''}
-          <span>第 ${im.n} 页 · ${escapeHtml(im.type)}${im.tag && !im.fixed ? '（' + escapeHtml(im.tag) + '）' : ''}${im.fixed ? '（你改的，机器认成' + escapeHtml(im.machine) + '）' : ''}${im.clear ? '' : ' · 不清晰'}</span></a>
+        ${d.kind === 'chushen' ? '<p class="rv-tip">图片认错了：在图下面选它到底是什么文件（这一件马上重判），会推去改识别</p>' : ''}
+        <div class="dt-imgs">${d.images.map((im) => `<div class="dt-img-box"><a class="dt-img tone-${im.tone}${im.fixed ? ' img-fixed' : ''}" href="/api/desk/image?case=${encodeURIComponent(d.title)}&file=${encodeURIComponent(im.view || im.file)}" target="_blank" rel="noopener">
+          ${im.file ? `<img loading="lazy" src="/api/desk/image?case=${encodeURIComponent(d.title)}&file=${encodeURIComponent(im.view || im.file)}" alt="">` : ''}
+          <span>第 ${im.n} 页${d.kind === 'chushen' && im.file && d.docTypes ? '' : ' · ' + escapeHtml(im.type)}${im.tag && !im.fixed ? '（' + escapeHtml(im.tag) + '）' : ''}${im.fixed ? '（你改的，机器认成' + escapeHtml(im.machine) + '）' : ''}${im.clear ? '' : ' · 不清晰'}</span></a>
           ${d.kind === 'chushen' && im.file && d.docTypes ? `<select class="dt-img-type" data-file="${escapeHtml(im.file)}" data-machine="${escapeHtml(im.machine || im.type)}">
-            ${[...new Set([im.machine || im.type, ...d.docTypes])].map((t) => `<option value="${escapeHtml(t)}" ${t === im.type ? 'selected' : ''}>${t === (im.machine || im.type) ? '机器认的：' : ''}${escapeHtml(t)}</option>`).join('')}
-          </select>
-          <input class="dt-img-name" data-file="${escapeHtml(im.file)}" list="dtImgNames" maxlength="40" placeholder="名称，如 门诊清单第1页（可不填）" value="${escapeHtml(im.name || '')}">` : ''}</div>`).join('')}</div>
-        <datalist id="dtImgNames">${['门诊清单第1页', '住院清单第1页', '电子发票明细第1页', '缴费小票', '门诊病历第1页', '诊断证明', '病案首页第1页', '入院记录第1页', '出院记录第1页', '疫苗接种单', '检查报告']
-          .map((x) => `<option value="${x}">`).join('')}</datalist>
+            ${[...new Set([im.machine || im.type, ...d.docTypes])].map((t) => `<option value="${escapeHtml(t)}" ${t === im.type ? 'selected' : ''}>${escapeHtml(t)}${t === (im.machine || im.type) ? '（机器认的）' : ''}</option>`).join('')}
+          </select>` : ''}</div>`).join('')}</div>
       </section>` : '';
     openModal(`<div class="modal-head"><h2>${escapeHtml(d.title)}</h2><button class="modal-close" data-close>×</button></div>
       <div class="dt">
@@ -1555,7 +1552,7 @@
       catch (e) { toast(e.message); }
     };
     // 066：图片类型认错了，下拉改成对的 → 存更正、按本地数据重判这一件、刷新详情
-    // 每张图两行：类型（下拉）+ 名称（自己写，如「门诊清单第1页」）。改类型会重判这一件；只写名称不用重判
+    // 167：每张图只留一个下拉（这张图到底是什么文件），名称那行去掉（用户 12-10）；改了就重判这一件
     const sendImg = async (file, retype) => {
       const sel = box.querySelector(`.dt-img-type[data-file="${CSS.escape(file)}"]`);
       const inp = box.querySelector(`.dt-img-name[data-file="${CSS.escape(file)}"]`);
