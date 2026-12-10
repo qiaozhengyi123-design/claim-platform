@@ -1,0 +1,16 @@
+{
+  "任务号": "173-条款查询改版验收",
+  "执行方": "DSH（桌面会话）",
+  "执行时间": "2026-12-10 19:21~19:35",
+  "结论": "验收失败：条款查询前端打不开，页面卡在「载入中…」。根因：页面/vendor 下的 .mjs 文件（clause-search-libs.mjs、pdfjs/pdf.min.mjs 等）被平台当成 application/octet-stream 返回，浏览器拒绝加载 ES 模块，整段前端 JS 没执行。修法：server.js 静态文件 MIME 表（约 9125~9127 行，现在只有 .css/.js/.json 三行）加一行 '.mjs': 'text/javascript; charset=utf-8'，改完重启平台即可。",
+  "证据": "fetch /vendor/clause-search-libs.mjs 返回 Content-Type: application/octet-stream（应为 text/javascript）；window.pdfjsLib 是 undefined（模块脚本没执行）；页面 meta 一直是「载入中…」。",
+  "T1_搜索": "没测成（前端没加载；拼音/首字母/错别字搜索是前端 pinyin-pro + Fuse 算的，后端 /api/clause/search 只有简单名字匹配）。",
+  "T2_两种模式": "没测成（同上，页面打不开）。",
+  "T3_截图": "只截了 1 张 与Claude/截图/173-搜索.png（页面卡在「载入中…」的样子），另外 3 张（PDF 原版、文字版、文字版开头）等主脑修完重启后再补。",
+  "待主脑": [
+    "① 加 .mjs 的 MIME 映射：server.js 约 9126 行 '.js': 'text/javascript...' 下面加 '.mjs': 'text/javascript; charset=utf-8'。",
+    "② 修完重启后我再复验（拼音/首字母/错别字搜索、两种模式、关键字红底黄字跳转、4 张截图）。",
+    "③ 后端没问题（172 已验）：/api/clause/search 返回 408 份、/api/clause/doc 能出全文+页码。"
+  ],
+  "红线": "没改代码、没重启平台、没进内网、没发飞书；截图只截条款页面。"
+}
