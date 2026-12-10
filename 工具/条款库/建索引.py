@@ -90,10 +90,13 @@ def main():
         st = p.stat()
         o = old.get(rel)
         if o and o.get("size") == st.st_size and o.get("mtime") == int(st.st_mtime) and not o.get("错误"):
+            o["name"] = re.sub(r"__[0-9A-Za-z]{6,}$", "", p.stem)
             out.append(o)
             continue
         status(进度="%d/%d" % (i, len(files)), 当前=rel)
-        rec = {"id": hashlib.sha1(rel.encode("utf-8")).hexdigest()[:12], "name": p.stem, "rel": rel,
+        # 172：DSH 爬的文件名是「险种全名__attachId前8位.pdf」，显示和搜索时去掉后缀（后缀留在文件名里防重名）
+        name = re.sub(r"__[0-9A-Za-z]{6,}$", "", p.stem)
+        rec = {"id": hashlib.sha1(rel.encode("utf-8")).hexdigest()[:12], "name": name, "rel": rel,
                "ext": p.suffix.lower(), "size": st.st_size, "mtime": int(st.st_mtime)}
         try:
             if rec["ext"] == ".pdf":
