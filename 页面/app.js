@@ -1569,6 +1569,19 @@
       inp.onchange = commit;
       inp.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); inp.blur(); } };
     });
+    // 点规则行标「这条判错了」（176：168 改图片输入框时误删了这段，补回）
+    $$('.dt-row', box).forEach((row) => {
+      row.title = '点一下：标记这条判错了';
+      row.onclick = () => {
+        const key = row.dataset.code || row.dataset.label;
+        if (wrong.has(key)) { wrong.delete(key); paint(); save('wrong'); return; }
+        const mine = prompt(`「${row.dataset.label}」机器判的是「${row.dataset.status}」。你的判断是？`, '');
+        if (mine === null) return;
+        wrong.set(key, { code: row.dataset.code, label: row.dataset.label, machine: row.dataset.status, mine: mine.trim() || '这条判错了' });
+        paint();
+        save('wrong');
+      };
+    });
   }
 
   function showView(name) {
