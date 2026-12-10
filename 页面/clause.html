@@ -72,6 +72,7 @@
   article p.art { text-indent: 0; margin-top: 18px; }
   article p.art b { font-family: "Microsoft YaHei", sans-serif; }
   article p.sub { text-indent: 0; padding-left: 2em; }
+  article p.toc { text-indent: 0; margin: 0 0 4px; color: #374151; font-size: 15px; }
   article .pg { display: block; text-align: center; color: #c0c4cc; font: 12px/1 "Microsoft YaHei", sans-serif; margin: 22px 0; letter-spacing: 2px; }
   mark { background: var(--hit-bg); color: var(--hit-fg); padding: 1px 2px; border-radius: 3px; font-weight: 700; }
   mark::selection, mark *::selection { background: var(--hit-bg); color: var(--hit-fg); }
@@ -124,11 +125,13 @@ let all = [], fuse = null, cat = '', timer = null, poll = null;
 // ================= 主页：险种名搜索 =================
 const py = (t) => pinyin(t, { toneType: 'none', type: 'array', nonZh: 'consecutive' }).join('').toLowerCase().replace(/[^a-z0-9]/g, '');
 const ini = (t) => pinyin(t, { pattern: 'first', toneType: 'none', type: 'array', nonZh: 'consecutive' }).join('').toLowerCase().replace(/[^a-z0-9]/g, '');
+// 175：文件名有的带「【信息披露1】《…》条款」，显示和搜索都去掉这些前缀和书名号
+const cleanName = (n) => String(n).replace(/^[【\[]信息披露\d*[】\]]\s*/, '').replace(/[《》]/g, '').replace(/\s+/g, '').trim() || n;
 const catOf = (f) => (f.rel.includes('/') ? f.rel.split('/')[0] : '');
 async function load() {
   try {
     const r = await api('/api/clause/search?q=');
-    all = r.items.map((f) => ({ ...f, cat: catOf(f), py: py(f.name), ini: ini(f.name) }));
+    all = r.items.map((f) => { const name = cleanName(f.name); return { ...f, name, cat: catOf(f), py: py(name), ini: ini(name) }; });
     fuse = new Fuse(all, { keys: ['py'], includeScore: true, ignoreLocation: true, threshold: 0.25 });
     const cats = [...new Set(all.map((f) => f.cat).filter(Boolean))];
     $('#chips').innerHTML = cats.length ? ['', ...cats].map((c) => `<span class="chip${c === cat ? ' on' : ''}" data-c="${esc(c)}">${c ? esc(c) + ' ' + all.filter((f) => f.cat === c).length : '全部 ' + all.length}</span>`).join('') : '';
@@ -193,7 +196,7 @@ function pdfFind(type, back) {
 const keyOf = () => $('#k').value.replace(/\s+/g, '');
 
 async function openDoc(id) {
-  try { doc = (await api('/api/clause/doc?id=' + encodeURIComponent(id))).doc; } catch (e) { alert(e.message); return; }
+  try { doc = (await api('/api/clause/doc?id=' + encodeURIComponent(id))).doc; doc.name = cleanName(doc.name); } catch (e) { alert(e.message); return; }
   const url = '/api/clause/file?id=' + encodeURIComponent(doc.id);
   $('#home').classList.add('hidden'); $('#doc').classList.remove('hidden');
   $('#docName').textContent = doc.name; $('#docName').title = doc.name;
@@ -231,10 +234,11 @@ const NUMHEAD = /^\d{1,2}(\.\d{1,2})+\s*[^\d\s.．]/;   // 新式条款「2.3 �
 const SUB = /^([一二三四五六七八九十]+[、．.]|[（(][一二三四五六七八九十\d]+[）)]|\d{1,2}[、．.](?!\d)|[①-⑳]|[a-z][.、)）])/;
 const SECTION = /^(条款目录|目\s*录|基本条款|附加条款|阅读指引|条款阅读指引|释\s*义|附\s*表.{0,10}|附\s*则)$/;
 const END = /[。；;！!？?：:]$/;
+const LEADER = /[.．·…‥]{4,}|…{2,}/;   // 目录里的引导点「……第2.3条」
 // 页眉页脚、备案号、附件编号这类不是正文的行（174：DSH 报「附件8-2」「民生保险[2021]…号 请扫描以查询验证」没去掉）
 const JUNK = /^附件\s*[\d\-－—.]+$|民生保险\s*[\[〔［【(（]\s*\d{4}|请扫描|扫码查询|备案|^民生人寿保险股份有限公司$|^[-—－\s]*\d+[-—－\s]*$|^第\s*\d+\s*页(\s*[,，/]?\s*共\s*\d+\s*页)?$|^\d+\s*\/\s*\d+$|^共\s*\d+\s*页/;
 function tidy(pages, name) {
-  const lines = pages.map((p) => String(p).split(/\r?\n/).map((l) => l.replace(/[ \t　 ]+/g, ' ').trim()).filter(Boolean));
+  const lines = pages.map((p) => String(p).split(/\r?\n/).map((l) => l.replace(/\s+/g, ' ').replace(/^附件\s*[\d\-－—.]+\s*[：:]\s*/, '').trim()).filter(Boolean));   // 175：各种空白都算空格；「附件1-2：阅读指引」去掉附件编号
   const seen = new Map();
   if (pages.length >= 3) lines.forEach((ls) => new Set(ls).forEach((l) => seen.set(l, (seen.get(l) || 0) + 1)));
   const nm = String(name || '').replace(/\s+/g, '');
@@ -247,9 +251,9 @@ function tidy(pages, name) {
     ls.forEach((raw) => {
       if (junk(raw)) return;
       const short = raw.length <= 24 && !/[，。；：,;:]/.test(raw);
-      let kind = SECTION.test(raw) ? 'h2' : CHAPTER.test(raw) && raw.length < 30 && !END.test(raw) ? 'h2'
+      let kind = LEADER.test(raw) ? 'toc' : SECTION.test(raw) ? 'h2' : CHAPTER.test(raw) && raw.length < 30 && !END.test(raw) ? 'h2'
         : ARTICLE.test(raw) ? 'art' : NUMHEAD.test(raw) ? (short ? 'art' : 'sub') : /^\d{1,2}[.、．](?!\d)/.test(raw) && short ? 'h3' : SUB.test(raw) ? 'sub' : 'p';   // 「1.您与我们的合同」大节标题
-      const l = raw.replace(/([一-龥，。；：、（）【】“”《》])\s+(?=[一-龥，。；：、（）【】“”《》])/g, '$1');
+      const l = (kind === 'toc' ? raw.replace(/\s*([.．·…‥]{4,}|…{2,})\s*/g, ' …… ') : raw).replace(/([一-龥，。；：、（）【】“”《》])\s+(?=[一-龥，。；：、（）【】“”《》])/g, '$1');
       const last = out[out.length - 1];
       // 「第一条」一行、「【保险合同构成】」下一行 → 并成一个条标题
       if (kind === 'p' && /^【[^】]+】/.test(l) && last && last.kind === 'art' && last.title && /条$/.test(last.t)) {
@@ -260,7 +264,7 @@ function tidy(pages, name) {
       }
       if (!cur || kind !== 'p' || END.test(cur.t)) { cur = { kind, t: l, page: pi + 1 }; out.push(cur); }
       else cur.t += (/[A-Za-z0-9]$/.test(cur.t) && /^[A-Za-z0-9]/.test(l) ? ' ' : '') + l;
-      if (kind === 'h2' || kind === 'h3') cur = null;
+      if (kind === 'h2' || kind === 'h3' || kind === 'toc') cur = null;
       else if (kind === 'art' && short) { cur.title = true; cur = null; }   // 单独一行的条标题，下一行另起段
     });
   });
@@ -289,7 +293,7 @@ function textFind() {
     if (x.kind === 'art') {
       const m = x.t.match(/^(第[^条]{1,8}条\s*(?:【[^】]*】)?)([\s\S]*)$/) || [x.t, x.t, ''];
       h = x.title ? `<p class="art"><b>${marked(x.t, key)}</b></p>` : `<p class="art"><b>${marked(m[1], key)}</b> ${marked(m[2], key)}</p>`;
-    } else { const tag = { h2: 'h2', h3: 'h3' }[x.kind] || 'p'; h = `<${tag}${x.kind === 'sub' ? ' class="sub"' : ''}>${marked(x.kind === 'h2' ? x.t.replace(/^(第[^章节]{1,6}[章节])\s*/, '$1　') : x.t, key)}</${tag}>`; }
+    } else { const tag = { h2: 'h2', h3: 'h3' }[x.kind] || 'p'; h = `<${tag}${x.kind === 'sub' ? ' class="sub"' : x.kind === 'toc' ? ' class="toc"' : ''}>${marked(x.kind === 'h2' ? x.t.replace(/^(第[^章节]{1,6}[章节])\s*/, '$1　') : x.t, key)}</${tag}>`; }
     for (let i = n0; i < hits.length; i++) hits[i] = x.page;
     return h;
   }).join('');
