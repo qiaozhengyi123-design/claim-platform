@@ -2943,6 +2943,7 @@
     $('#deskLibrary').onclick = openFlowLibrary;
     $('#deskTools').onclick = openCapabilities;
     $('#deskAgent').onclick = openAgent;
+    if ($('#deskClause')) $('#deskClause').onclick = () => window.open('/clause.html', '_blank');   // 171 条款查询
 
     $('#deskCreate').onclick = openNewFlow;
     $('#brandBtn').addEventListener('click', () => { if (state.view !== 'desk') goHome(); });

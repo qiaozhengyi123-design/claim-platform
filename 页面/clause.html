@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>条款查询</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  /* 171 条款查询：主页搜险种名 → 点进条款 → 条款里搜关键字、上下跳 */
+  :root { --ink: #1d2939; --sub: #667085; --line: #e4e7ec; --bg: #f6f7f9; --blue: #2e6be6; --hit: #ffe58a; --cur: #ff9f1c; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 15px/1.6 "Microsoft YaHei", "PingFang SC", system-ui, sans-serif; color: var(--ink); background: var(--bg); }
+  header { position: sticky; top: 0; z-index: 5; background: #fff; border-bottom: 1px solid var(--line); padding: 14px 24px; display: flex; gap: 12px; align-items: center; }
+  header h1 { font-size: 18px; margin: 0 8px 0 0; white-space: nowrap; }
+  input[type=search] { flex: 1; font: inherit; font-size: 17px; padding: 10px 14px; border: 1px solid #cfd4dc; border-radius: 10px; outline: none; }
+  input[type=search]:focus { border-color: var(--blue); box-shadow: 0 0 0 3px #2e6be622; }
+  button { font: inherit; padding: 8px 14px; border: 1px solid #cfd4dc; border-radius: 8px; background: #fff; cursor: pointer; white-space: nowrap; }
+  button:hover { border-color: var(--blue); color: var(--blue); }
+  button:disabled { opacity: .5; cursor: default; }
+  main { max-width: 1100px; margin: 0 auto; padding: 18px 24px 60px; }
+  .meta { color: var(--sub); font-size: 13px; margin-bottom: 12px; }
+  .list { display: grid; gap: 8px; }
+  .item { background: #fff; border: 1px solid var(--line); border-radius: 10px; padding: 12px 16px; cursor: pointer; display: flex; justify-content: space-between; gap: 12px; }
+  .item:hover { border-color: var(--blue); }
+  .item b { font-weight: 600; }
+  .item small { color: var(--sub); }
+  .tag { font-size: 12px; padding: 1px 8px; border-radius: 10px; background: #fef0c7; color: #93370d; margin-left: 6px; }
+  .empty { color: var(--sub); padding: 40px 0; text-align: center; }
+  .bar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .bar .count { color: var(--sub); min-width: 150px; }
+  .doc-title { font-size: 20px; margin: 0 0 4px; }
+  .page { background: #fff; border: 1px solid var(--line); border-radius: 10px; padding: 16px 20px; margin-top: 12px; }
+  .page h3 { margin: 0 0 8px; font-size: 13px; color: var(--sub); font-weight: normal; }
+  .page pre { margin: 0; white-space: pre-wrap; word-break: break-all; font: inherit; }
+  mark { background: var(--hit); padding: 0 1px; border-radius: 2px; }
+  mark.cur { background: var(--cur); color: #fff; }
+  .hidden { display: none !important; }
+</style>
+</head>
+<body>
+<header id="homeHead">
+  <h1>条款查询</h1>
+  <input type="search" id="q" placeholder="输入险种名字，如 鑫享终身寿险（记不全也行）" autofocus>
+  <button id="reindex" title="DSH 爬了新条款放进 数据\条款库 后点这个">重新建索引</button>
+</header>
+<header id="docHead" class="hidden">
+  <button id="back">← 返回</button>
+  <input type="search" id="k" placeholder="在这份条款里找关键字，回车下一处，Shift+回车上一处">
+  <span class="count" id="count"></span>
+  <button id="prev" title="上一处">↑</button>
+  <button id="next" title="下一处">↓</button>
+  <a id="orig" target="_blank" rel="noopener"><button>打开原文</button></a>
+</header>
+<main>
+  <section id="home">
+    <div class="meta" id="meta"></div>
+    <div class="list" id="list"></div>
+  </section>
+  <section id="doc" class="hidden">
+    <h2 class="doc-title" id="docName"></h2>
+    <div class="meta" id="docMeta"></div>
+    <div id="pages"></div>
+  </section>
+</main>
+<script>
+(() => {
+  const $ = (s) => document.querySelector(s);
+  const esc = (t) => String(t).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  const api = async (u, o) => { const r = await fetch(u, o); const j = await r.json(); if (!j.ok) throw new Error(j.error || '出错了'); return j; };
+  let doc = null, hits = [], cur = -1, timer = null, poll = null, lastKey = '';
+
+  // —— 主页：搜险种名 ——
+  async function search() {
+    const q = $('#q').value.trim();
+    try {
+      const r = await api('/api/clause/search?q=' + encodeURIComponent(q));
+      const built = r.builtAt ? '，索引建于 ' + r.builtAt.replace('T', ' ') : '';
+      $('#meta').textContent = r.running ? '正在建索引' + (r.progress ? '（' + (r.progress.进度 || '') + '）' : '') + '，建完自动刷新'
+        : (r.total ? '共 ' + r.total + ' 份条款' + built + (q ? '，对上 ' + r.items.length + ' 份' : '') : '还没有条款：把 PDF / Word 放进 数据\\条款库\\（文件名就是险种名），再点「重新建索引」') + (r.last ? '。上次：' + r.last : '');
+      $('#reindex').disabled = r.running;
+      clearInterval(poll); if (r.running) poll = setInterval(search, 4000);
+      $('#list').innerHTML = r.items.length ? r.items.map((f) => `<div class="item" data-id="${esc(f.id)}">
+          <span><b>${esc(f.name)}</b>${f.noText ? '<span class="tag">扫描件没认出字</span>' : ''}${f.error ? '<span class="tag">' + esc(f.error) + '</span>' : ''}</span>
+          <small>${f.pages ? f.pages + ' 页 · ' : ''}${esc(f.ext.replace('.', '').toUpperCase())}${f.rel.includes('/') ? ' · ' + esc(f.rel.split('/').slice(0, -1).join('/')) : ''}</small></div>`).join('')
+        : (r.total && q ? '<div class="empty">没找到名字里带「' + esc(q) + '」的条款，少写几个字试试</div>' : '');
+    } catch (e) { $('#meta').textContent = e.message; }
+  }
+  $('#q').oninput = () => { clearTimeout(timer); timer = setTimeout(search, 200); };
+  $('#list').onclick = (e) => { const it = e.target.closest('.item'); if (it) openDoc(it.dataset.id); };
+  $('#reindex').onclick = async () => { try { await api('/api/clause/reindex', { method: 'POST' }); search(); } catch (e) { alert(e.message); } };
+
+  // —— 详情：条款全文 + 关键字定位 ——
+  async function openDoc(id) {
+    try { doc = (await api('/api/clause/doc?id=' + encodeURIComponent(id))).doc; } catch (e) { alert(e.message); return; }
+    $('#home').classList.add('hidden'); $('#homeHead').classList.add('hidden');
+    $('#doc').classList.remove('hidden'); $('#docHead').classList.remove('hidden');
+    $('#docName').textContent = doc.name;
+    $('#docMeta').textContent = (doc.pages.length ? doc.pages.length + ' 页' : '') + (doc.error ? '　' + doc.error : '') + (doc.noText ? '　扫描件没认出字，点「打开原文」看' : '');
+    $('#orig').href = '/api/clause/file?id=' + encodeURIComponent(doc.id);
+    $('#k').value = ''; history.pushState({ doc: id }, '', '#' + id);
+    find(); scrollTo(0, 0); $('#k').focus();
+  }
+  function home() {
+    doc = null;
+    $('#doc').classList.add('hidden'); $('#docHead').classList.add('hidden');
+    $('#home').classList.remove('hidden'); $('#homeHead').classList.remove('hidden');
+    $('#q').focus();
+  }
+  $('#back').onclick = () => history.back();
+  window.onpopstate = () => { if (doc) home(); };
+
+  // 找关键字：忽略空格和换行（PDF 抽出来的字常在词中间断行，「保险\n责任」也要找得到）
+  function find() {
+    const key = $('#k').value.replace(/\s+/g, '');
+    hits = []; cur = -1; lastKey = key;
+    const html = doc.pages.map((text, pi) => {
+      let body = esc(text);
+      if (key) {
+        const pos = [], idx = [];
+        let flat = '';
+        for (let i = 0; i < text.length; i++) if (!/\s/.test(text[i])) { flat += text[i]; idx.push(i); }
+        const fl = flat.toLowerCase(), kl = key.toLowerCase();
+        for (let at = fl.indexOf(kl); at >= 0; at = fl.indexOf(kl, at + kl.length)) pos.push([idx[at], idx[at + kl.length - 1] + 1]);
+        if (pos.length) {
+          let out = '', last = 0;
+          for (const [a, b] of pos) { out += esc(text.slice(last, a)) + `<mark data-n="${hits.length}">` + esc(text.slice(a, b)) + '</mark>'; hits.push(pi + 1); last = b; }
+          body = out + esc(text.slice(last));
+        }
+      }
+      return `<div class="page"><h3>第 ${pi + 1} 页</h3><pre>${body}</pre></div>`;
+    }).join('');
+    $('#pages').innerHTML = html || '<div class="empty">这份没有能显示的文字，点「打开原文」看</div>';
+    $('#count').textContent = key ? (hits.length ? '共 ' + hits.length + ' 处' : '没找到') : '';
+    if (hits.length) go(0);
+  }
+  function go(n) {
+    if (!hits.length) return;
+    cur = (n + hits.length) % hits.length;
+    document.querySelectorAll('mark.cur').forEach((m) => m.classList.remove('cur'));
+    const m = document.querySelector(`mark[data-n="${cur}"]`);
+    if (m) { m.classList.add('cur'); m.scrollIntoView({ block: 'center' }); }
+    $('#count').textContent = `第 ${cur + 1} / ${hits.length} 处（第 ${hits[cur]} 页）`;
+  }
+  $('#k').oninput = () => { clearTimeout(timer); timer = setTimeout(find, 250); };
+  $('#k').onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); clearTimeout(timer); if ($('#k').value.replace(/\s+/g, '') !== lastKey) find(); else go(cur + (e.shiftKey ? -1 : 1)); } };
+  $('#next').onclick = () => go(cur + 1);
+  $('#prev').onclick = () => go(cur - 1);
+
+  search();
+})();
+</script>
+</body>
+</html>

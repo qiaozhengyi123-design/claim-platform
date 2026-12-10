@@ -438,6 +438,49 @@ function localModuleAnswer(mod, question, settings) {
 
 const COORDINATOR_RE = /总经理|总控|总管/;
 
+// —— 171 条款查询：数据\\条款库\\ 里 DSH 爬来的条款（PDF/Word），工具\\条款库\\建索引.py 抽成文字写 _索引.json ——
+const CLAUSE_DIR = path.join(DATA, '条款库');
+const clauseState = { at: 0, idx: null, running: false };
+function clauseIndex() {
+  const f = path.join(CLAUSE_DIR, '_索引.json');
+  let m = 0; try { m = fs.statSync(f).mtimeMs; } catch (e) { return { 建于: '', 共: 0, 文件: [] }; }
+  if (!clauseState.idx || clauseState.at !== m) { clauseState.idx = readJson(f, { 文件: [] }); clauseState.at = m; }
+  return clauseState.idx;
+}
+const clauseNorm = (t) => String(t || '').toLowerCase().replace(/[\s（）()【】\[\]「」《》<>·・\-_—、，,.:：]/g, '');
+function clauseSearch(q) {
+  const files = clauseIndex().文件 || [];
+  const brief = (f, score) => ({ id: f.id, name: f.name, rel: f.rel, ext: f.ext, pages: (f.pages || []).length, noText: !!f.无文字, error: f.错误 || '', score });
+  if (!clauseNorm(q)) return files.map((f) => brief(f, 0)).sort((a, b) => a.name.localeCompare(b.name, 'zh')).slice(0, 300);
+  // 口头叫法换成条款名里的写法再找一遍，取高分（重疾 → 重大疾病）
+  const variants = [...new Set([String(q), String(q).replace(/重疾/g, '重大疾病').replace(/意外险/g, '意外伤害').replace(/医疗险/g, '医疗保险')])];
+  const scoreOf = (n, qq) => {
+    const nq = clauseNorm(qq), terms = String(qq).split(/\s+/).map(clauseNorm).filter(Boolean), chars = [...new Set(nq)];
+    if (n.includes(nq)) return 100 - Math.min(40, (n.length - nq.length) / 2);   // 名字里整串都有
+    if (terms.length > 1 && terms.every((t) => n.includes(t))) return 60;   // 空格隔开的几个词都有
+    const hit = chars.filter((c) => n.includes(c)).length / chars.length;   // 记不全名字，大部分字对得上
+    return hit >= 0.7 && nq.length >= 3 ? 40 * hit : 0;
+  };
+  const out = [];
+  for (const f of files) {
+    const n = clauseNorm(f.name);
+    const score = Math.max(...variants.map((v) => scoreOf(n, v)));
+    if (score) out.push(brief(f, score));
+  }
+  return out.sort((a, b) => b.score - a.score || a.name.length - b.name.length).slice(0, 100);
+}
+function clauseReindex() {
+  if (clauseState.running) return { ok: false, error: '正在建索引，等它跑完' };
+  const py = ['C:\\Users\\qzy\\Tools\\rapidocr\\Scripts\\python.exe'].find((x) => fs.existsSync(x)) || findPythonPath();
+  clauseState.running = true;
+  require('child_process').execFile(py, [path.join(ROOT, '工具', '条款库', '建索引.py')],
+    { timeout: 6 * 3600000, windowsHide: true, encoding: 'utf8', maxBuffer: 8 * 1024 * 1024, env: { ...process.env, PYTHONIOENCODING: 'utf-8' } },
+    (err, out, errOut) => {
+      clauseState.running = false;
+      clauseState.last = err ? '建索引出错：' + String(errOut || err.message || err).trim().slice(-300) : String(out || '').trim().split(/\r?\n/).pop();
+    });
+  return { ok: true };
+}
 function findPythonPath() {
   const candidates = [
     path.join(ROOT, '程序', 'python', 'Scripts', 'python.exe'),
@@ -9088,6 +9131,9 @@ function serveFile(res, file) {
       '.webp': 'image/webp',
       '.svg': 'image/svg+xml',
       '.ico': 'image/x-icon',
+      '.pdf': 'application/pdf',
+      '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      '.doc': 'application/msword',
     };
     res.writeHead(200, { 'Content-Type': mime[path.extname(file).toLowerCase()] || 'application/octet-stream', 'Cache-Control': 'no-store' });
     res.end(data);
@@ -11268,6 +11314,26 @@ const server = http.createServer(async (req, res) => {
       if (!cases.length) return sendJson(res, 400, { ok: false, error: '没有批过的件可以重审' });
       const n = rereviewStart(cases, body.mode);
       return sendJson(res, 200, { ok: true, added: n, msg: `已排上 ${n} 件重审` + (rereview.mode === 'full' ? '（重认图，一件几分钟，跑完飞书告诉你）' : '（只重算，很快）') });
+    }
+    if (pathname === '/api/clause/search' && req.method === 'GET') {
+      const idx = clauseIndex();
+      let prog = null; try { prog = readJson(path.join(CLAUSE_DIR, '_建索引进度.json'), null); } catch (e) { /* ignore */ }
+      return sendJson(res, 200, { ok: true, total: (idx.文件 || []).length, builtAt: idx.建于 || '', running: clauseState.running, progress: clauseState.running ? prog : null, last: clauseState.last || '', items: clauseSearch(url.searchParams.get('q') || '') });
+    }
+    if (pathname === '/api/clause/doc' && req.method === 'GET') {
+      const f = (clauseIndex().文件 || []).find((x) => x.id === String(url.searchParams.get('id') || ''));
+      if (!f) return sendJson(res, 404, { ok: false, error: '找不到这份条款，可能要重新建索引' });
+      return sendJson(res, 200, { ok: true, doc: { id: f.id, name: f.name, rel: f.rel, ext: f.ext, pages: f.pages || [], noText: !!f.无文字, error: f.错误 || '' } });
+    }
+    if (pathname === '/api/clause/file' && req.method === 'GET') {
+      const f = (clauseIndex().文件 || []).find((x) => x.id === String(url.searchParams.get('id') || ''));
+      const file = f && path.resolve(CLAUSE_DIR, f.rel);
+      if (!file || !file.startsWith(path.resolve(CLAUSE_DIR) + path.sep) || !fs.existsSync(file)) return sendJson(res, 404, { ok: false, error: '原文件不在了' });
+      return serveFile(res, file);
+    }
+    if (pathname === '/api/clause/reindex' && req.method === 'POST') {
+      const r = clauseReindex();
+      return sendJson(res, r.ok ? 200 : 409, r);
     }
     if (pathname === '/api/review/image' && req.method === 'POST') {
       const body = await readBody(req);
