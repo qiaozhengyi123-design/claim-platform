@@ -451,7 +451,7 @@ const clauseNorm = (t) => String(t || '').toLowerCase().replace(/[\s（）()【�
 function clauseSearch(q) {
   const files = clauseIndex().文件 || [];
   const brief = (f, score) => ({ id: f.id, name: f.name, rel: f.rel, ext: f.ext, pages: (f.pages || []).length, noText: !!f.无文字, error: f.错误 || '', score });
-  if (!clauseNorm(q)) return files.map((f) => brief(f, 0)).sort((a, b) => a.name.localeCompare(b.name, 'zh')).slice(0, 300);
+  if (!clauseNorm(q)) return files.map((f) => brief(f, 0)).sort((a, b) => a.name.localeCompare(b.name, 'zh'));   // 173：空搜给全部，页面自己按拼音/模糊搜
   // 口头叫法换成条款名里的写法再找一遍，取高分（重疾 → 重大疾病）
   const variants = [...new Set([String(q), String(q).replace(/重疾/g, '重大疾病').replace(/意外险/g, '意外伤害').replace(/医疗险/g, '医疗保险')])];
   const scoreOf = (n, qq) => {
