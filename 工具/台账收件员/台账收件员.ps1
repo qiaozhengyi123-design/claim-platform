@@ -1,0 +1,139 @@
+﻿# 台账收件员（164）：把平台收件夹里的登记整包写进用户开着的 WPS 台账，替代填表程序的「收件模式」
+# - 必须 -MTA 跑：163 实测 STA 里连 WPS 会崩/连不上，MTA 能连。由同目录 启动台账收件员.vbs 后台静默拉起（开机启动也指向它）
+# - 只管平台收件夹，不碰剪贴板；跟桌面填表程序共用写表锁（CaseClipboardAssistant_WriteLock），写表时互相排队
+# - 写成功才挪进「已处理」；没写成留在收件夹，1 分钟后重试（中途被关也不丢件）；整包不全/不对挪进「有问题」
+# - 只认 B 列后四位对上、且 A 列是空的或就是这个立案号的那一行，不覆盖别的案子
+# - 日志、心跳在 数据\台账收件员\（不进仓库）；日志只记尾号，不记人名
+param([switch]$Once)
+$ErrorActionPreference = 'Stop'
+$Root = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
+$Data = Join-Path $Root '数据\台账收件员'
+New-Item -ItemType Directory -Force -Path $Data | Out-Null
+function L([string]$m) {
+    try { Add-Content -LiteralPath (Join-Path $Data ('日志-' + (Get-Date -Format 'yyyy-MM') + '.txt')) -Value ((Get-Date -Format 'yyyy-MM-dd HH:mm:ss') + ' ' + $m) -Encoding UTF8 } catch {}
+}
+
+if ([Threading.Thread]::CurrentThread.GetApartmentState() -ne [Threading.ApartmentState]::MTA) { L '没用 -MTA 起，退出（请双击 启动台账收件员.vbs）'; exit 2 }
+$created = $false
+$single = New-Object Threading.Mutex($true, 'TaizhangShoujianyuan_Single', [ref]$created)
+if (-not $created) { exit 0 }   # 已经有一份在跑
+$writeLock = New-Object Threading.Mutex($false, 'CaseClipboardAssistant_WriteLock')
+
+$Inbox = Join-Path $HOME 'Desktop\智能体平台总工作区\台账收件'
+try { $c = Get-Content -LiteralPath (Join-Path $Root '数据\自动填表.json') -Raw -Encoding UTF8 | ConvertFrom-Json; if ($c.inbox) { $Inbox = [string]$c.inbox } } catch {}
+$WbName = '新系统理赔登记.xlsx'
+$SheetName = '立案台账'
+$Fields = @('立案号', '出险人', '出险地点', '理赔类型', '案件类型', '投保人', '业务员')
+$Cols = @{ '立案号' = 1; '出险人' = 5; '投保人' = 6; '出险地点' = 7; '案件类型' = 10; '理赔类型' = 11; '业务员' = 12 }
+$nextTry = @{}
+
+function Clean($v) { if ($null -eq $v) { return '' }; return (([string]$v).Replace([char]0x3000, ' ') -replace '\s+', '') }
+function Norm4($v) {
+    $s = Clean $v
+    if ($s -match '^\d+\.0$') { $s = $s.Substring(0, $s.Length - 2) }
+    if ($s -match '^\d+$' -and $s.Length -lt 4) { $s = $s.PadLeft(4, '0') }
+    return $s
+}
+function Parse([string]$t) {
+    $d = @{}
+    foreach ($ln in ($t -split "`r?`n")) {
+        $i = $ln.IndexOf('='); if ($i -le 0) { continue }
+        $k = Clean $ln.Substring(0, $i)
+        if ($Fields -contains $k) { $d[$k] = Clean $ln.Substring($i + 1) }
+    }
+    return $d
+}
+function Check($d) {
+    $bad = @()
+    foreach ($f in $Fields) { if (-not $d[$f]) { $bad += ('缺' + $f) } }
+    if ($d['立案号'] -and $d['立案号'] -notmatch '^LA\d{18}$') { $bad += '立案号格式不对' }
+    foreach ($f in @('出险人', '投保人', '业务员')) { if ($d[$f] -and $d[$f] -notmatch '^[一-龥]{2,4}$') { $bad += ($f + '不像人名') } }
+    if ($d['理赔类型'] -and @('医疗', '非医疗') -notcontains $d['理赔类型']) { $bad += '理赔类型不对' }
+    if ($d['案件类型'] -and @('普通', '简易') -notcontains $d['案件类型']) { $bad += '案件类型不对' }
+    return ($bad -join '、')
+}
+function Find-Workbook {
+    foreach ($prog in @('Ket.Application', 'Excel.Application', 'ET.Application')) {
+        $app = $null
+        try { $app = [Runtime.InteropServices.Marshal]::GetActiveObject($prog) } catch { continue }
+        try {
+            $n = [int]$app.Workbooks.Count
+            for ($i = 1; $i -le $n; $i++) { $wb = $app.Workbooks.Item($i); if ([string]$wb.Name -eq $WbName) { return $wb } }
+        } catch { L ('读 ' + $prog + ' 的工作簿出错：' + $_.Exception.Message) }
+    }
+    return $null
+}
+function Write-Case($d) {
+    $wb = Find-Workbook
+    if (-not $wb) { throw ('没找到开着的「' + $WbName + '」（台账要在 WPS 里打开）') }
+    $ws = $wb.Worksheets.Item($SheetName)
+    $no = $d['立案号']; $suffix = $no.Substring($no.Length - 4)
+    $ur = $ws.UsedRange; $last = [int]$ur.Row + [int]$ur.Rows.Count + 50
+    $bv = $ws.Range($ws.Cells.Item(3, 2), $ws.Cells.Item($last, 2)).Value2
+    $av = $ws.Range($ws.Cells.Item(3, 1), $ws.Cells.Item($last, 1)).Value2
+    $lo = $bv.GetLowerBound(0); $c0 = $bv.GetLowerBound(1); $ac0 = $av.GetLowerBound(1)
+    $row = 0; $empty = 0; $taken = 0
+    for ($i = $lo; $i -le $bv.GetUpperBound(0); $i++) {
+        if ((Norm4 $bv[$i, $c0]) -ne $suffix) { continue }
+        $a = Clean $av[$i, $ac0]
+        if ($a -eq $no) { $row = 3 + $i - $lo; break }
+        if (-not $a) { if (-not $empty) { $empty = 3 + $i - $lo } } else { $taken++ }
+    }
+    if (-not $row) { $row = $empty }
+    if (-not $row) {
+        if ($taken) { throw ('B 列后四位 ' + $suffix + ' 的行 A 列已是别的立案号，不覆盖') }
+        throw ('B 列没找到后四位 ' + $suffix + '（台账里还没这一行）')
+    }
+    foreach ($f in $Fields) { $ws.Cells.Item($row, $Cols[$f]).Value2 = $d[$f] }
+    foreach ($f in $Fields) { if ((Clean $ws.Cells.Item($row, $Cols[$f]).Value2) -ne (Clean $d[$f])) { throw ('写后核对不一致：' + $f) } }
+    $saved = $false
+    for ($k = 1; $k -le 4 -and -not $saved; $k++) { try { $wb.Save(); $saved = $true } catch { Start-Sleep -Milliseconds (400 * $k) } }
+    if (-not $saved) { throw '已写进单元格但保存没成功（WPS 可能在自动保存/同步），下次重试会再写一遍' }
+    return $row
+}
+function Move-To($f, [string]$sub) {
+    $dir = Join-Path $Inbox $sub
+    New-Item -ItemType Directory -Force -Path $dir | Out-Null
+    Move-Item -LiteralPath $f.FullName -Destination (Join-Path $dir ((Get-Date -Format 'yyyyMMdd-HHmmss-') + $f.Name)) -Force
+}
+function Process-File($f) {
+    $tail = ''
+    try { $t = [IO.File]::ReadAllText($f.FullName, [Text.Encoding]::UTF8) } catch { $nextTry[$f.Name] = (Get-Date).AddSeconds(30); return }
+    if ($t -notmatch 'CLAIM_ASSISTANT_V1') { L ('不是登记整包，挪进 有问题：' + $f.Name); Move-To $f '有问题'; return }
+    $d = Parse $t
+    if ($d['立案号']) { $tail = $d['立案号'].Substring([Math]::Max(0, $d['立案号'].Length - 4)) }
+    $bad = Check $d
+    if ($bad) { L ('尾号' + $tail + ' 整包不全或不对（' + $bad + '），挪进 有问题'); Move-To $f '有问题'; return }
+    $got = $false
+    try { $got = $writeLock.WaitOne(20000) } catch [Threading.AbandonedMutexException] { $got = $true }
+    if (-not $got) { L ('尾号' + $tail + ' 等写表锁 20 秒没等到，稍后再试'); $nextTry[$f.Name] = (Get-Date).AddSeconds(30); return }
+    try {
+        $row = Write-Case $d
+        Move-To $f '已处理'
+        $nextTry.Remove($f.Name)
+        L ('尾号' + $tail + ' 已写进第 ' + $row + ' 行并保存')
+    } catch {
+        L ('尾号' + $tail + ' 没写成，1 分钟后重试：' + $_.Exception.Message)
+        $nextTry[$f.Name] = (Get-Date).AddMinutes(1)
+    } finally {
+        $writeLock.ReleaseMutex()
+        [GC]::Collect(); [GC]::WaitForPendingFinalizers()
+    }
+}
+
+L ('台账收件员启动，收件夹：' + $Inbox + ($(if ($Once) { '（只处理一件就退出）' } else { '' })))
+$lastBeat = [datetime]::MinValue
+while ($true) {
+    if (((Get-Date) - $lastBeat).TotalSeconds -ge 30) {
+        try { Set-Content -LiteralPath (Join-Path $Data 'heartbeat.txt') -Value (Get-Date -Format s) -Encoding ASCII } catch {}
+        $lastBeat = Get-Date
+    }
+    $files = @(); try { $files = @(Get-ChildItem -LiteralPath $Inbox -Filter '*.txt' -File -ErrorAction Stop | Sort-Object LastWriteTime) } catch {}
+    foreach ($f in $files) {
+        if ($nextTry.ContainsKey($f.Name) -and (Get-Date) -lt $nextTry[$f.Name]) { continue }
+        Process-File $f
+        break   # 一轮只处理一件
+    }
+    if ($Once) { break }
+    Start-Sleep -Seconds 10
+}

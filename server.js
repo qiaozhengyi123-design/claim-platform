@@ -9297,31 +9297,16 @@ function fillerConfig() {
 const fillerState = { error: '', startedAt: 0, stuckAlerted: '', downAlerted: false, restarts: 0, lnkMade: false };
 // 146：收件模式每 30 秒写一次心跳；2 分钟没心跳 = 没在跑或卡死（12-08 16:23 起收件线卡住、进程还在，tasklist 看不出来）
 function fillerHeartbeatAge() {
-  try { return Date.now() - fs.statSync(path.join(path.dirname(fillerConfig().exePath), 'inbox-heartbeat.txt')).mtimeMs; } catch (e) { return Infinity; }
+  // 164：收件改由 工具\\台账收件员（PowerShell -MTA 脚本）做，心跳在 数据\\台账收件员\\heartbeat.txt
+  try { return Date.now() - fs.statSync(path.join(DATA, '台账收件员', 'heartbeat.txt')).mtimeMs; } catch (e) { return Infinity; }
 }
 function fillerRunning() {
   return process.platform === 'win32' && fillerHeartbeatAge() < 2 * 60000;
 }
 function fillerEnsure() {
   if (process.platform !== 'win32' || fillerRunning()) { fillerState.error = ''; return; }
-  const cfg = fillerConfig();
-  if (!fs.existsSync(cfg.exePath)) { fillerState.error = '找不到填表程序：' + cfg.exePath; return; }
-  // 156：平台不再自己拉起收件线。平台由 git 通道计划任务起，它拉起的收件线看不到用户开着的 WPS（155 实测：心跳在、表格实例 0、一件写不进），
-  // 经 explorer 拉又报 0xc0000142（153）。改成收件线只从用户这边起：平台只建 bin\\收件模式.lnk；「开机启动」那个平台没权限建（156 UnauthorizedAccess），156 DSH 在用户这边建好了，
-  // 没在跑就飞书提醒一次让用户双击 bin\收件模式.lnk（fillerWatch 发）。卡死的进程也不杀（杀了没人起）
-  const lnk = path.join(path.dirname(cfg.exePath), '收件模式.lnk');
-  fillerState.error = '收件线没在跑，请双击填表程序 bin 里的「收件模式」（开机会自动起）';
-  if (fillerState.lnkMade) return;
-  fillerState.lnkMade = true;
-  const q = (x) => "'" + String(x).replace(/'/g, "''") + "'";
-  const mk = (to) => `$s = (New-Object -ComObject WScript.Shell).CreateShortcut(${to}); $s.TargetPath = ${q(cfg.exePath)}; $s.Arguments = '--inbox'; $s.WorkingDirectory = ${q(path.dirname(cfg.exePath))}; $s.WindowStyle = 7; $s.Save(); `;
-  const ps = mk(q(lnk));
-  // 149：-EncodedCommand（-Command 引号会被转义坏）；153：不 detached（detached 时 PowerShell 不执行）
-  require('child_process').execFile('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', Buffer.from(ps, 'utf16le').toString('base64')],
-    { windowsHide: true, timeout: 60000, encoding: 'utf8' }, (err, out, errOut) => {
-      const msg = String(errOut || '').trim() || String(out || '').trim() || (err ? String(err.message || err) : '');
-      try { fs.appendFileSync(path.join(DATA, '填表看门狗日志.txt'), `${nowIso()} 建 bin\\收件模式.lnk：${err ? '失败' : '好了'}${msg ? '；' + msg.slice(-300) : ''}\r\n`); } catch (e) {}
-    });
+  // 156/164：平台不自己拉起（平台起的进程连不上用户的 WPS），只提醒用户双击；开机启动文件夹里有指向它的快捷方式
+  fillerState.error = '台账收件员没在跑，请双击 工具\\台账收件员\\启动台账收件员.vbs（开机会自动起）';
 }
 function fillerFiles(dir) {
   try { return fs.readdirSync(dir).filter((n) => n.toLowerCase().endsWith('.txt')).map((n) => ({ name: n, mtime: fs.statSync(path.join(dir, n)).mtimeMs })); } catch (e) { return []; }
@@ -9337,12 +9322,12 @@ function fillerWatch() {
   fillerEnsure();
   const info = fillerInfo();
   if (!info.running && !fillerState.downAlerted && (fillerState.error || Date.now() - fillerState.startedAt > 120000)) {
-    fillerState.downAlerted = feishuToSelf('⚠️ 自动填表程序没在跑' + (fillerState.error ? '：' + fillerState.error : '（拉起失败）') + '。自动初审的台账登记会先攒在收件夹里，程序起来后补登。').ok;
+    fillerState.downAlerted = feishuToSelf('⚠️ 台账收件员没在跑' + (fillerState.error ? '：' + fillerState.error : '（拉起失败）') + '。自动初审的台账登记会先攒在收件夹里，程序起来后补登。').ok;
   } else if (info.running && fillerState.downAlerted) { fillerState.downAlerted = false; }
   const stuck = info.pending.filter((f) => Date.now() - f.mtime > 3 * 60000).map((f) => f.name.replace(/\.txt$/i, ''));
   const key = stuck.join(',');
   if (stuck.length && key !== fillerState.stuckAlerted) {
-    if (feishuToSelf(`⚠️ 有 ${stuck.length} 件台账登记卡住 3 分钟了（${stuck.map((x) => x.slice(-4)).join('、')}）：多半是台账没在 WPS 里打开、单元格在编辑状态，或填表程序弹了提示框没点。处理完会自动接着登。`).ok) fillerState.stuckAlerted = key;
+    if (feishuToSelf(`⚠️ 有 ${stuck.length} 件台账登记卡住 3 分钟了（${stuck.map((x) => x.slice(-4)).join('、')}）：多半是台账没在 WPS 里打开、单元格在编辑状态，或 WPS 正在自动保存。台账收件员会每分钟自动重试。`).ok) fillerState.stuckAlerted = key;
   } else if (!stuck.length) fillerState.stuckAlerted = '';
 }
 function chushenHandleReport(body) {
@@ -10099,7 +10084,7 @@ function deskResults(id, opts = {}) {
     return [
       ...fl.pending.map((f) => ({ key: 'p' + f.name, title: f.name.replace(/\.txt$/i, ''), at: new Date(f.mtime).toISOString(), tone: 'warn', summary: '排队等写入（台账要在 WPS 里打开）', level: '排队' })),
       ...miss.slice(0, 30),
-      ...fl.done.slice(0, 60).map((f) => ({ key: 'd' + f.name, title: f.name.replace(/^\d{8}-\d{6}-/, '').replace(/\.txt$/i, ''), at: new Date(f.mtime).toISOString(), tone: 'ok', summary: '已交给填表程序写入', level: '已登记' })),
+      ...fl.done.slice(0, 60).map((f) => ({ key: 'd' + f.name, title: f.name.replace(/^\d{8}-\d{6}-/, '').replace(/\.txt$/i, ''), at: new Date(f.mtime).toISOString(), tone: 'ok', summary: '已写进台账', level: '已登记' })),
     ];
   }
   if (id === 'finbot') {
