@@ -9501,6 +9501,19 @@ function chushenCaseDirs() {
 // 066：批阅时改图片类型——存 单据类型更正.json（对比台-CLI 读它，以后重跑也认），并马上用本地数据重算这一件（不碰内网）
 const DOC_TYPES = ['发票', '费用清单', '门诊病历', '诊断证明', '出院小结', '入院记录', '病案首页', '住院病历', '医嘱单', '检查报告', '病理报告',
   '事故证明', '户口本', '身份证', '出生证明', '情况说明', '银行卡', '医保结算单', '分割单', '申请声明类', '空白页', '未识别'];
+// 168：用户写的文件名 → 规则认的类型（对不上就原样返回）。先认整词，再按关键词；病理要排在检查前
+const DOC_TYPE_WORDS = [['费用清单', /清单|费用明细|明细单/], ['医保结算单', /结算单|医保结算/], ['发票', /发票|收费票据/],
+  ['出院小结', /出院小结|出院记录/], ['入院记录', /入院记录/], ['病案首页', /病案首页/], ['诊断证明', /诊断证明|诊断书|疾病证明/],
+  ['门诊病历', /门诊病历|门诊记录/], ['住院病历', /住院病历|病程记录/], ['医嘱单', /医嘱/], ['病理报告', /病理/],
+  ['检查报告', /检查|检验|化验|报告单|CT|彩超|B超|心电图|核磁|DR|X光/i], ['事故证明', /事故证明|事故认定/], ['户口本', /户口/],
+  ['身份证', /身份证/], ['出生证明', /出生证明|出生医学证明/], ['银行卡', /银行卡|存折/], ['情况说明', /情况说明/], ['分割单', /分割单/],
+  ['申请声明类', /申请书|声明|授权书/], ['空白页', /空白/]];
+function docTypeOf(text) {
+  const t = String(text || '').trim();
+  if (!t || DOC_TYPES.includes(t)) return t;
+  const hit = DOC_TYPE_WORDS.find(([, re]) => re.test(t));
+  return hit ? hit[0] : t;
+}
 function chushenLatest(dir, prefix) {
   let best = null;
   try {
@@ -11258,9 +11271,10 @@ const server = http.createServer(async (req, res) => {
     }
     if (pathname === '/api/review/image' && req.method === 'POST') {
       const body = await readBody(req);
-      const mine = String(body.mine || '');
-      if (mine && !DOC_TYPES.includes(mine)) return sendJson(res, 400, { ok: false, error: '类型不对' });
-      const r = chushenFixImage(String(body.case || '').trim(), String(body.file || ''), String(body.machine || ''), mine, String(body.name || '').trim());
+      // 168：用户 12-10 改成输入框随便写（下拉里好多类型没有）：写的能对上已有类型就按那个类型重判，对不上就按写的原样存（规则不认这一类 = 当它不是发票/清单等）
+      const said = String(body.mine || '').trim().slice(0, 40);
+      const mine = docTypeOf(said);
+      const r = chushenFixImage(String(body.case || '').trim(), String(body.file || ''), String(body.machine || ''), mine, said);
       return r.ok ? sendJson(res, 200, { ok: true }) : sendJson(res, 500, { ok: false, error: r.error });
     }
     if (pathname === '/api/desk/layout' && req.method === 'POST') {

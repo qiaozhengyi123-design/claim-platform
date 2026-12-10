@@ -1496,13 +1496,13 @@
     }).join('');
     const images = (d.images || []).length ? `<section class="dt-sec ${d.images.some((i) => i.tone === 'bad') ? 'has-bad' : 'all-ok'}">
         <h3>影像逐页<span>${d.images.filter((i) => i.tone === 'bad').length ? d.images.filter((i) => i.tone === 'bad').length + ' 页认不出或不清晰' : '全部认出且清晰'}</span></h3>
-        ${d.kind === 'chushen' ? '<p class="rv-tip">图片认错了：在图下面选它到底是什么文件（这一件马上重判），会推去改识别</p>' : ''}
+        ${d.kind === 'chushen' ? '<p class="rv-tip">图片认错了：在图下面写它到底是什么文件（如 门诊清单、出院记录，写完按回车，这一件马上重判；清空回车 = 改回机器认的），会推去改识别</p>' : ''}
         <div class="dt-imgs">${d.images.map((im) => `<div class="dt-img-box"><a class="dt-img tone-${im.tone}${im.fixed ? ' img-fixed' : ''}" href="/api/desk/image?case=${encodeURIComponent(d.title)}&file=${encodeURIComponent(im.view || im.file)}" target="_blank" rel="noopener">
           ${im.file ? `<img loading="lazy" src="/api/desk/image?case=${encodeURIComponent(d.title)}&file=${encodeURIComponent(im.view || im.file)}" alt="">` : ''}
           <span>第 ${im.n} 页${d.kind === 'chushen' && im.file && d.docTypes ? '' : ' · ' + escapeHtml(im.type)}${im.tag && !im.fixed ? '（' + escapeHtml(im.tag) + '）' : ''}${im.fixed ? '（你改的，机器认成' + escapeHtml(im.machine) + '）' : ''}${im.clear ? '' : ' · 不清晰'}</span></a>
-          ${d.kind === 'chushen' && im.file && d.docTypes ? `<select class="dt-img-type" data-file="${escapeHtml(im.file)}" data-machine="${escapeHtml(im.machine || im.type)}">
-            ${[...new Set([im.machine || im.type, ...d.docTypes])].map((t) => `<option value="${escapeHtml(t)}" ${t === im.type ? 'selected' : ''}>${escapeHtml(t)}${t === (im.machine || im.type) ? '（机器认的）' : ''}</option>`).join('')}
-          </select>` : ''}</div>`).join('')}</div>
+          ${d.kind === 'chushen' && im.file && d.docTypes ? `<input class="dt-img-type" data-file="${escapeHtml(im.file)}" data-machine="${escapeHtml(im.machine || im.type)}" list="dtTypes" maxlength="40"
+            placeholder="机器认的：${escapeHtml(im.machine || im.type)}" value="${escapeHtml(im.fixed ? (im.name || im.type) : '')}">` : ''}</div>`).join('')}</div>
+        ${d.kind === 'chushen' && d.docTypes ? `<datalist id="dtTypes">${d.docTypes.map((t) => `<option value="${escapeHtml(t)}">`).join('')}</datalist>` : ''}
       </section>` : '';
     openModal(`<div class="modal-head"><h2>${escapeHtml(d.title)}</h2><button class="modal-close" data-close>×</button></div>
       <div class="dt">
@@ -1553,39 +1553,21 @@
     };
     // 066：图片类型认错了，下拉改成对的 → 存更正、按本地数据重判这一件、刷新详情
     // 167：每张图只留一个下拉（这张图到底是什么文件），名称那行去掉（用户 12-10）；改了就重判这一件
-    const sendImg = async (file, retype) => {
-      const sel = box.querySelector(`.dt-img-type[data-file="${CSS.escape(file)}"]`);
-      const inp = box.querySelector(`.dt-img-name[data-file="${CSS.escape(file)}"]`);
-      if (!sel) return;
-      const mine = sel.value === sel.dataset.machine ? '' : sel.value;
-      sel.disabled = true;
+    const sendImg = async (inp) => {
+      const said = inp.value.trim();
+      inp.disabled = true;
       try {
-        await api('/api/review/image', { method: 'POST', body: JSON.stringify({ case: d.title, file, machine: sel.dataset.machine, mine, name: inp ? inp.value.trim() : '' }) });
-        if (retype) {
-          toast(mine ? `已改成「${mine}」，这一件已按你改的重新判过` : '已改回机器认的类型，这一件已重新判过');
-          openDeskDetail(wf, d.title);
-          if (deskOpen) openDeskResults(deskOpen);
-        } else { toast('名称记下了'); sel.disabled = false; }
-      } catch (e) { toast(e.message); sel.disabled = false; }
+        await api('/api/review/image', { method: 'POST', body: JSON.stringify({ case: d.title, file: inp.dataset.file, machine: inp.dataset.machine, mine: said === inp.dataset.machine ? '' : said }) });
+        toast(said && said !== inp.dataset.machine ? `已改成「${said}」，这一件已按你写的重新判过` : '已改回机器认的，这一件已重新判过');
+        openDeskDetail(wf, d.title);
+        if (deskOpen) openDeskResults(deskOpen);
+      } catch (e) { toast(e.message); inp.disabled = false; }
     };
-    $$('.dt-img-type', box).forEach((sel) => { sel.onchange = () => sendImg(sel.dataset.file, true); });
-    $$('.dt-img-name', box).forEach((inp) => {
-      let last = inp.value;
-      const commit = () => { if (inp.value.trim() !== last.trim()) { last = inp.value; sendImg(inp.dataset.file, false); } };
+    $$('.dt-img-type', box).forEach((inp) => {
+      let last = inp.value.trim();
+      const commit = () => { if (inp.value.trim() !== last) { last = inp.value.trim(); sendImg(inp); } };
       inp.onchange = commit;
       inp.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); inp.blur(); } };
-    });
-    $$('.dt-row', box).forEach((row) => {
-      row.title = '点一下：标记这条判错了';
-      row.onclick = () => {
-        const key = row.dataset.code || row.dataset.label;
-        if (wrong.has(key)) { wrong.delete(key); paint(); save('wrong'); return; }
-        const mine = prompt(`「${row.dataset.label}」机器判的是「${row.dataset.status}」。你的判断是？`, '');
-        if (mine === null) return;
-        wrong.set(key, { code: row.dataset.code, label: row.dataset.label, machine: row.dataset.status, mine: mine.trim() || '这条判错了' });
-        paint();
-        save('wrong');
-      };
     });
   }
 
