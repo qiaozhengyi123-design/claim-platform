@@ -18,8 +18,12 @@ $secretB64 = $m.Groups[1].Value
 $pad = '=' * ((4 - $secretB64.Length % 4) % 4)
 $secret = [Convert]::FromBase64String($secretB64.Replace('-','+').Replace('_','/') + $pad)
 
-# 2) 造签名 cookie（dsh-auth-<base64url(sha256(authority))> = v1.<body>.<sig>）
-$authority = '127.0.0.1:65171'
+# 2) 找 DSH 桌面版当前监听的 127.0.0.1 端口（端口重启会变，别写死）
+$dshPids = @((Get-Process 'DeepSeek Harness' -ErrorAction SilentlyContinue).Id)
+if (-not $dshPids) { Write-Output 'RESULT=error(DSH 桌面版没开)'; exit 1 }
+$port = (Get-NetTCPConnection -State Listen -LocalAddress 127.0.0.1 -ErrorAction SilentlyContinue | Where-Object { $dshPids -contains $_.OwningProcess } | Select-Object -First 1 -ExpandProperty LocalPort)
+if (-not $port) { Write-Output 'RESULT=error(找不到 DSH 监听端口)'; exit 1 }
+$authority = "127.0.0.1:$port"
 $sha = [System.Security.Cryptography.SHA256]::Create()
 $cookieName = 'dsh-auth-' + (Base64Url $sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($authority)))
 $now = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
@@ -39,7 +43,7 @@ $envelope = @{ type = 'client-request'; rpcId = $requestId; method = 'session/pr
 $tmp = Join-Path $env:TEMP ('notify-' + $requestId + '.json')
 [System.IO.File]::WriteAllText($tmp, $envelope, (New-Object System.Text.UTF8Encoding($false)))
 
-$out = & curl.exe -s -X POST 'http://127.0.0.1:65171/api/session/prompt' -H "Cookie: $cookie" -H 'Content-Type: application/json; charset=utf-8' --data-binary "@$tmp" 2>&1
+$out = & curl.exe -s -X POST ("http://" + $authority + "/api/session/prompt") -H "Cookie: $cookie" -H 'Content-Type: application/json; charset=utf-8' --data-binary "@$tmp" 2>&1
 Remove-Item $tmp -Force -ErrorAction SilentlyContinue
 $code = $LASTEXITCODE
 if ($out -match '"accepted"\s*:\s*true') { Write-Output 'RESULT=ok ' + $out }
