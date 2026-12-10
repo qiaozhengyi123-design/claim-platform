@@ -53,18 +53,21 @@ function Check($d) {
     return ($bad -join '、')
 }
 function Find-Workbook {
+    $script:BlankNames = 0
     foreach ($prog in @('Ket.Application', 'Excel.Application', 'ET.Application')) {
         $app = $null
         try { $app = [Runtime.InteropServices.Marshal]::GetActiveObject($prog) } catch { continue }
         try {
             $n = [int]$app.Workbooks.Count
-            for ($i = 1; $i -le $n; $i++) { $wb = $app.Workbooks.Item($i); if ([string]$wb.Name -eq $WbName) { return $wb } }
+            for ($i = 1; $i -le $n; $i++) { $wb = $app.Workbooks.Item($i); $nm = [string]$wb.Name; if (-not $nm) { $script:BlankNames++ }; if ($nm -eq $WbName) { return $wb } }
         } catch { L ('读 ' + $prog + ' 的工作簿出错：' + $_.Exception.Message) }
     }
     return $null
 }
 function Write-Case($d) {
     $wb = Find-Workbook
+    # 165：WPS 正在编辑单元格时工作簿名字读出来是空的；不替用户按 Enter（会抢焦点、会把用户正在输的内容提交掉），等他退出编辑后自动接着登
+    if (-not $wb -and $script:BlankNames) { throw 'WPS 里读不到工作簿名字，多半正在编辑单元格；退出编辑（点别的格子或按 Esc）后会自动接着登' }
     if (-not $wb) { throw ('没找到开着的「' + $WbName + '」（台账要在 WPS 里打开）') }
     $ws = $wb.Worksheets.Item($SheetName)
     $no = $d['立案号']; $suffix = $no.Substring($no.Length - 4)
