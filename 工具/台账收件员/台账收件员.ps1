@@ -4,6 +4,7 @@
 # - 写成功才挪进「已处理」；没写成留在收件夹，1 分钟后重试（中途被关也不丢件）；整包不全/不对挪进「有问题」
 # - 只认 B 列后四位对上、且 A 列是空的或就是这个立案号的那一行，不覆盖别的案子
 # - 日志、心跳在 数据\台账收件员\（不进仓库）；日志只记尾号，不记人名
+# - 166（用户 12-10 定）：WPS 正在编辑单元格时读不到工作簿，就把台账窗口切到前台按一下 Enter 退出编辑，马上把前台还给原来的窗口
 param([switch]$Once)
 $ErrorActionPreference = 'Stop'
 $Root = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
@@ -26,6 +27,16 @@ $SheetName = '立案台账'
 $Fields = @('立案号', '出险人', '出险地点', '理赔类型', '案件类型', '投保人', '业务员')
 $Cols = @{ '立案号' = 1; '出险人' = 5; '投保人' = 6; '出险地点' = 7; '案件类型' = 10; '理赔类型' = 11; '业务员' = 12 }
 $nextTry = @{}
+Add-Type -Namespace TZ -Name W -MemberDefinition @'
+[DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+[DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+[DllImport("user32.dll")] public static extern bool BringWindowToTop(IntPtr h);
+[DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
+[DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, IntPtr pid);
+[DllImport("user32.dll")] public static extern bool AttachThreadInput(uint a, uint b, bool attach);
+[DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();
+[DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
+'@
 
 function Clean($v) { if ($null -eq $v) { return '' }; return (([string]$v).Replace([char]0x3000, ' ') -replace '\s+', '') }
 function Norm4($v) {
@@ -64,10 +75,37 @@ function Find-Workbook {
     }
     return $null
 }
+function Set-Front([IntPtr]$h) {
+    # 后台进程不能直接抢前台：先把自己的输入挂到当前前台窗口的线程上，再切（Windows 常用做法），切完马上解开
+    $fg = [TZ.W]::GetForegroundWindow()
+    $me = [TZ.W]::GetCurrentThreadId()
+    $other = if ($fg -ne [IntPtr]::Zero) { [TZ.W]::GetWindowThreadProcessId($fg, [IntPtr]::Zero) } else { 0 }
+    if ($other -and $other -ne $me) { [void][TZ.W]::AttachThreadInput($me, $other, $true) }
+    try { [void][TZ.W]::BringWindowToTop($h); [void][TZ.W]::SetForegroundWindow($h) }
+    finally { if ($other -and $other -ne $me) { [void][TZ.W]::AttachThreadInput($me, $other, $false) } }
+    return ([TZ.W]::GetForegroundWindow() -eq $h)
+}
+function Exit-EditMode {
+    $key = [IO.Path]::GetFileNameWithoutExtension($WbName)
+    $win = Get-Process -Name wps, et -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne [IntPtr]::Zero -and $_.MainWindowTitle -like ('*' + $key + '*') } | Select-Object -First 1
+    if (-not $win) { L '想退出编辑：没找到标题带台账名的 WPS 窗口（台账可能不是当前标签页），不按 Enter'; return }
+    $h = $win.MainWindowHandle
+    if ([TZ.W]::IsIconic($h)) { L '想退出编辑：台账窗口最小化着，不按 Enter'; return }
+    $prev = [TZ.W]::GetForegroundWindow()
+    try {
+        if (-not (Set-Front $h)) { L '想退出编辑：台账窗口没切到前台，不按 Enter（免得按到别的窗口）'; return }
+        [TZ.W]::keybd_event(0x0D, 0, 0, [UIntPtr]::Zero); [TZ.W]::keybd_event(0x0D, 0, 2, [UIntPtr]::Zero)
+        Start-Sleep -Milliseconds 400
+        L '台账窗口切到前台按了一下 Enter 退出编辑'
+    } finally {
+        if ($prev -ne [IntPtr]::Zero -and $prev -ne $h) { [void](Set-Front $prev) }   # 马上把前台还回去
+    }
+}
 function Write-Case($d) {
     $wb = Find-Workbook
-    # 165：WPS 正在编辑单元格时工作簿名字读出来是空的；不替用户按 Enter（会抢焦点、会把用户正在输的内容提交掉），等他退出编辑后自动接着登
-    if (-not $wb -and $script:BlankNames) { throw 'WPS 里读不到工作簿名字，多半正在编辑单元格；退出编辑（点别的格子或按 Esc）后会自动接着登' }
+    if (-not $wb -and $script:BlankNames) { Exit-EditMode; Start-Sleep -Milliseconds 300; $wb = Find-Workbook }
+    # 165：WPS 正在编辑单元格时工作簿名字读出来是空的；166 起先按 Enter 退出编辑再找一次，还不行就等下一分钟
+    if (-not $wb -and $script:BlankNames) { throw 'WPS 里读不到工作簿名字（多半在编辑单元格），按 Enter 也没退出来，下一分钟再试' }
     if (-not $wb) { throw ('没找到开着的「' + $WbName + '」（台账要在 WPS 里打开）') }
     $ws = $wb.Worksheets.Item($SheetName)
     $no = $d['立案号']; $suffix = $no.Substring($no.Length - 4)
