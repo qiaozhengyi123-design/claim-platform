@@ -10170,17 +10170,34 @@ function deskDetail(id, key) {
     const d = chushenCaseDirs().find((x) => x.caseNo === key);
     if (!d) return null;
     const r = readJson(d.file, {});
-    const order = ['保单层', '理赔层', '保单层/理赔层', '材料', '案件'];
-    const names = { 保单层: '保单层', 理赔层: '理赔层', '保单层/理赔层': '保单层 × 理赔层', 材料: '材料与单据', 案件: '页面读取情况' };
-    const groups = {};
-    for (const rule of r.规则 || []) {
-      let layer = rule.层级 || '其他';
-      if (/^C-(影像|单据)/.test(rule.编号 || '')) layer = '影像';
-      (groups[layer] = groups[layer] || []).push({ label: rule.规则, value: rule.说明, status: rule.状态, tone: STATUS_TONE[rule.状态] || 'muted', code: rule.编号 });
-    }
-    const rank = { bad: 0, warn: 1, muted: 2, ok: 3 };
-    const sections = Object.keys(groups).sort((a, b) => (order.indexOf(a) + 99) % 99 - (order.indexOf(b) + 99) % 99)
-      .map((k) => ({ name: names[k] || k, items: groups[k].sort((a, b) => rank[a.tone] - rank[b.tone]) }));
+    // 178：按用户看案件的顺序排（用户 12-11）：①保单/理赔信息（一致、完整、有没有有效险种、简易/普通）→ ②既往案件
+    // → ③影像：证件 → 关系证明 → 发票 → 费用清单 → 病历等 → 最后「页面读取情况」（采集诊断，一般不用看）。组内按下面列的先后，不再按红黄绿重排
+    const FLOW = [
+      ['保单与理赔信息', ['B-保单层-必填', 'B-理赔层-必填', 'B-覆盖', 'B-一致-', 'R5', 'R1', 'C-职业-1', 'B-日期', 'B-重号', 'R3']],
+      ['既往案件', ['R7', 'R6']],
+      ['证件', ['C-材料-身份', 'C-影像-1', 'C-证件-年龄', 'R4']],
+      ['关系证明', ['C-材料-关系']],
+      ['发票', ['C-材料-发票', 'C-医院-1', 'C-发票重复-1', 'C-医保-分割单']],
+      ['费用清单', ['C-材料-清单']],
+      ['病历及其他材料', ['C-材料-住院病历', 'C-材料-病历', 'C-材料-事故证明', 'C-材料-重疾', 'C-材料-银行卡', 'C-单据-对应', 'C-单据-缺页', 'C-单据-清晰']],
+      ['页面读取情况', ['S-', 'C-分页']],
+    ];
+    const place = (code) => {
+      for (let i = 0; i < FLOW.length; i++) {
+        const j = FLOW[i][1].findIndex((c) => (c.endsWith('-') ? String(code).startsWith(c) : code === c));
+        if (j >= 0) return [i, j];
+      }
+      return [FLOW.length - 1.5, 0];   // 没列到的放「页面读取情况」前面的「其他」
+    };
+    const groups = new Map();
+    (r.规则 || []).forEach((rule, n) => {
+      const [gi, ji] = place(rule.编号 || '');
+      const name = Number.isInteger(gi) ? FLOW[gi][0] : '其他';
+      if (!groups.has(name)) groups.set(name, { rank: gi, items: [] });
+      groups.get(name).items.push({ label: rule.规则, value: rule.说明, status: rule.状态, tone: STATUS_TONE[rule.状态] || 'muted', code: rule.编号, _o: ji * 1000 + n });
+    });
+    const sections = [...groups.entries()].sort((a, b) => a[1].rank - b[1].rank)
+      .map(([name, g]) => ({ name, items: g.items.sort((a, b) => a._o - b._o).map(({ _o, ...x }) => x) }));
     let images = [];
     try {
       const doc = readJson(path.join(d.dir, `单据识别-${key}.json`), null);

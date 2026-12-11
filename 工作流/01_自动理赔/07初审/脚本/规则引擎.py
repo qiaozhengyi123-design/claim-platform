@@ -2,7 +2,7 @@
 import difflib
 import json
 import re
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 
@@ -228,6 +228,55 @@ def _policy_dates(item):
             start = start or parts[0].strip()
             end = end or parts[-1].strip()
     return start, end
+
+
+def _money(value):
+    """178：保额、赔付金额转数字；「1万」「10,000.00」都认；空的或认不出返回 None。"""
+    text = str(value if value is not None else "").replace(",", "").replace("，", "").replace("元", "").strip()
+    if not text:
+        return None
+    m = re.match(r"^(-?\d+(?:\.\d+)?)\s*(万)?$", text)
+    if not m:
+        return None
+    return float(m.group(1)) * (10000 if m.group(2) else 1)
+
+
+def _covering_medical(policies, accident_date):
+    """178：出险那天在保的全部医疗类险种（规则同 check_medical_policy：有效/满期、名称像医疗、保期盖住出险日期）。"""
+    try:
+        accident = _parse_date(accident_date)
+    except Exception:
+        return []
+    out = []
+    for item in policies or []:
+        status = str(item.get("status") or item.get("状态") or item.get("保单状态") or "")
+        name = str(item.get("rider_name") or item.get("险种名称") or item.get("险种") or "")
+        if ("有效" not in status and "满期" not in status) or not any(w in name for w in ("医疗", "费用补偿", "住院", "意外伤害医疗")):
+            continue
+        start, end = _policy_dates(item)
+        try:
+            if start and end and _parse_date(start) <= accident <= _parse_date(end):
+                out.append(item)
+        except Exception:
+            continue
+    return out
+
+
+def _policy_year(item, accident_date):
+    """178：出险日期所在的保单年度：从险种生效日起每年一个周年，取盖住出险日期的那一年。"""
+    try:
+        accident = _parse_date(accident_date)
+        start = _parse_date(_policy_dates(item)[0])
+    except Exception:
+        return None, None
+    years = accident.year - start.year - (1 if (accident.month, accident.day) < (start.month, start.day) else 0)
+    def shift(d, n):
+        try:
+            return d.replace(year=d.year + n)
+        except ValueError:   # 2 月 29 日
+            return d.replace(year=d.year + n, day=28)
+    ys = shift(start, max(years, 0))
+    return ys, shift(ys, 1) - timedelta(days=1)
 
 
 def check_medical_policy(policies, accident_date, fallback_date=None,
@@ -1128,6 +1177,59 @@ def compare(payload):
                 "；".join(_cmp_issues(outcome)) or "没有未结案占用", _cmp_issues(outcome))
         except Exception as exc:
             add("R6", "案件", "既往赔案是否占用通道", "待核", "无法判定：%s" % exc)
+
+    # ---- 178：保额（用户 12-11：有效险种保额 4500 以下直接判简易）、同保单年度既往赔付（赔了多少、超没超保额） ----
+    cover = _covering_medical(inputs.get("policies"), inputs.get("accident_date"))
+    if cover:
+        amounts = [_money(c.get("保额")) for c in cover]
+        cover_total = sum(a for a in amounts if a is not None) if all(a is not None for a in amounts) else None
+        names = "、".join("%s（保额 %s）" % (c.get("险种名称") or c.get("rider_name") or "", c.get("保额") or "没取到") for c in cover)
+        if cover_total is not None and cover_total < 4500:
+            r1 = next((r for r in rules if r["编号"] == "R1"), None)
+            text = "出险时有效医疗险种保额合计 %.2f 元，低于 4500，最多赔不到 4500，直接判简易案件：%s" % (cover_total, names)
+            if r1 is None:
+                add("R1", "案件", "案件分类（保额）", "通过", text)
+                r1 = rules[-1]
+            else:
+                text += "（按费用原本：%s）" % r1["说明"]
+                r1.update({"规则": "案件分类（保额）", "状态": "通过", "说明": text})
+            r1.update({"案件类型": "简易案件", "保额合计": cover_total})
+        claims = inputs.get("prior_claims")
+        if isinstance(claims, list):
+            start, end = _policy_year(cover[0], inputs.get("accident_date"))
+            me = _cmp_text(case_info.get("case_no"))
+            same, unknown = [], []
+            for c in claims:
+                no = _cmp_text(c.get("来源案号"))
+                if me and no == me:
+                    continue
+                try:
+                    d = _parse_date(c.get("出险日期"))
+                except Exception:
+                    unknown.append(no[-4:] or "?")
+                    continue
+                if start and end and start <= d <= end:
+                    same.append(c)
+            year = "%s~%s" % (start, end) if start else "认不出"
+            if not same:
+                add("R7", "案件", "同保单年度既往赔付", "待核" if unknown else "通过",
+                    "本保单年度（%s）没有别的赔案%s" % (year, "；%s 件日期认不出：%s" % (len(unknown), "、".join(unknown)) if unknown else ""))
+            else:
+                paid = [_money(c.get("最终赔付金额")) for c in same]
+                paid_total = sum(x or 0 for x in paid)
+                listing = "；".join("尾号%s %s 赔 %s（%s）" % (_cmp_text(c.get("来源案号"))[-4:], _cmp_text(c.get("出险日期"))[:10],
+                                                     c.get("最终赔付金额") or "未定", c.get("案件状态") or "") for c in same)
+                if cover_total is None:
+                    add("R7", "案件", "同保单年度既往赔付", "待核",
+                        "本保单年度（%s）有 %d 件既往赔案，已赔 %.2f 元；保额没取到，没法比：%s" % (year, len(same), paid_total, listing))
+                elif paid_total >= cover_total:
+                    add("R7", "案件", "同保单年度既往赔付", "命中",
+                        "本保单年度（%s）已赔 %.2f 元，已到保额 %.2f 元：%s" % (year, paid_total, cover_total, listing))
+                else:
+                    add("R7", "案件", "同保单年度既往赔付", "通过",
+                        "本保单年度（%s）已赔 %.2f 元，保额 %.2f 元，还剩 %.2f 元：%s" % (year, paid_total, cover_total, cover_total - paid_total, listing))
+        else:
+            add("R7", "案件", "同保单年度既往赔付", "待核", "既往赔案没取到")
 
     # ---- 八B、影像 OCR 字段与客户层信息一致性（仅有 --ocr 时产生） ----
     ocr_fields = (ocr.get("字段") if isinstance(ocr, dict) else None) or {}

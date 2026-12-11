@@ -236,6 +236,35 @@ checks.append(("128 已有唯一事故日期→仍按原逻辑", st(r, "R5") == 
 r = run_r5(["2026-03-01"])
 checks.append(("128 只有一个日期、没传事故日期→仍缺输入待核", st(r, "R5") == "待核" and "缺输入" in r["R5"]["说明"]))
 
+# ---- 178：有效医疗险种保额 < 4500 直接判简易；同保单年度既往赔付对比保额 ----
+def run178(amount, claims=None, invoices=None):
+    pol = [dict(POL[0], 保额=amount)]
+    inputs = {"age": 30, "id_type": "身份证", "policies": pol, "accident_date": "2026-05-02"}
+    if claims is not None:
+        inputs["prior_claims"] = claims
+    payload = {"规则输入": inputs, "案件信息": {"case_no": "LA0000000000000000NOW1"},
+               "单据识别": {"逐页": [dict(p, 清晰=True) for p in FEE]}, "影像": {"分类明细": []}}
+    if invoices:
+        payload["发票证据"] = invoices
+    return {r["编号"]: r for r in E.compare(payload)["规则"]}
+r = run178("3000")
+checks.append(("178 保额 3000 → R1 简易（保额）", st(r, "R1") == "通过" and r["R1"].get("案件类型") == "简易案件" and "保额" in r["R1"]["规则"]))
+r = run178("10000")
+checks.append(("178 保额 1 万 → R1 不按保额判", "保额" not in r["R1"]["规则"]))
+r = run178("")
+checks.append(("178 保额没取到 → 不按保额判", "保额" not in r["R1"]["规则"]))
+r = run178("3000", claims=[{"案件状态": "结案", "出险日期": "2026-02-01", "最终赔付金额": "1000", "来源案号": "LA111"},
+                         {"案件状态": "结案", "出险日期": "2025-02-01", "最终赔付金额": "5000", "来源案号": "LA222"}])
+checks.append(("178 同年度已赔 1000/保额 3000 → R7 通过还剩 2000", st(r, "R7") == "通过" and "还剩 2000.00" in r["R7"]["说明"] and "LA222"[-4:] not in r["R7"]["说明"].split("：", 1)[-1]))
+r = run178("3000", claims=[{"案件状态": "结案", "出险日期": "2026-02-01", "最终赔付金额": "3000", "来源案号": "LA111"}])
+checks.append(("178 同年度已赔满保额 → R7 命中", st(r, "R7") == "命中"))
+r = run178("3000", claims=[{"案件状态": "理赔中", "出险日期": "2026-05-02", "最终赔付金额": "", "来源案号": "LA0000000000000000NOW1"}])
+checks.append(("178 只有本案自己 → R7 通过没别的赔案", st(r, "R7") == "通过" and "没有别的赔案" in r["R7"]["说明"]))
+r = run178("3000")
+checks.append(("178 既往赔案没取到 → R7 待核", st(r, "R7") == "待核"))
+checks.append(("178 保额认「1万」", E._money("1万") == 10000 and E._money("10,000.00") == 10000 and E._money("") is None))
+checks.append(("178 保单年度按周年算", tuple(str(x) for x in E._policy_year({"生效日期": "2024-06-18", "保险止期": "2034-06-17"}, "2026-03-01")) == ("2025-06-18", "2026-06-17")))
+
 # ---- 129：R1 缺自付金额时说明分开写（没认图 / 认了图没费用票），状态仍待核 ----
 r = run([], kind="住院医疗")
 checks.append(("129 没认图→R1 待核说影像没认图", st(r, "R1") == "待核" and "还没认图" in r["R1"]["说明"]))
