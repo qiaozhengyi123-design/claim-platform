@@ -9669,7 +9669,7 @@ function rereviewStart(cases, mode) {
   rereview.queue.push(...add);
   rereviewPersist();
   if (!rereview.running) {
-    Object.assign(rereview, { running: true, done: 0, total: rereview.queue.length, startedAt: nowIso(), mode: mode === 'quick' ? 'quick' : 'full', errors: [] });
+    Object.assign(rereview, { running: true, done: 0, total: rereview.queue.length, startedAt: nowIso(), mode: (mode === 'quick' || mode === 'rules') ? 'quick' : 'full', errors: [] });
     rereviewLoop();
   } else rereview.total += add.length;
   return add.length;
@@ -10177,7 +10177,7 @@ function deskDetail(id, key) {
       ['既往案件', ['R7', 'R6']],
       ['证件', ['C-材料-身份', 'C-影像-1', 'C-证件-年龄', 'R4']],
       ['关系证明', ['C-材料-关系']],
-      ['发票', ['C-材料-发票', 'C-医院-1', 'C-发票重复-1', 'C-医保-分割单']],
+      ['发票', ['C-材料-发票', 'C-医院-1', 'C-医院-定点', 'C-发票重复-1', 'C-医保-分割单']],
       ['费用清单', ['C-材料-清单']],
       ['病历及其他材料', ['C-材料-住院病历', 'C-材料-病历', 'C-材料-事故证明', 'C-材料-重疾', 'C-材料-银行卡', 'C-单据-缺页', 'C-单据-清晰']],
       ['页面读取异常', ['S-', 'C-分页']],
