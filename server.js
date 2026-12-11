@@ -11328,6 +11328,7 @@ const server = http.createServer(async (req, res) => {
     }
     if (pathname === '/api/chushen/rereview' && req.method === 'POST') {
       const body = await readBody(req);
+      if (body.cancel) { const n = rereview.queue.length; rereview.queue = []; rereview.total = rereview.done + (rereview.current ? 1 : 0); rereviewPersist(); return sendJson(res, 200, { ok: true, cancelled: n, msg: `已清掉排队的 ${n} 件，正在跑的这件跑完就停` }); }
       let cases = Array.isArray(body.cases) ? body.cases.map(String) : [];
       if (body.allReviewed) cases = Object.keys(reviewAll()).filter((c) => chushenCaseDirs().some((d) => d.caseNo === c));
       if (!cases.length) return sendJson(res, 400, { ok: false, error: '没有批过的件可以重审' });
