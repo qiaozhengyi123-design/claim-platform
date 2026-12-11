@@ -9761,6 +9761,66 @@ function rereviewExport() {
     reviewPushSoon();
   } catch (e) { /* 导出失败不影响 */ }
 }
+/* 186：每周清空案件库（用户 12-11：周一到周五的案子记着，周六批阅；一到新的一周（北京时间周一）就全清空，不管批没批；
+   清空前把所有批注汇总推到 Git）。复核记录/批注对照只归档到 数据\复核归档\（很小，不删）。推不上去就不清，下一轮再试 */
+const WEEKLY_FILE = path.join(DATA, '每周清空.json');
+function bjMondayKey(ms = Date.now()) {
+  const d = new Date(ms + 8 * 3600000);   // 北京时间（UTC+8）当成 UTC 读
+  const back = (d.getUTCDay() + 6) % 7;     // 离本周一几天
+  const m = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() - back));
+  return m.toISOString().slice(0, 10);
+}
+let weeklyBusy = false;
+async function weeklyClearTick() {
+  if (weeklyBusy) return;
+  const week = bjMondayKey();
+  const st = readJson(WEEKLY_FILE, null);
+  if (!st || !st.lastWeek) { writeJson(WEEKLY_FILE, { lastWeek: week, note: '第一次运行只记周，不清' }); return; }
+  if (st.lastWeek === week) return;
+  if (rereview.running) return;   // 后台重审在跑，等它
+  const lock = path.join(process.env.TEMP || require('os').tmpdir(), 'chushen-watch.lock');
+  try { if ((Date.now() - fs.statSync(lock).mtimeMs) < 90 * 60000) return; } catch (e) { /* 没锁 = 值守没在跑 */ }
+  weeklyBusy = true;
+  try {
+    const dirs = chushenCaseDirs();
+    const reviews = reviewAll();
+    // ① 汇总上周所有批注（只留尾号；批注原文人名换某某；带上改过的图片类型）推 Git
+    const 逐件 = Object.entries(reviews).map(([no, r]) => {
+      const d = dirs.find((x) => x.caseNo === no);
+      const fix = d ? readJson(path.join(d.dir, '单据类型更正.json'), {}) : {};
+      const { case: _c, ...rest } = r;
+      return { 尾号: String(no).slice(-4), ...reviewScrub(rest, no), 图片类型更正: Object.entries(fix).map(([图片, 改成]) => ({ 图片, 改成 })) };
+    });
+    fs.mkdirSync(REVIEW_SHARE_DIR, { recursive: true });
+    writeJson(path.join(REVIEW_SHARE_DIR, `批注周汇总-${st.lastWeek}.json`), { 周: st.lastWeek, 清空时间: nowIso(), 案件数: dirs.length, 批过: 逐件.length, 结论不对: 逐件.filter((x) => x.verdict === 'wrong').length, 逐件 });
+    const git = findGitPath();
+    const run = (args) => new Promise((resolve) => require('child_process').execFile(git, args, { cwd: ROOT, windowsHide: true, timeout: 120000 }, (err, out, errOut) => resolve({ ok: !err, text: String(out || '') + String(errOut || '') })));
+    const rel = path.join('与Claude', '复核');
+    await run(['add', '--', rel]);
+    const c = await run(['commit', '--no-verify', '-m', `批注周汇总 ${st.lastWeek}（每周清空前自动提交）`, '--', rel]);
+    if (!c.ok && !/nothing to commit|无文件要提交|nothing added/.test(c.text)) return;
+    let p = await run(['push']);
+    if (!p.ok) { await run(['pull', '--rebase', '--autostash']); p = await run(['push']); }
+    if (!p.ok) return;   // 推不上去不清，10 分钟后再试
+    // ② 归档复核记录、批注对照（不删）
+    const arch = path.join(DATA, '复核归档');
+    fs.mkdirSync(arch, { recursive: true });
+    for (const f of [REVIEW_FILE, REREVIEW_FILE]) {
+      if (fs.existsSync(f)) fs.renameSync(f, path.join(arch, `${path.basename(f, '.json')}-${st.lastWeek}.json`));
+    }
+    // ③ 清空案件库
+    let gone = 0, failed = 0;
+    for (const d of dirs) { try { fs.rmSync(d.dir, { recursive: true, force: true }); gone++; } catch (e) { failed++; } }
+    try {
+      const root = path.join(CHUSHEN_BASE, '原始');   // 没有对比结果、平台列不出来的半截目录也清掉
+      for (const x of fs.readdirSync(root, { withFileTypes: true })) {
+        if (x.isDirectory() && x.name.startsWith('案件-')) { try { fs.rmSync(path.join(root, x.name), { recursive: true, force: true }); gone++; } catch (e) { failed++; } }
+      }
+    } catch (e) { /* ignore */ }
+    writeJson(WEEKLY_FILE, { lastWeek: week, lastAt: nowIso(), cleared: gone, failed, reviewed: 逐件.length });
+    try { notifyQiaoOnly(`🧹 已清空上周（${st.lastWeek} 那周）案件库：删了 ${gone} 件${failed ? `，${failed} 件没删掉（可能被占用，下周再清）` : ''}；批过的 ${逐件.length} 件批注已汇总推到 Git。`); } catch (e) { /* ignore */ }
+  } catch (e) { /* 下一轮再试 */ } finally { weeklyBusy = false; }
+}
 // 工作台布局：顺序、移出、改名（只是工作台上的入口；流程本身在工作流库里）
 const DESK_FILE = path.join(DATA, '工作台.json');
 function deskLayout() { const v = readJson(DESK_FILE, {}); return { order: v.order || [], hidden: v.hidden || [], shown: v.shown || [], names: v.names || {} }; }
@@ -11660,5 +11720,8 @@ server.listen(PORT, '127.0.0.1', () => {
   setTimeout(() => { try { fillerWatch(); } catch (error) { /* ignore */ } }, 3000);
   setInterval(() => { try { fillerWatch(); } catch (error) { /* ignore */ } }, 60000);
   setInterval(() => { try { autopayTick(); } catch (error) { /* ignore */ } }, 60000);
+  // 186：每周一（北京时间）清空上周案件库，10 分钟看一次
+  setTimeout(() => { weeklyClearTick().catch(() => {}); }, 60000);
+  setInterval(() => { weeklyClearTick().catch(() => {}); }, 10 * 60000);
 });
 process.on('exit', () => { try { stopDshWarm(); } catch (error) { /* ignore */ } });
