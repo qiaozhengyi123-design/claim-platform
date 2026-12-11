@@ -132,7 +132,7 @@ TURN_PLUS_180 = {None: 1, 0: 2, 2: 0, 1: None}
 def upside_down(engine, data, turn):
     """181：照 turn 转过之后，图是不是还倒着（用户：标了已转正，其实是倒的）。
     认字默认带方向分类，倒着的字也能读出来，所以顺/逆时针挑不出对错；关掉方向分类再认：正着的字分高，倒着的读成乱码分低。
-    倒着的那面明显好（分×行数多 15% 以上）才算倒置。"""
+    倒过来认的分明显高（多 15% 以上）才算倒置。"""
     import cv2
     import numpy as np
     img = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
@@ -145,13 +145,38 @@ def upside_down(engine, data, turn):
     if scale < 1:
         img = cv2.resize(img, (int(w * scale), int(h * scale)), interpolation=cv2.INTER_AREA)
 
-    def good(x):
-        r = engine(x, use_cls=False)
-        sc = [float(v) for v in (r.scores or [])]
-        return sum(sc)   # 每行可信度相加 = 平均分 × 行数
-    a = good(img)
-    b = good(cv2.rotate(img, cv2.ROTATE_180))
-    return b > a * 1.15 and b > 1.0
+    # rapidocr 的 use_det/use_cls/use_rec 传一次会一直留着（改的是引擎自己的设置），用完必须改回去，不然后面整页认字就没了方向分类/没认字
+    keep = {k: getattr(engine, k, None) for k in ("use_det", "use_cls", "use_rec")}
+    try:
+        return _upside_votes(engine, img, cv2, np)
+    finally:
+        for k, v in keep.items():
+            if v is not None:
+                setattr(engine, k, v)
+
+
+def _upside_votes(engine, img, cv2, np):
+    # 181 提速：只找一次字框，挑最宽的 8 行，正着、倒过来各认一次（不重认整页，DSH 反馈整页认两遍一件要 4.5 分钟）
+    det = engine(img, use_det=True, use_cls=False, use_rec=False)
+    boxes = det.boxes if det.boxes is not None else []
+    crops = []
+    for box in boxes:
+        pts = np.array(box, dtype=np.float32)
+        x0, y0 = pts.min(axis=0)
+        x1, y1 = pts.max(axis=0)
+        bw, bh = x1 - x0, y1 - y0
+        if bh >= 8 and bw >= bh * 2:   # 横着的一行字才算数
+            crops.append((bw, img[int(max(y0, 0)):int(y1) + 1, int(max(x0, 0)):int(x1) + 1]))
+    crops = [c for _, c in sorted(crops, key=lambda t: -t[0])[:8] if c.size]
+    if len(crops) < 2:
+        return False
+    a = b = 0.0
+    for c in crops:
+        r1 = engine(c, use_det=False, use_cls=False, use_rec=True)
+        r2 = engine(cv2.rotate(c, cv2.ROTATE_180), use_det=False, use_cls=False, use_rec=True)
+        a += sum(float(v) for v in (r1.scores or []))
+        b += sum(float(v) for v in (r2.scores or []))
+    return b > a * 1.15
 
 
 def doc_image_urls(bundle, host):
