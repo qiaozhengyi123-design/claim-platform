@@ -10189,8 +10189,14 @@ function deskDetail(id, key) {
       }
       return [FLOW.length - 1.5, 0];   // 没列到的放「页面读取异常」前面的「其他」
     };
+    // 184：用户「这几行没啥用，只会耽误判断速度」——必填、两层有数据、出险人在被保险人里、页面读取这些，通过就不列，出问题才列；
+    // 179 删掉的三条，还没重算的老结果里也不再显示
+    const QUIET = ['B-保单层-必填', 'B-理赔层-必填', 'B-覆盖', 'B-一致-', 'S-', 'C-分页'];
+    const GONE = ['B-日期', 'B-重号', 'C-单据-对应'];
+    const hit = (list, code) => list.some((c) => (c.endsWith('-') ? String(code).startsWith(c) : code === c));
     const groups = new Map();
     (r.规则 || []).forEach((rule, n) => {
+      if (hit(GONE, rule.编号 || '') || (rule.状态 === '通过' && hit(QUIET, rule.编号 || ''))) return;
       const [gi, ji] = place(rule.编号 || '');
       const name = Number.isInteger(gi) ? FLOW[gi][0] : '其他';
       if (!groups.has(name)) groups.set(name, { rank: gi, items: [] });
