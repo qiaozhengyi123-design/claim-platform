@@ -877,78 +877,7 @@ def compare(payload):
             add("B-%s-必填" % layer_key, layer_key, layer_key + "必填字段", "通过",
                 "%d 行的必填字段都有值" % len(rows))
 
-    # ---- 五、事件日期先后 ----
-    date_pairs = config.get("日期先后") or []
-    if not date_pairs:
-        add("B-日期", "理赔层", "事件日期先后", "待核", "映射文件没有配置日期先后规则")
-    elif not event_rows:
-        add("B-日期", "理赔层", "事件日期先后", "待核", "没有事件明细行，无法检查日期先后")
-    else:
-        problems = []
-        unreadable = []
-        checked = 0
-        for pair in date_pairs:
-            early_field = pair.get("较早")
-            late_field = pair.get("较晚")
-            for index, row in enumerate(event_rows, 1):
-                early = _cmp_text(row.get(early_field))
-                late = _cmp_text(row.get(late_field))
-                if not early or not late:
-                    continue
-                try:
-                    early_date = _parse_date(early)
-                    late_date = _parse_date(late)
-                except Exception:
-                    unreadable.append("第%d行 %s=%s / %s=%s" % (
-                        index, label(early_field), early, label(late_field), late))
-                    continue
-                checked += 1
-                if late_date < early_date:
-                    problems.append("第%d行 %s（%s）早于 %s（%s）" % (
-                        index, label(late_field), late, label(early_field), early))
-        if problems:
-            add("B-日期", "理赔层", "事件日期先后", "命中",
-                "；".join(problems[:5]), problems)
-        elif unreadable:
-            add("B-日期", "理赔层", "事件日期先后", "待核",
-                "有日期无法识别：" + "；".join(unreadable[:3]), unreadable)
-        elif checked == 0:
-            add("B-日期", "理赔层", "事件日期先后", "待核",
-                "事件行里没有成对的日期，无法比较")
-        else:
-            add("B-日期", "理赔层", "事件日期先后", "通过",
-                "核对 %d 组日期，先后正常" % checked)
-
-    # ---- 六、重号 ----
-    duplicate_fields = config.get("重号字段") or {}
-    rows_by_layer = {"保单层": policy_rows, "理赔层": event_rows}
-    if not policy_rows and not event_rows:
-        add("B-重号", "保单层/理赔层", "保单号、事件号是否重复", "待核",
-            "没有明细行，无法查重")
-    else:
-        problems = []
-        checked_layers = 0
-        for layer_key, fields in duplicate_fields.items():
-            rows = rows_by_layer.get(layer_key) or []
-            if not rows:
-                continue
-            checked_layers += 1
-            for field in fields:
-                values = [_cmp_text(row.get(field)) for row in rows]
-                values = [value for value in values if value]
-                repeated = sorted({value for value in values if values.count(value) > 1})
-                if repeated:
-                    problems.append("%s %s 重复：%s" % (
-                        layer_key, label(field), "、".join(repeated)))
-        if problems:
-            add("B-重号", "保单层/理赔层", "保单号、事件号是否重复", "命中",
-                "；".join(problems), problems)
-        elif checked_layers == 0:
-            add("B-重号", "保单层/理赔层", "保单号、事件号是否重复", "待核",
-                "有数据的一层没有配置查重字段")
-        else:
-            add("B-重号", "保单层/理赔层", "保单号、事件号是否重复", "通过",
-                "已查重，没有发现重复")
+    # 179：用户删掉「事件日期先后」「保单号、事件号是否重复」两条（看案用不上）
 
     # ---- 七、案件层与保单层姓名一致性 ----
     for index, item in enumerate(config.get("一致性") or [], 1):
@@ -1750,15 +1679,11 @@ def compare(payload):
                 + ("（%d 页识别标看不清、本地认出 ≥%d 字，按能看清算：%s）" % (len(docs["本地能读页"]), LOCAL_READABLE_CHARS, "、".join(docs["本地能读页"][:5])) if docs["本地能读页"] else ""))
         add("C-单据-缺页", "材料", "多页单据是否缺页", "待核" if docs["缺页"] else "通过",
             "；".join(docs["缺页"][:5]) if docs["缺页"] else "带页码的单据页码连续")
-        outpatient_ok = not hospitalized and (seen("门诊病历", "诊断证明") or rabies)
-        if docs["有发票无病历"] and outpatient_ok:
-            # 065：用户批文「不是住院不需要病历，有门诊病历或者诊断证明就行」
-            add("C-单据-对应", "材料", "发票与病历对应", "通过",
-                "门诊：有门诊病历/诊断证明就行" if not rabies or seen("门诊病历", "诊断证明") else "猫抓狗咬：有打疫苗的单据就行")
-        else:
-            add("C-单据-对应", "材料", "发票与病历对应", "待核" if docs["有发票无病历"] else "通过",
-                ("这些医院有发票但没见病历：" + "、".join(docs["有发票无病历"])) if docs["有发票无病历"] else "每家开票医院都有对应病历")
+        # 179：用户删掉「发票与病历对应」（看案用不上）；单据类型计数挂在缺页这条上
         rules[-1]["单据类型"] = docs["类型计数"]
+
+    # 179：用户删掉「页面读取情况」——采集正常（通过）的结构/分页检查不再列；没读到、缺列这类异常仍留着，免得采集坏了没人知道
+    rules[:] = [r for r in rules if not ((r["编号"].startswith("S-") or r["编号"] == "C-分页") and r["状态"] == "通过")]
 
     # ---- 九、统计与结论 ----
     hits = [rule for rule in rules if rule["状态"] == "命中"]
