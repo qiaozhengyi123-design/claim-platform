@@ -125,6 +125,35 @@ def ocr_page(engine, data, side=None, rotate=None):
     return lines, (sum(scores) / len(scores) if scores else 0.0)
 
 
+FLIP_SIDE = 960   # 181：判正反只看个大概，缩小点省时间
+TURN_PLUS_180 = {None: 1, 0: 2, 2: 0, 1: None}
+
+
+def upside_down(engine, data, turn):
+    """181：照 turn 转过之后，图是不是还倒着（用户：标了已转正，其实是倒的）。
+    认字默认带方向分类，倒着的字也能读出来，所以顺/逆时针挑不出对错；关掉方向分类再认：正着的字分高，倒着的读成乱码分低。
+    倒着的那面明显好（分×行数多 15% 以上）才算倒置。"""
+    import cv2
+    import numpy as np
+    img = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
+    if img is None:
+        return False
+    if turn is not None:
+        img = cv2.rotate(img, (cv2.ROTATE_90_CLOCKWISE, cv2.ROTATE_180, cv2.ROTATE_90_COUNTERCLOCKWISE)[turn])
+    h, w = img.shape[:2]
+    scale = FLIP_SIDE / max(h, w)
+    if scale < 1:
+        img = cv2.resize(img, (int(w * scale), int(h * scale)), interpolation=cv2.INTER_AREA)
+
+    def good(x):
+        r = engine(x, use_cls=False)
+        sc = [float(v) for v in (r.scores or [])]
+        return sum(sc)   # 每行可信度相加 = 平均分 × 行数
+    a = good(img)
+    b = good(cv2.rotate(img, cv2.ROTATE_180))
+    return b > a * 1.15 and b > 1.0
+
+
 def doc_image_urls(bundle, host):
     sub = (((bundle.get("images") or {}).get("data") or {}).get("subInfo")) or []
     picks = []
@@ -282,6 +311,10 @@ def save_upright(img_path, data, rec):
     """167：认字时转正过的页，另存一张转正的图（影像\\转正-原名），平台详情里显示它（用户：说转正了其实图还是横的）。"""
     turn = (rec.get("识别") or {}).get("转正方向")
     if turn not in (0, 1, 2):
+        try:   # 181：重认后不用转了，删掉上回转错方向存的图，免得平台还显示它
+            Path(img_path).with_name("转正-" + Path(img_path).name).unlink()
+        except Exception:
+            pass
         return
     try:
         import cv2
@@ -313,10 +346,21 @@ def doc_page(engine, index, cat, data):
                 best = (good, l2, s2, y2, turn)
         if best and best[0] > score * len(lines):
             _, lines, score, lay, turned = best
+    flipped = False
+    try:
+        if upside_down(engine, data, turned):
+            # 181：转完还是倒的（或本来就倒着拍）→ 再转 180°，按摆正的图重认一遍（标题在上面才认得出类型）
+            turned = TURN_PLUS_180[turned]
+            flipped = True
+            lines, score, lay = ocr_layout(engine, data, side, rotate=turned)
+    except Exception:
+        pass
     rec = page_record(index, cat, lines, score, lay)
+    if flipped:
+        rec["识别"]["倒置纠正"] = True
     if turned is not None:
         rec["识别"]["转正"] = True
-        rec["识别"]["转正方向"] = turned   # 167：0 顺时针 90°、2 逆时针 90°；save_upright 照这个存一张转正的图给平台看
+        rec["识别"]["转正方向"] = turned   # 167：0 顺时针 90°、1 转 180°、2 逆时针 90°；save_upright 照这个存一张转正的图给平台看
     kind0 = rec["识别"].get("类型")
     if not rec["识别"].get("医院") and (kind0 == "发票" or ("费用" in cat and kind0 in ("未识别", "空白页"))):
         # 065/067：用户批文「发票摆正以后左下角是第六人民医院」——横着拍的票认不出医院（甚至认不出是发票），
@@ -327,7 +371,14 @@ def doc_page(engine, index, cat, data):
             names = 单据规则.hospitals("\n".join(l2))
             if kind0 != "发票" and r2["识别"].get("类型") == "发票":
                 rec = r2
-                rec["识别"]["转正方向"] = turn   # 167：转过来才认出是发票 = 图是歪的
+                try:
+                    if upside_down(engine, data, turn):   # 181：方向分类能读倒字，挑出来的方向可能差 180°
+                        turn = TURN_PLUS_180[turn]
+                        rec["识别"]["倒置纠正"] = True
+                except Exception:
+                    pass
+                if turn is not None:
+                    rec["识别"]["转正方向"] = turn   # 167：转过来才认出是发票 = 图是歪的
             elif not names:
                 continue
             if names:
