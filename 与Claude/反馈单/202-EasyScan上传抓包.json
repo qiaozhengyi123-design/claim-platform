@@ -1,0 +1,38 @@
+{
+  "任务号": "202-EasyScan上传抓包",
+  "执行方": "DSH（桌面会话）",
+  "执行时间": "2026-12-12 21:40~23:30",
+  "结论": "记录代理生效了（改系统 IE 代理后抓到 openEasyScanContainer 和 core.minshenglife.com 的 CONNECT），但 **EasyScan 启动失败**：Start-Process 直接开 runner:// 报「Cannot convert object of type 'System.Int64' to type 'LiveRunner.JsSettings'」（它要浏览器扩展的 JsSettings），Chrome/ego 打开 runner:// 都不行（Chrome 没反应、ego chrome-error）。所以 T3 传图/T4 看上传格式没做成。配置全部恢复原样。",
+  "T1_代理段": {
+    "备份": "私有\\抓包\\Kernel.config.备份",
+    "结构": "<ProxyServer Type=\"MSIE\"><Address/><Port>8080</Port><UserName>username</UserName><Password>password</Password></ProxyServer>",
+    "说明": "Type=MSIE 表示读系统 IE 代理，改 Kernel.config 里的 Address 没用；UserName/Password 是占位符没动"
+  },
+  "T2_代理生效": {
+    "做法": "改系统 IE 代理（ProxyEnable=1、ProxyServer=127.0.0.1:8080、ProxyOverride 去掉 *.minshenglife.com）+ 关 LiveRunner/LiveServer + Start-Process runner://",
+    "抓到": [
+      "GET core.minshenglife.com/easyscan/openEasyScanContainer（EasyScan 启动时的第一个请求）",
+      "CONNECT core.minshenglife.com:443（后续走 HTTPS 隧道）",
+      "CONNECT ioa-local.minshenglife.com:27800（认证服务，也走 HTTPS）"
+    ],
+    "结论": "代理能抓到 EasyScan 往外发的请求；但上传影像走 HTTPS（CONNECT 隧道），代理看不到内容——要抓上传请求体，得能解 HTTPS（或者服务器接口是 HTTP）"
+  },
+  "T3_T4_没做成": {
+    "卡点": "EasyScan（LiveRunner）启动失败",
+    "LiveRunner日志": "[ERROR] 参数格式不正确：Cannot convert object of type 'System.Int64' to type 'LiveRunner.JsSettings'；传入值 runner://0/1/0/$http://core.minshenglife.com/easyscan/openEasyScanContainer?key=easyScan/<uuid>!;",
+    "原因": "LiveRunner 需要浏览器扩展提供的 JsSettings 对象，直接 Start-Process 传 URL 参数会被当 Int64；Chrome/ego 打开 runner:// 也都不行（Chrome 没反应、ego chrome-error）",
+    "结论": "EasyScan 界面只能由用户从内网「单证扫描」点开（用户浏览器装了扩展），DSH 起不来"
+  },
+  "T5_已恢复": {
+    "IE代理": "已恢复（ProxyEnable=0、ProxyServer=127.0.0.1:7900、Override 含 *.minshenglife.com）",
+    "Kernel.config": "已恢复（Address 空）",
+    "记录代理": "已关",
+    "LiveRunner": "已关"
+  },
+  "给主脑": [
+    "①EasyScan 不能由 DSH 启动（要浏览器扩展环境），要抓上传请求得**请用户点一次「单证扫描」**把 EasyScan 界面开起来，然后按 4 步传图，记录代理抓包",
+    "②就算抓到了，EasyScan 上传走 HTTPS（CONNECT），代理看不到内容——要么在 LiveRunner/LiveServer 里找上传接口（可能是 HTTP 到某个内网地址），要么用能解 HTTPS 的方案",
+    "③另一个思路：LiveServer.fdb（Firebird）里如果有「上载任务表」，直接写表也行（但要反推表结构）"
+  ],
+  "红线": "抓到的记录只在本机 私有\\抓包（没提交、没贴进反馈）；没上传任何影像（EasyScan 没开起来）；配置已全部恢复。"
+}
