@@ -1,0 +1,28 @@
+{
+  "任务号": "200-EasyScan接口摸底",
+  "执行方": "DSH（桌面会话）",
+  "执行时间": "2026-12-12 22:00~22:30",
+  "结论": "EasyScan 没有可直调的本地 HTTP 接口（LiveServer 不监听任何 TCP 端口）；数据在 Firebird 数据库 C:\\easyscanSinosoft\\EasyScan 5.0\\Data\\LiveServer.fdb（12.7MB）。runner:// 协议调的是 LiveRunner.exe + %1；内网单证扫描的链接是 runner://0/1/0/$http://core.minshenglife.com/easyscan/openEasyScanContainer?key=easyScan/<uuid>!; 参数名 key。",
+  "T1_runner协议": {
+    "注册表": "HKCR\\runner\\shell\\open\\command = \"C:\\easyscanSinosoft\\EasyScan 5.0\\LiveRunner.exe\" \"%1\"",
+    "协议类": "HKCR\\runner = LiveProtocol，URL Protocol = LiveRunner.exe",
+    "内网链接格式": "runner://0/1/0/$http://core.minshenglife.com/easyscan/openEasyScanContainer?key=easyScan/<uuid>!;（参数名 key，值里是 easyScan/加一个 uuid）"
+  },
+  "T2_安装目录": {
+    "目录": "C:\\easyscanSinosoft\\EasyScan 5.0\\",
+    "exe": "LiveRunner.exe（协议入口）、LiveServer.exe（服务/上载）、LiveConfig.exe、LiveToolkit.exe、uninstall.exe",
+    "dll": "EasyScan.ActiveX.dll / EasyScan.Main.dll / EasyScan.Custom.dll / EasyScan.Twain32.dll 等；System.Data.SQLite.dll、System.Data.Firebird.dll（说明用 Firebird/SQLite）",
+    "配置": "Support\\Kernel.config：只有超时（ConnectTimeout 100/ReadWriteTimeout 300）和代理（Port 8080，用户名密码是占位符），**没有上传服务器地址**；Support\\twain.ini（扫描仪配置）",
+    "数据库": "Data\\LiveServer.fdb（Firebird，12.7MB，2026-12-12 21:04 修改）——单证/影像/上载队列数据可能在这里",
+    "日志": "Data\\LSLogs\\（LiveServer 日志，有「XXX 已经加入到上载队列，准备后台检验」「XXX 上载成功！」「用户已经登录，服务启动监听」，上载ID 格式 26+日期时间+序号）；Data\\ESLogs/\\Logs/\\LiveRunner\\ 也有日志",
+    "缓存": "Data\\ESImages（缩略图）、Data\\LSCaches（tif）"
+  },
+  "T3_本地端口": "LiveServer（PID 25948）在跑，但 Get-NetTCPConnection 里没有它监听的端口；全部监听端口里也没有——说明它不走本地 HTTP 服务",
+  "给主脑的建议": [
+    "①EasyScan 没有本地 HTTP 接口，不能像内网一样 curl；数据在 Firebird 数据库 LiveServer.fdb",
+    "②自动上传有两条可能的直调路：a) 直接读写 Firebird 数据库（单证表/上载队列表，需 Firebird 客户端，风险高）；b) 用 EasyScan.ActiveX.dll 的 COM 接口（如果注册了 COM，可以用 PowerShell 调），需要探一下 COM 注册表",
+    "③稳妥方案还是：本机生成情况说明 JPG + 用户手动点 4 步上传（新建单证→添加资料→从本地磁盘→上载单证）",
+    "④如果要探 COM：查 HKCR\\CLSID 下 EasyScan.ActiveX 的 ProgID，或者用 PowerShell New-Object -ComObject 试"
+  ],
+  "红线": "全程只看不传（没上传影像、没新建单证、没改 EasyScan 设置）；反馈不写账号密码 token、人名、立案号。"
+}
