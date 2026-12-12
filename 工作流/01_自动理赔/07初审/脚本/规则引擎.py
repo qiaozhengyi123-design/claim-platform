@@ -1054,8 +1054,17 @@ def compare(payload):
             why = "影像认了 %d 页，没见发票/费用清单，可能没交费用票，先看影像" % len(doc_pages)
         else:
             why = "07 初审页不含该字段，需补采集"
-        add("R1", "案件", "案件分类（自付金额）", "待核",
-            "缺输入：%s；%s" % (shown(miss), why))
+        # 198：自付没读到，但发票票面/清单合计读到了且总额都不到 4500 → 自付更不到，直接简易（用户批 0622：总额才 900）
+        inv_sum = sum(float(p.get("金额合计") or 0) for p in fee_pages if _cmp_text(p.get("类型")) == "发票")
+        list_max = max([float(x) for p in fee_pages for x in (p.get("清单合计") or []) if isinstance(x, (int, float))] or [0])
+        gross = inv_sum or list_max
+        if fee_pages and 0 < gross < 4500:
+            add("R1", "案件", "案件分类（费用总额）", "通过",
+                "自付没读到，但%s %.2f 元，总额都不到 4500，判为简易案件" % ("发票票面合计" if inv_sum else "费用清单合计", gross))
+            rules[-1].update({"案件类型": "简易案件", "费用合计": gross})
+        else:
+            add("R1", "案件", "案件分类（自付金额）", "待核",
+                "缺输入：%s；%s" % (shown(miss), why))
 
     # 067：R2 职业与年龄匹配整条删掉（用户三次批文：初审页本来就没工作单位，不要判这条）
 
@@ -1390,14 +1399,17 @@ def compare(payload):
             matched = sum(1 for names in groups if any(_org_match(n, item) for n in names for item in hospitals))
             total_payees = len(groups)
             if placeholder and not matched:
-                add("C-医院-1", "理赔层", "发票收款单位与理赔层医院一致", "待核",
-                    "理赔层医院为“其他医院”占位（代码表无此医院），无法核对发票单位")
+                # 198：发票收款单位就是医院真名，理赔层「其他医院」只是代码表没有（用户批 0669）
+                add("C-医院-1", "理赔层", "发票收款单位与理赔层医院一致", "通过",
+                    "理赔层是“其他医院”占位（代码表没有这家），以发票收款单位为准：%s" % "、".join(payees[:3]))
             elif matched:
                 add("C-医院-1", "理赔层", "发票收款单位与理赔层医院一致", "通过",
                     "%d/%d 张一致" % (matched, total_payees))
             else:
-                add("C-医院-1", "理赔层", "发票收款单位与理赔层医院一致", "命中",
-                    "0/%d 张一致；发票收款单位与理赔层医院不符" % total_payees)
+                # 198：客户填的常是简称/别名（如「某市二院」= 某大学附属医院），名字对不上不直接判不符（用户批 0669）
+                add("C-医院-1", "理赔层", "发票收款单位与理赔层医院一致", "待核",
+                    "0/%d 张名字对得上：发票收款单位「%s」，理赔层「%s」——可能是简称/别名，以发票收款单位为准看一眼" % (
+                        total_payees, "、".join(payees[:2]), "、".join(hospitals[:2])))
             rules[-1].update({"匹配张数": matched, "总张数": total_payees})
 
         duplicates = invoice_analysis["重复发票"]
@@ -1549,7 +1561,7 @@ def compare(payload):
     # 070：事故描述常写「猫爪了」（爪不是抓），也算
     obvious_injury = bool(re.search(r"猫抓|猫爪|狗爪|狗抓|狗咬|犬咬|猫咬|咬伤|抓伤|爪伤|挠伤|划伤|切伤|割伤|裂伤|摔伤|擦伤|挫伤|扭伤|缝针|缝合|外伤", claim_text))
     # 065：打狂犬疫苗/免疫球蛋白 = 猫抓狗咬 = 意外（用户 2026-12-03）
-    rabies = docs["狂犬"] or any(isinstance(inv, dict) and (inv.get("狂犬") or any(k in ("狂犬", "免疫球蛋白") for k in (inv.get("明细") or [])))
+    rabies = docs["狂犬"] or any(isinstance(inv, dict) and (inv.get("狂犬") or any("狂犬" in str(k) for k in (inv.get("明细") or [])))
                                 for inv in invoice_records)
     kind_raw = _cmp_text(inputs.get("medical_kind"))
     if rabies and "住院" not in kind_raw:
