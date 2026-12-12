@@ -241,8 +241,42 @@ def _money(value):
     return float(m.group(1)) * (10000 if m.group(2) else 1)
 
 
-def _covering_medical(policies, accident_date):
-    """178：出险那天在保的全部医疗类险种（规则同 check_medical_policy：有效/满期、名称像医疗、保期盖住出险日期）。"""
+MEDICAL_WORDS = ("医疗", "费用补偿", "住院", "意外伤害医疗")
+
+
+def _claim_family(inputs):
+    """187：这次理赔该找哪类险种（用户 12-12 口径字典：出险原因 疾病/意外；理赔类型 疾病=重大疾病、医疗=意外伤害医疗/住院医疗）。
+    重疾 → 找「重大疾病」险种；意外 → 意外伤害医疗；疾病 → 住院医疗。认不出返回空串，按原来的「任一医疗险种」。"""
+    checked = " ".join(str(x) for x in (inputs.get("claim_checked") or []))
+    ct = _cmp_text(inputs.get("claim_type"))
+    cause = _cmp_text(inputs.get("accident_cause"))
+    mk = _cmp_text(inputs.get("medical_kind"))
+    if "重疾" in checked or "重大疾病" in checked or "重疾" in ct or "重大疾病" in ct or ct == "疾病":
+        return "重疾"
+    if "意外" in cause or "意外" in mk:
+        return "意外"
+    if "疾病" in cause or "住院" in mk:
+        return "疾病"
+    return ""
+
+
+FAMILY_LABEL = {"重疾": "重大疾病", "意外": "意外伤害医疗", "疾病": "住院医疗"}
+
+
+def _rider_fits(name, family=""):
+    name = str(name or "")
+    if family == "重疾":
+        return "重大疾病" in name or "重疾" in name
+    if family == "意外":
+        return "意外" in name and any(w in name for w in MEDICAL_WORDS)
+    if family == "疾病":
+        return "意外" not in name and any(w in name for w in MEDICAL_WORDS)
+    return any(w in name for w in MEDICAL_WORDS)
+
+
+def _covering_medical(policies, accident_date, family=""):
+    """178：出险那天在保的全部医疗类险种（规则同 check_medical_policy：有效/满期、名称像医疗、保期盖住出险日期）。
+    187：按 _claim_family 只取对应那类（疾病、意外各算各的保额，用户批 0691/0677）。"""
     try:
         accident = _parse_date(accident_date)
     except Exception:
@@ -251,7 +285,7 @@ def _covering_medical(policies, accident_date):
     for item in policies or []:
         status = str(item.get("status") or item.get("状态") or item.get("保单状态") or "")
         name = str(item.get("rider_name") or item.get("险种名称") or item.get("险种") or "")
-        if ("有效" not in status and "满期" not in status) or not any(w in name for w in ("医疗", "费用补偿", "住院", "意外伤害医疗")):
+        if ("有效" not in status and "满期" not in status) or not _rider_fits(name, family):
             continue
         start, end = _policy_dates(item)
         try:
@@ -279,8 +313,29 @@ def _policy_year(item, accident_date):
     return ys, shift(ys, 1) - timedelta(days=1)
 
 
+def _renewal_hint(policies, accident_date, matched, family=""):
+    """187：出险后 60 天内同类险种续了新一年 → 提醒住院可能跨保单年度，要看出院日期（用户批 0687）。"""
+    try:
+        acc = _parse_date(accident_date)
+        m_start = _parse_date(_policy_dates(matched)[0])
+    except Exception:
+        return ""
+    for item in policies or []:
+        name = str(item.get("rider_name") or item.get("险种名称") or item.get("险种") or "")
+        if not _rider_fits(name, family) or item is matched:
+            continue
+        start, end = _policy_dates(item)
+        try:
+            st = _parse_date(start)
+        except Exception:
+            continue
+        if st > m_start and 0 < (st - acc).days <= 60:
+            return "（出险后 %d 天同类险种续了新一年 %s~%s：住院跨保单年度的，要看出院日期落在哪一年）" % ((st - acc).days, start, end)
+    return ""
+
+
 def check_medical_policy(policies, accident_date, fallback_date=None,
-                         claim_type="", policy_used=""):
+                         claim_type="", policy_used="", family=""):
     """有效医疗类险种是否覆盖出险日期。
 
     医疗类：名称含 医疗/费用补偿/住院/意外伤害医疗 任一字样。
@@ -301,13 +356,27 @@ def check_medical_policy(policies, accident_date, fallback_date=None,
         if "有效" not in status and "满期" not in status:
             continue
         name = str(item.get("rider_name") or item.get("险种名称") or item.get("险种") or "")
-        if not any(word in name for word in ("医疗", "费用补偿", "住院", "意外伤害医疗")):
+        if not _rider_fits(name, family):
             continue
         effective.append(item)
 
     if not effective:
+        if family:
+            # 187：申请的是哪类就找哪类（用户批 0692/0690/0686/0674…：疾病找住院医疗、意外找意外伤害医疗、重疾找重大疾病）
+            others = [str(i.get("rider_name") or i.get("险种名称") or i.get("险种") or "") for i in policies or []
+                      if any(w in str(i.get("status") or i.get("状态") or i.get("保单状态") or "") for w in ("有效", "满期"))]
+            return {"通过": False, "原因": "无对应险种", "问题": ["申请的是%s，没找到有效的「%s」类险种%s" % (
+                {"重疾": "重疾", "意外": "意外", "疾病": "疾病"}[family], FAMILY_LABEL[family],
+                "（有效险种：%s）" % "、".join(others[:6]) if others else "")], "医疗险种": []}
         return {"通过": False, "原因": "无医疗类", "问题": ["没有有效医疗类险种"], "医疗险种": []}
 
+    # 187：几条都盖住出险日期时取最新一年的（用户批 0676：有最新的 2026-09-07~2027-09-07）
+    def _start_key(item):
+        try:
+            return _parse_date(_policy_dates(item)[0])
+        except Exception:
+            return date.min
+    effective.sort(key=_start_key, reverse=True)
     for item in effective:
         name = str(item.get("rider_name") or item.get("险种名称") or item.get("险种") or "")
         policy_no = str(item.get("policy_no") or item.get("保单号") or item.get("来源保单") or "")
@@ -682,6 +751,7 @@ def analyze_docs(pages):
     pages = [p for p in (pages or []) if isinstance(p, dict)]
     types = {}
     unclear = []
+    unclear_types = []   # 187：跟 unclear 一一对应的单据类型
     ocr_rescued = []   # 092：云端标看不清、本地 OCR 认出够多字的页（按能看清算）
     page_sets = {}
     unmarked = {}
@@ -698,6 +768,7 @@ def analyze_docs(pages):
         local_chars = p.get("本地字数") if isinstance(p.get("本地字数"), int) else -1
         if t == "空白页" or (p.get("清晰") is False and local_chars < LOCAL_READABLE_CHARS):
             unclear.append(_cmp_text(p.get("图片")) or t)
+            unclear_types.append(t)
         elif p.get("清晰") is False:
             ocr_rescued.append(_cmp_text(p.get("图片")) or t)
         if t == "发票" and hospital:
@@ -734,7 +805,7 @@ def analyze_docs(pages):
         return _org_match(a, b) or _org_match(b, a) or difflib.SequenceMatcher(None, a, b).ratio() >= 0.6
     no_record = sorted({names[0] for names in invoice_hospitals
                         if not any(same_hospital(h, r) for h in names for r in record_hospitals)})
-    return {"类型计数": types, "模糊页": unclear, "本地能读页": ocr_rescued, "缺页": gaps, "有发票无病历": no_record,
+    return {"类型计数": types, "模糊页": unclear, "模糊类型": unclear_types, "本地能读页": ocr_rescued, "缺页": gaps, "有发票无病历": no_record,
             "有总清单": has_total_list, "页数": len(pages), "事故经过": causes, "孙辈": grandchild,
             "狂犬": rabies}
 
@@ -1031,6 +1102,7 @@ def compare(payload):
             except Exception as exc:
                 add("R4", "案件", "未成年申请关系与证件", "待核", "无法判定：%s" % exc)
 
+    family = _claim_family(inputs)   # 187
     miss = need(["policies", "accident_date"])
     case_date = None
     date_match = re.search(r"LA\d{6}(\d{4})(\d{2})(\d{2})", _cmp_text(case_info.get("case_no")))
@@ -1044,7 +1116,7 @@ def compare(payload):
                               if isinstance(r, dict) and _cmp_text(r.get("accident_date"))})
     if len(multi_dates) >= 2 and "policies" in inputs and isinstance(inputs["policies"], list):
         try:
-            outs = [(d, check_medical_policy(inputs["policies"], d)) for d in multi_dates]
+            outs = [(d, check_medical_policy(inputs["policies"], d, family=family)) for d in multi_dates]
             bad = [d for d, o in outs if not o.get("通过")]
             if not bad:
                 add("R5", "保单层", "医疗险种覆盖出险日期", "通过",
@@ -1070,7 +1142,7 @@ def compare(payload):
             outcome = check_medical_policy(
                 inputs["policies"], inputs["accident_date"],
                 fallback_date=case_date, claim_type=inputs.get("claim_type", ""),
-                policy_used=inputs.get("policy_used", ""))
+                policy_used=inputs.get("policy_used", ""), family=family)
             if outcome.get("通过"):
                 if outcome.get("按立案日期"):
                     detail = ("出险日期 %s 不在原期间；按案件立案日期 %s 核对，"
@@ -1079,14 +1151,18 @@ def compare(payload):
                                   outcome.get("险种名称"), outcome.get("保单号"),
                                   outcome.get("期间")))
                 else:
-                    detail = "出险日期 %s 在有效医疗险种「%s（%s）」期间 %s 内" % (
+                    detail = "%s出险日期 %s 在有效险种「%s（%s）」期间 %s 内" % (
+                        "申请%s → 找「%s」：" % (family, FAMILY_LABEL[family]) if family else "",
                         inputs["accident_date"], outcome.get("险种名称"),
                         outcome.get("保单号"), outcome.get("期间"))
+                    detail += _renewal_hint(inputs["policies"], inputs["accident_date"], outcome.get("匹配险种"), family)
                 add("R5", "保单层", "医疗险种覆盖出险日期", "通过", detail,
                     [outcome.get("匹配险种")])
             elif outcome.get("原因") == "无医疗类":
                 add("R5", "保单层", "医疗险种覆盖出险日期", "待核",
                     "没有有效医疗类险种")
+            elif outcome.get("原因") == "无对应险种":
+                add("R5", "保单层", "医疗险种覆盖出险日期", "待核", "；".join(_cmp_issues(outcome)))
             else:
                 add("R5", "保单层", "医疗险种覆盖出险日期", "命中",
                     "；".join(_cmp_issues(outcome)))
@@ -1108,14 +1184,21 @@ def compare(payload):
             add("R6", "案件", "既往赔案是否占用通道", "待核", "无法判定：%s" % exc)
 
     # ---- 178：保额（用户 12-11：有效险种保额 4500 以下直接判简易）、同保单年度既往赔付（赔了多少、超没超保额） ----
-    cover = _covering_medical(inputs.get("policies"), inputs.get("accident_date"))
+    cover = _covering_medical(inputs.get("policies"), inputs.get("accident_date"), family)
+    if cover and len(cover) > 1:   # 187：同类几条都盖住时，保单年度按最新一年那条算（用户批 0690）
+        def _ck(c):
+            try:
+                return _parse_date(_policy_dates(c)[0])
+            except Exception:
+                return date.min
+        cover.sort(key=_ck, reverse=True)
     if cover:
         amounts = [_money(c.get("保额")) for c in cover]
         cover_total = sum(a for a in amounts if a is not None) if all(a is not None for a in amounts) else None
         names = "、".join("%s（保额 %s）" % (c.get("险种名称") or c.get("rider_name") or "", c.get("保额") or "没取到") for c in cover)
         if cover_total is not None and cover_total < 4500:
             r1 = next((r for r in rules if r["编号"] == "R1"), None)
-            text = "出险时有效医疗险种保额合计 %.2f 元，低于 4500，最多赔不到 4500，直接判简易案件：%s" % (cover_total, names)
+            text = "出险时有效「%s」险种保额合计 %.2f 元，低于 4500，最多赔不到 4500，直接判简易案件：%s" % (FAMILY_LABEL.get(family, "医疗"), cover_total, names)
             if r1 is None:
                 add("R1", "案件", "案件分类（保额）", "通过", text)
                 r1 = rules[-1]
@@ -1251,11 +1334,14 @@ def compare(payload):
         claim_hospitals = [h for h in dict.fromkeys(_cmp_text(x) for x in invoice_analysis.get("收款单位") or []) if h]
         source = "发票"
     if claim_hospitals:
+        # 187：「地名+第几+(人民)医院/X院」也是定点（用户批 0686：第二人民医院、二院）
+        numbered = re.compile(r"第[一二三四五六七八九十\d]+(人民)?医院|[一二三四五六七八九十]院$")
         non = [h for h in claim_hospitals if any(k in h for k in HOSPITAL_BASIC)
-               or not any(k in h for k in HOSPITAL_DESIGNATED)]
+               or not (any(k in h for k in HOSPITAL_DESIGNATED) or numbered.search(h))]
         if non:
-            add("C-医院-定点", source, "就诊医院是否定点", "待核",
-                "非定点：%s；需要备注“同意非定点医院就医”" % "、".join(non))
+            # 187：非定点备注即可，不存在通过还是待定（用户批 0685）
+            add("C-医院-定点", source, "就诊医院是否定点", "通过",
+                "非定点：%s；备注“同意非定点医院就医”即可" % "、".join(non))
         else:
             add("C-医院-定点", source, "就诊医院是否定点", "通过", "均为定点医院（医院取自%s）" % source)
 
@@ -1378,7 +1464,11 @@ def compare(payload):
             occ_age = int(inputs.get("age"))
         except (TypeError, ValueError):
             occ_age = None
-        if occ_age is not None and (("学龄前" in occ_names and occ_age >= 7) or ("学生" in occ_names and occ_age < 6)):
+        if occ_age is not None and 7 <= occ_age <= 17 and "学生" not in occ_names:
+            # 187：上学年纪的孩子职业就该是一般学生，不是就不通过（用户批 0681：9 岁就应该是一般学生）
+            status = "命中"
+            detail = "被保人 %d 岁，职业应为一般学生，现在是「%s」" % (occ_age, _cmp_text(insured_policy.get("职业名称")) or claim_insured_name or "没取到")
+        elif occ_age is not None and (("学龄前" in occ_names and occ_age >= 7) or ("学生" in occ_names and occ_age < 6)):
             detail += "（提醒：被保人 %d 岁，职业写的是「%s」，可能保单职业没随年龄更新）" % (
                 occ_age, "学龄前儿童" if "学龄前" in occ_names else "学生")
         add("C-职业-1", "案件", "保单职业与理赔层职业一致性", status, detail)
@@ -1573,8 +1663,11 @@ def compare(payload):
         inpatient_invoices = [inv for inv in invoice_records if isinstance(inv, dict)]
     if inpatient_invoices:
         pooled = sum(_invoice_amount(inv.get("统筹支付")) for inv in inpatient_invoices)
-        if pooled > 0:
-            add("C-医保-分割单", "材料", "医保报销或分割单", "通过", "发票上医保统筹已报 %.2f 元" % pooled)
+        if seen("医保结算单"):
+            # 187：医保结算单是单独票据，有就行、看红章，核金额没意义（用户批 0685/0682）
+            add("C-医保-分割单", "材料", "医保报销或分割单", "通过", "有医保结算单 %d 页（看有没有红章，金额不用核）" % doc_types["医保结算单"])
+        elif pooled > 0:
+            add("C-医保-分割单", "材料", "医保报销或分割单", "通过", "发票上显示医保已报销（没见单独的医保结算单）")
         elif seen("分割单"):
             add("C-医保-分割单", "材料", "医保报销或分割单", "通过", "医保没报，有分割单")
         elif seen("医保结算单"):
@@ -1669,8 +1762,19 @@ def compare(payload):
             elif hukou_pages >= 2:
                 r4.update({"状态": "通过", "说明": "户口本 %d 页，被保人是子女辈（不是孙辈）" % hukou_pages})
 
+    # 187：住院/意外医疗里检查报告、医嘱单看不清没关系，只有申请重疾才要检查报告（用户批 0689/0688/0669）
+    if family != "重疾" and docs.get("模糊类型"):
+        pairs = [(n, t) for n, t in zip(docs["模糊页"], docs["模糊类型"]) if t not in ("检查报告", "医嘱单")]
+        docs = dict(docs, 模糊页=[n for n, _ in pairs], 模糊类型=[t for _, t in pairs])
+    # 187：简易的住院医疗，出院记录完整清晰就算通过（用户批 0680）
+    simple_case = any(r.get("案件类型") == "简易案件" for r in rules if r["编号"] == "R1")
+    if docs["页数"] and docs["模糊页"] and simple_case and hospitalized and seen("出院小结") \
+            and "出院小结" not in (docs.get("模糊类型") or []):
+        docs = dict(docs, 模糊页=[], 简易住院放行=True)
     if docs["页数"]:
-        if rabies or obvious_injury:
+        if docs.get("简易住院放行"):
+            add("C-单据-清晰", "材料", "影像清晰度", "通过", "简易住院医疗：出院记录清晰完整就行，其他页偏模糊不卡")
+        elif rabies or obvious_injury:
             add("C-单据-清晰", "材料", "影像清晰度", "通过",
                 ("猫抓狗咬" if rabies else "理赔层写明受伤的意外") + "：材料有就行，不卡清晰度" + ("（%d 页偏模糊）" % len(docs["模糊页"]) if docs["模糊页"] else ""))
         else:
@@ -1681,6 +1785,19 @@ def compare(payload):
             "；".join(docs["缺页"][:5]) if docs["缺页"] else "带页码的单据页码连续")
         # 179：用户删掉「发票与病历对应」（看案用不上）；单据类型计数挂在缺页这条上
         rules[-1]["单据类型"] = docs["类型计数"]
+
+    # 187：申请重疾——按保额给付，不需要发票、费用清单，不算自付金额，也不是简易案件（用户批 0675/0668）
+    if family == "重疾":
+        for r in rules:
+            if r["编号"] in ("C-材料-发票", "C-材料-清单") and r["状态"] != "通过":
+                r.update({"状态": "通过", "说明": "申请重疾：不需要%s" % ("发票" if r["编号"] == "C-材料-发票" else "费用清单")})
+        r1 = next((r for r in rules if r["编号"] == "R1"), None)
+        text = "申请重疾：按保额给付，不看发票、不算自付金额，不是简易案件"
+        if r1 is None:
+            add("R1", "案件", "案件分类（重疾）", "通过", text)
+            r1 = rules[-1]
+        r1.update({"规则": "案件分类（重疾）", "状态": "通过", "说明": text, "案件类型": "普通案件"})
+        r1.pop("保额合计", None)
 
     # 179：用户删掉「页面读取情况」——采集正常（通过）的结构/分页检查不再列；没读到、缺列这类异常仍留着，免得采集坏了没人知道
     rules[:] = [r for r in rules if not ((r["编号"].startswith("S-") or r["编号"] == "C-分页") and r["状态"] == "通过")]
