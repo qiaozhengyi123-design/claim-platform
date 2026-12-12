@@ -1448,7 +1448,10 @@ def compare(payload):
         missing = []
         insured_same = None
         holder_same = None
-        if not _cmp_text(insured_policy.get("职业代码")):
+        if not _cmp_text(insured_policy.get("职业代码")) and _cmp_text(insured_policy.get("职业名称")) and claim_insured_name:
+            # 193：当前职业从客户档案取，可能只有名称没代码 → 按名称比
+            insured_same = _cmp_text(insured_policy.get("职业名称")) in claim_insured_name or claim_insured_name in _cmp_text(insured_policy.get("职业名称"))
+        elif not _cmp_text(insured_policy.get("职业代码")):
             missing.append("被保人职业（保单缺）")
         elif not claim_insured_code:
             missing.append("被保人职业（理赔层缺）")
@@ -1463,7 +1466,7 @@ def compare(payload):
 
         clauses = []
         if insured_same is False:
-            clauses.append("被保人保单职业 %s ≠ 理赔层 %s（承保时旧值）" % (
+            clauses.append("被保人职业 %s ≠ 理赔层 %s" % (
                 _occ_label(insured_policy.get("职业代码"), insured_policy.get("职业名称")),
                 _occ_label(claim_insured_code, claim_insured_name)))
         if holder_same is False:

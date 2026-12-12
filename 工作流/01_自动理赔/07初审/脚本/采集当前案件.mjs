@@ -607,6 +607,26 @@ const pci = { source: "保单信息及保全信息/保单详情/客户信息详�
 for (const f of Object.keys(holder || {})) { if (!holder[f]) pci.missing.push("投保人." + f); if (insured && !insured[f]) pci.missing.push("被保人." + f); }
 await writeFile(DIR + "/Ego-07-保单客户信息-" + caseNo + ".json", JSON.stringify(pci, null, 2), "utf8");
 
+// 193：当前职业——保单详情里的职业是承保时的快照（用户批 0672 食品商 vs 实际家庭主妇、0690 检察官 vs 农民）。
+// 客户综合信息查询的接口 /cetus/IntegratedQuery/select 按客户号查，customerDetailedInfo.occupation 是当前职业（DSH 192 抓的）。
+// 请求头 head 是页面那套固定值，存本机 私有\客户查询head.json（不进仓库）；取不到就照旧用快照
+let currentOcc = "";
+try {
+  const head = JSON.parse(await readFile("C:/Users/qzy/Desktop/智能体平台总工作区/保单层与理赔层信息对比/私有/客户查询head.json", "utf8"));
+  const custNo = extra.customer.customer_no;
+  if (custNo) {
+    currentOcc = await detail.evaluate(async ({ head, custNo }) => {
+      const r = await fetch("/cetus/IntegratedQuery/select", { method: "POST", credentials: "include", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ head, body: { pageSize: 10, currentPage: 1, name: "", customerNo: custNo, sexCode: "", idNo: "", customerLevel: "", levelPoint: "", activityPoint: "", organization: "", agentCode: "" } }) });
+      if (!r.ok) return "";
+      const j = await r.json();
+      const c = ((((j || {}).body || {}).data || {}).customers || []).find((x) => String(x.customerNo || "") === custNo) || ((((j || {}).body || {}).data || {}).customers || [])[0];
+      return String((c && c.customerDetailedInfo && c.customerDetailedInfo.occupation) || "");
+    }, { head, custNo });
+  }
+  log("当前职业 " + (currentOcc ? "取到" : "没取到"));
+} catch (e) { log("当前职业取不到：" + (e.message || e)); }
+if (currentOcc && insured) insured.职业快照 = insured.职业, insured.职业 = currentOcc;
 const parseOcc = (s) => { const m = String(s || "").match(/^(\d+)-(.+?)\((.*?)\)$/); return m ? { code: m[1], name: m[2], level: m[3] } : { code: (String(s || "").match(/^(\d+)/) || [])[1] || "", name: String(s || "").replace(/^\d+-?/, ""), level: "" }; };
 const ho = parseOcc(holder.职业), io2 = parseOcc(insured.职业);
 const ry = { code: extra.customer.occupation_code, name: String(extra.customer.occupation_raw || "").replace(/^\d+-*/, ""), unit: "" };
