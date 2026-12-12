@@ -1,0 +1,29 @@
+{
+  "任务号": "192-客户职业接口",
+  "执行方": "DSH（桌面会话）",
+  "执行时间": "2026-12-12 17:55~18:40",
+  "结论": "客户职业在一个通用查询接口里：POST /cetus/IntegratedQuery/select，请求 body 是 {head:{tid,appid,zone,time,asyn,sign}, body:{pageSize,currentPage,name,customerNo,sexCode,idNo,customerLevel,levelPoint,activityPoint,organization,agentCode}}；响应 body.data.customers[] 里每个客户有 customerDetailedInfo.occupation（职业）。客户详情弹窗没有单独接口，直接用列表返回的 customerDetailedInfo。可以主动 fetch（同域名同登录态，返回 200，不用额外 token 头），head.sign 两次查询一样是固定值。",
+  "T1_接口": {
+    "客户列表查询": {
+      "地址": "/cetus/IntegratedQuery/select",
+      "方法": "POST",
+      "Content-Type": "application/json",
+      "请求body": "{head:{tid,appid,zone,time,asyn,sign}, body:{pageSize,currentPage,name,customerNo,sexCode,idNo,customerLevel,levelPoint,activityPoint,organization,agentCode}}",
+      "响应": "{head:{tid,appid,zone,time,asyn,sign}, body:{code,message,data:{totalNumber,customers:[...]}}}"
+    },
+    "客户详情弹窗": "没有单独接口——双击客户行弹出的「客户信息」直接用列表返回的 customerDetailedInfo，不再发请求",
+    "职业字段": "body.data.customers[].customerDetailedInfo.occupation（这就是「职业」）；同层还有 position（职务）、educationLevel（教育程度）、marriageState（婚姻状态）、homeAddress（常住地址）等"
+  },
+  "T2_能不能直接调": {
+    "采集脚本现状": "接口拉取_只读.mjs 是「CDP 被动监听」：Network.enable → reload → 抓页面自己发的 /aclaim 或 /contract 接口，不自己拼请求",
+    "能不能主动fetch": "能。在客户查询页用 fetch('/cetus/IntegratedQuery/select',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({head,body})}) 实测返回 200",
+    "要不要额外头": "不用 token 头，只要 Content-Type: application/json；登录态用同域 cookie",
+    "sign": "head.sign 两次查询抓到的值一样（16 位、前 4 位都是 1233），是固定/可复现的；head 里 tid/appid/zone/time/asyn/sign 这两次查询也一致"
+  },
+  "给主脑的建议": [
+    "采集职业可以：在初审详情页（已登录同域）fetch /cetus/IntegratedQuery/select，body 带 customerNo（详情页有客户号），拿 body.data.customers[0].customerDetailedInfo.occupation",
+    "head 用固定值（tid/appid/zone/time/asyn/sign 可直接硬编码成页面上的那套），body 按需填 customerNo + pageSize/currentPage",
+    "如果不想拼 head，也可以继续用 CDP 被动监听：在客户查询页触发查询 + 抓这个接口（但多一次导航，不如直接 fetch 省事）"
+  ],
+  "红线": "只读，没改代码、没进内网写、没发飞书；反馈只写接口/参数名/字段名，不写任何值和人名。"
+}
