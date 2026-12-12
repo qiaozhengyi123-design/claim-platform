@@ -603,10 +603,6 @@ if (!agent.name) extra.missing.push("业务员（合同及续期交费信息未�
 if (!policyNo) extra.missing.push("policy_used（未选到本次理赔保单）");
 await writeFile(DIR + "/Ego-07-补采2-" + caseNo + ".json", JSON.stringify(extra, null, 2), "utf8");
 
-const pci = { source: "保单信息及保全信息/保单详情/客户信息详情", policy: policyNo, capturedAt: new Date().toISOString(), 投保人: holder, 被保人: insured, missing: [] };
-for (const f of Object.keys(holder || {})) { if (!holder[f]) pci.missing.push("投保人." + f); if (insured && !insured[f]) pci.missing.push("被保人." + f); }
-await writeFile(DIR + "/Ego-07-保单客户信息-" + caseNo + ".json", JSON.stringify(pci, null, 2), "utf8");
-
 // 193：当前职业——保单详情里的职业是承保时的快照（用户批 0672 食品商 vs 实际家庭主妇、0690 检察官 vs 农民）。
 // 客户综合信息查询的接口 /cetus/IntegratedQuery/select 按客户号查，customerDetailedInfo.occupation 是当前职业（DSH 192 抓的）。
 // 请求头 head 是页面那套固定值，存本机 私有\客户查询head.json（不进仓库）；取不到就照旧用快照
@@ -627,11 +623,15 @@ try {
   log("当前职业 " + (currentOcc ? "取到" : "没取到"));
 } catch (e) { log("当前职业取不到：" + (e.message || e)); }
 if (currentOcc && insured) insured.职业快照 = insured.职业, insured.职业 = currentOcc;
+const pci = { source: "保单信息及保全信息/保单详情/客户信息详情", policy: policyNo, capturedAt: new Date().toISOString(), 投保人: holder, 被保人: insured, missing: [] };
+for (const f of Object.keys(holder || {})) { if (!holder[f]) pci.missing.push("投保人." + f); if (insured && !insured[f]) pci.missing.push("被保人." + f); }
+await writeFile(DIR + "/Ego-07-保单客户信息-" + caseNo + ".json", JSON.stringify(pci, null, 2), "utf8");
+
 const parseOcc = (s) => { const m = String(s || "").match(/^(\d+)-(.+?)\((.*?)\)$/); return m ? { code: m[1], name: m[2], level: m[3] } : { code: (String(s || "").match(/^(\d+)/) || [])[1] || "", name: String(s || "").replace(/^\d+-?/, ""), level: "" }; };
 const ho = parseOcc(holder.职业), io2 = parseOcc(insured.职业);
 const ry = { code: extra.customer.occupation_code, name: String(extra.customer.occupation_raw || "").replace(/^\d+-*/, ""), unit: "" };
 const same = io2.code && ry.code && io2.code === ry.code;
-const occ = { source: "保单信息及保全信息/保单详情/客户信息详情", policy: policyNo, capturedAt: new Date().toISOString(), 投保人: { 姓名: holder.姓名 || "", 职业代码: ho.code, 职业名称: ho.name, 职业等级: ho.level, 工作单位: holder.工作单位 || "" }, 被保人: { 姓名: insured.姓名 || "", 职业代码: io2.code, 职业名称: io2.name, 职业等级: io2.level, 工作单位: insured.工作单位 || "" }, 理赔层职业: { 代码: ry.code, 名称: ry.name, 工作单位: "" }, 批改记录: io, 是否一致: same ? "是" : (io2.code && ry.code ? "否" : "待核"), 不一致说明: same ? "被保人职业与理赔层一致" : "被保人职业 " + (io2.code || "-") + "-" + (io2.name || "-") + " vs 理赔层 " + (ry.code || "-") + "-" + (ry.name || "-") };
+const occ = { source: "保单信息及保全信息/保单详情/客户信息详情", policy: policyNo, capturedAt: new Date().toISOString(), 投保人: { 姓名: holder.姓名 || "", 职业代码: ho.code, 职业名称: ho.name, 职业等级: ho.level, 工作单位: holder.工作单位 || "" }, 被保人: { 姓名: insured.姓名 || "", 职业代码: io2.code, 职业名称: io2.name, 职业等级: io2.level, 工作单位: insured.工作单位 || "", 职业快照: insured.职业快照 || "", 职业来源: currentOcc ? "客户档案当前职业" : "保单详情承保快照" }, 理赔层职业: { 代码: ry.code, 名称: ry.name, 工作单位: "" }, 批改记录: io, 是否一致: same ? "是" : (io2.code && ry.code ? "否" : "待核"), 不一致说明: same ? "被保人职业与理赔层一致" : "被保人职业 " + (io2.code || "-") + "-" + (io2.name || "-") + " vs 理赔层 " + (ry.code || "-") + "-" + (ry.name || "-") };
 await writeFile(DIR + "/Ego-07-保单职业-" + caseNo + ".json", JSON.stringify(occ, null, 2), "utf8");
 
 if (caseNo) await writeFile(DIR + "/Ego-07-登记字段-" + caseNo + ".json", JSON.stringify({ capturedAt: new Date().toISOString(), fields: ledgerFields, missing: ledgerMissing, placeSource: ledger.__placeSource || "" }, null, 2), "utf8");
