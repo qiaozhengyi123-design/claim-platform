@@ -17,6 +17,7 @@
     python 影像识别.py --selftest     # 只测字段解析，不联网、不跑 OCR
 """
 import argparse
+import hashlib
 import json
 import re
 import sys
@@ -472,6 +473,7 @@ def run_docs(engine, bundle, out_dir, host, case_no, extra_pages=()):
         try:
             data = fetch(url)
             (img_dir / ("单据-%02d.jpg" % index)).write_bytes(data)
+            MANIFEST.append({"图片": "单据-%02d.jpg" % index, "类别": cat, "url": url, "md5": hashlib.md5(data).hexdigest()})
             rec = doc_page(engine, index, cat, data)
             save_upright(img_dir / ("单据-%02d.jpg" % index), data, rec)
             pages.append(rec)
@@ -483,6 +485,7 @@ def run_docs(engine, bundle, out_dir, host, case_no, extra_pages=()):
         print("NO_DOC_FETCH 共%d张都没下载/认出来，没写单据识别" % len(picks))
         return False
     link_continuations(pages)
+    write_manifest(out, pages)
     (out / ("单据识别-%s.json" % case_no)).write_text(json.dumps({
         "模型": "本地 RapidOCR + 单据规则", "识别时间": datetime.now().isoformat(timespec="seconds"),
         "张数": len(picks), "用时秒": round(time.time() - started), "逐页": pages}, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -533,6 +536,64 @@ def is_front(lines):
     return bool(ID_RE.search(text.replace(" ", ""))) and ("姓名" in text or "住址" in text or "公民身份" in text)
 
 
+MANIFEST = []   # 194：这次下载的每张图（图片名/影像类别/下载地址/md5），找重复页、在内网删重复页用
+
+
+def find_duplicates(manifest, pages):
+    """194：重复页（用户 12-12：完全一样的图 + 同号发票都在内网自动删，每组留第一张）。
+    ① md5 一样 = 同一张图传了几次；② 发票号码一样（金额也一样或认不出金额）= 同一张发票传了几次。"""
+    dup, first_md5, first_inv = [], {}, {}
+    by_name = {m["图片"]: m for m in manifest}
+    for m in manifest:
+        keep = first_md5.setdefault(m["md5"], m)
+        if keep is not m:
+            dup.append(dict(m, 同于=keep["图片"], 同于url=keep.get("url", ""), 依据="完全一样的图"))
+    done = {d["图片"] for d in dup}
+    for p in pages:
+        r = p.get("识别") or {}
+        no = str(r.get("发票号码") or "").strip()
+        if r.get("类型") != "发票" or len(no) < 6 or p.get("图片") in done or p.get("图片") not in by_name:
+            continue
+        amt = r.get("金额合计")
+        keep = first_inv.get(no)
+        if keep is None:
+            first_inv[no] = (p, amt)
+            continue
+        if amt and keep[1] and abs(float(amt) - float(keep[1])) > 0.01:
+            continue   # 同号不同金额：不当重复（可能认错号），不删
+        m = by_name[p["图片"]]
+        dup.append(dict(m, 同于=keep[0]["图片"], 同于url=by_name[keep[0]["图片"]].get("url", ""), 依据="同号发票（尾号%s）" % no[-4:]))
+    return dup
+
+
+def write_manifest(out_dir, pages, manifest=None):
+    manifest = MANIFEST if manifest is None else manifest
+    try:
+        dup = find_duplicates(manifest, pages)
+        (Path(out_dir) / "影像清单.json").write_text(json.dumps({"图片": manifest}, ensure_ascii=False, indent=2), encoding="utf-8")
+        (Path(out_dir) / "重复影像.json").write_text(json.dumps({"找出时间": datetime.now().isoformat(timespec="seconds"), "重复": dup}, ensure_ascii=False, indent=2), encoding="utf-8")
+        if dup:
+            print("DUP=%d %s" % (len(dup), "、".join("%s=%s" % (d["图片"], d["同于"]) for d in dup)))
+    except Exception as exc:
+        print("找重复页出错：%s" % exc, file=sys.stderr)
+
+
+def local_manifest(case_dir):
+    """194：重认老案子时按本机图片算 md5；下载地址从上回的 影像清单.json 接（没有就空，内网删不了只标出来）。"""
+    out = Path(case_dir)
+    old = {}
+    try:
+        old = {m["图片"]: m.get("url", "") for m in json.loads((out / "影像清单.json").read_text(encoding="utf-8-sig")).get("图片", [])}
+    except Exception:
+        pass
+    items = []
+    for f in sorted((out / "影像").glob("*.jpg")):
+        if f.name.startswith("转正-") or not re.match(r"(身份证明|单据)-\d+\.jpg$", f.name):
+            continue
+        items.append({"图片": f.name, "类别": ID_CATEGORY if f.name.startswith("身份证明") else "", "url": old.get(f.name, ""), "md5": hashlib.md5(f.read_bytes()).hexdigest()})
+    return items
+
+
 def run(bundle, out_dir, host, docs=True):
     reg = ((bundle.get("registerDetail") or {}).get("data") or {}).get("registerInfoDTO") or {}
     known_name = str(reg.get("rgtantname") or "").strip()
@@ -562,6 +623,7 @@ def run_id(engine, bundle, out_dir, host, case_no, known_name):
             continue
         name = "身份证明-%02d.jpg" % index
         (img_dir / name).write_bytes(data)
+        MANIFEST.append({"图片": name, "类别": ID_CATEGORY, "url": url, "md5": hashlib.md5(data).hexdigest()})
         lines, score = ocr_page(engine, data)
         kind = 单据规则.classify("\n".join(lines))
         if kind in ("户口本", "出生证明", "情况说明"):
@@ -797,6 +859,8 @@ def redo_docs(case_dir):
         pages.append(rec)
         redone += 1
     link_continuations(pages)
+    cats = {p.get("图片"): p.get("类别", "") for p in pages}
+    write_manifest(out, pages, [dict(m, 类别=m["类别"] or cats.get(m["图片"], "")) for m in local_manifest(out)])
     (out / ("单据识别-%s.json" % case_no)).write_text(json.dumps({
         "模型": "本地 RapidOCR + 单据规则（--redo 用本机图片重认）", "识别时间": datetime.now().isoformat(timespec="seconds"),
         "张数": len(pages), "用时秒": round(time.time() - started), "逐页": pages}, ensure_ascii=False, indent=2), encoding="utf-8")
