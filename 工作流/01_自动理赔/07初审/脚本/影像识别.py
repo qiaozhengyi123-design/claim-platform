@@ -415,9 +415,36 @@ def doc_page(engine, index, cat, data):
             for k, v in r2["识别"].items():   # 转正后认出的金额/号码，原来没认到的补上
                 rec["识别"].setdefault(k, v)
             break
+    if rec["识别"].get("类型") == "发票" and not rec["识别"].get("医院"):
+        # 200：电子票据「收款单位（章）：××医院」在左下角、字小还压着红章，整页认常漏（用户批 0669 截图）——
+        # 把左下角裁出来放大、去掉红章（取红色通道，红章变白、黑字不变）再认一次
+        try:
+            names = payee_zoom(engine, data, rec["识别"].get("转正方向", turned))
+            if names:
+                rec["识别"]["医院"] = names[0]
+                rec["识别"]["医院来源"] = "左下角放大重认"
+        except Exception:
+            pass
     if rec["识别"].get("类型") == "发票" or "费用" in cat:
         apply_qr(rec["识别"], qr_decode(data))
     return rec
+
+
+def payee_zoom(engine, data, turn=None):
+    import cv2
+    import numpy as np
+    img = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
+    if img is None:
+        return []
+    if turn in (0, 1, 2):
+        img = cv2.rotate(img, (cv2.ROTATE_90_CLOCKWISE, cv2.ROTATE_180, cv2.ROTATE_90_COUNTERCLOCKWISE)[turn])
+    h, w = img.shape[:2]
+    crop = img[int(h * 0.7):, :int(w * 0.65)]
+    red = cv2.cvtColor(crop[:, :, 2], cv2.COLOR_GRAY2BGR)
+    scale = max(1.0, 1600.0 / max(1, crop.shape[1]))
+    red = cv2.resize(red, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
+    r = engine(red)
+    return 单据规则.hospitals("\n".join(r.txts or []))
 
 
 STRONG_OWN = ("发票", "身份证", "户口本", "银行卡", "出生证明")   # 这几类正文特征很硬（金额栏、证件号、卡号），没标题也不当续页
