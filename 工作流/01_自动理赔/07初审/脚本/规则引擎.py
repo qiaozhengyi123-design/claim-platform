@@ -814,6 +814,19 @@ def analyze_docs(pages):
             "狂犬": rabies}
 
 
+_GENERIC = ("省", "市", "县", "区", "人民", "医院", "中医", "中心", "卫生院", "卫生", "第", "附属", "大学", "医科")
+
+
+def _fuzzy_in(hospital, raws):
+    """201：理赔层医院名去掉通用字后，任意连续 2 个字出现在糊图认出的字里就算对上。"""
+    core = _cmp_text(hospital)
+    for g in _GENERIC:
+        core = core.replace(g, "|")
+    parts = [x for x in core.split("|") if len(x) >= 2]
+    text = "".join(raws)
+    return any(x[i:i + 2] in text for x in parts for i in range(len(x) - 1))
+
+
 def only_hospital_pending(waits, gaps):
     """067：除了「发票收款单位与理赔层医院一致」待核，别的全过了（没有命中、没有缺项）。"""
     return bool(waits) and not gaps and all(r.get("编号") == "C-医院-1" for r in waits)
@@ -1390,7 +1403,14 @@ def compare(payload):
             rec_h = [h for h in dict.fromkeys(_cmp_text((p or {}).get("医院")) for p in ((payload.get("单据识别") or {}).get("逐页") or [])
                                           if isinstance(p, dict) and _cmp_text(p.get("类型")) != "发票") if h]
             hit = [h for h in rec_h if any(_org_match(h, x) or _org_match(x, h) for x in hospitals)]
-            if hit:
+            raws = [_cmp_text((p or {}).get("左下角原文")) for p in ((payload.get("单据识别") or {}).get("逐页") or [])
+                    if isinstance(p, dict) and _cmp_text(p.get("类型")) == "发票" and p.get("左下角原文")]
+            blur = [h for h in hospitals if _fuzzy_in(h, raws)]
+            if blur and not hit:
+                # 201：左下角糊得认不全，但认出的字里有理赔层医院名的特征字（0669：「文阳市偃师人」↔ 洛阳市偃师人民医院）
+                add("C-医院-1", "理赔层", "发票收款单位与理赔层医院一致", "通过",
+                    "发票左下角收款单位很糊，认出「%s」，跟理赔层「%s」对得上" % (raws[0].replace("\n", " ")[:30], blur[0]))
+            elif hit:
                 add("C-医院-1", "理赔层", "发票收款单位与理赔层医院一致", "通过",
                     "发票上没认出收款单位（电子票据左下角），病历/清单上的医院「%s」跟理赔层一致" % hit[0])
             else:

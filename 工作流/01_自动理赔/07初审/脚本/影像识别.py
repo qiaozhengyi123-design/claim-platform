@@ -419,10 +419,12 @@ def doc_page(engine, index, cat, data):
         # 200：电子票据「收款单位（章）：××医院」在左下角、字小还压着红章，整页认常漏（用户批 0669 截图）——
         # 把左下角裁出来放大、去掉红章（取红色通道，红章变白、黑字不变）再认一次
         try:
-            names = payee_zoom(engine, data, rec["识别"].get("转正方向", turned))
+            names, raw = payee_zoom(engine, data, rec["识别"].get("转正方向", turned))
             if names:
                 rec["识别"]["医院"] = names[0]
                 rec["识别"]["医院来源"] = "左下角放大重认"
+            elif raw:
+                rec["识别"]["左下角原文"] = raw[:200]   # 201：糊得认不全（0669 认成「文阳市偃师人」），留给规则拿理赔层医院名去比
         except Exception:
             pass
     if rec["识别"].get("类型") == "发票" or "费用" in cat:
@@ -444,7 +446,8 @@ def payee_zoom(engine, data, turn=None):
     scale = max(1.0, 1600.0 / max(1, crop.shape[1]))
     red = cv2.resize(red, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
     r = engine(red)
-    return 单据规则.hospitals("\n".join(r.txts or []))
+    raw = "\n".join(r.txts or [])
+    return 单据规则.hospitals(raw), raw
 
 
 STRONG_OWN = ("发票", "身份证", "户口本", "银行卡", "出生证明")   # 这几类正文特征很硬（金额栏、证件号、卡号），没标题也不当续页
