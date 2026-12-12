@@ -1386,8 +1386,17 @@ def compare(payload):
             if value and value not in hospitals:
                 hospitals.append(value)
         if not payees:
-            add("C-医院-1", "理赔层", "发票收款单位与理赔层医院一致", "待核",
-                "发票缺收款单位，无法核对")
+            # 200：电子票据有的认不出收款单位（0669 OCR 全文没有），退一步拿病历/清单上的医院名对理赔层
+            rec_h = [h for h in dict.fromkeys(_cmp_text((p or {}).get("医院")) for p in ((payload.get("单据识别") or {}).get("逐页") or [])
+                                          if isinstance(p, dict) and _cmp_text(p.get("类型")) != "发票") if h]
+            hit = [h for h in rec_h if any(_org_match(h, x) or _org_match(x, h) for x in hospitals)]
+            if hit:
+                add("C-医院-1", "理赔层", "发票收款单位与理赔层医院一致", "通过",
+                    "发票上没认出收款单位（电子票据左下角），病历/清单上的医院「%s」跟理赔层一致" % hit[0])
+            else:
+                add("C-医院-1", "理赔层", "发票收款单位与理赔层医院一致", "待核",
+                    "发票上没认出收款单位（电子票据在左下角「收款单位」右边），看一眼是不是理赔层的医院%s" % (
+                        "（病历上是「%s」）" % "、".join(rec_h[:2]) if rec_h else ""))
             rules[-1].update({"匹配张数": 0, "总张数": 0})
         elif not hospitals:
             add("C-医院-1", "理赔层", "发票收款单位与理赔层医院一致", "待核",
