@@ -1,0 +1,27 @@
+{
+  "任务号": "195-删重复影像复测",
+  "执行方": "DSH（桌面会话）",
+  "执行时间": "2026-12-12 20:19~21:40",
+  "结论": "T1 probe 跑通了（读到 6 行、表头对、类别「身份证明」也认了），但「要删/要留」还是找不到——原因是脚本里 readRows 的 text 里 objectKey 是 URL 编码的（%3D%3D），而 keyOf() 返回 decode 后的（==），r.text.includes(keyOf(u)) 永远匹配不上。另：点「影像查询及修改」按钮在 609 上没反应（不开新标签也不本页跳转），DSH 临时加「goto 影像页」兜底才跑通 probe。没 apply、没删。",
+  "T1_再probe": {
+    "DEL_PROBE": "[{\"类别\":\"身份证明\",\"共几行\":6,\"表头\":[\"序号\",\"页内部号\",\"单证内部号\",\"页码\",\"文件名\",\"状态\",\"文件FTP路径\",\"文件HTTP路径\",\"扫描操作员\",\"扫描日期\",\"单证类型\"],\"要删\":[],\"列表里找不到的\":[\"身份证明-03.jpg\",\"身份证明-04.jpg\"],\"结果\":\"要留的那张在列表里找不到：身份证明-01.jpg、身份证明-02.jpg，这类不删\"}]",
+    "类别": "「身份证明类」已经认到（共 6 行、表头正确）",
+    "问题_objectKey编码不一致": {
+      "现象": "页列表 text 里的 objectKey 是 URL 编码的（结尾 %3D%3D）；重复影像.json 的 url 也是编码的；但脚本 keyOf() 里 decodeURIComponent 成了 == 结尾，然后用 r.text.includes(keyOf(u)) 在未 decode 的 text 里找 → 永远找不到",
+      "证据": "DSH 手动把两边都 decode 后对比：重复影像 03 的 url key 和页列表第1/3行 key 完全一样（结尾都是 JJSYxWyyJHyRtrV81WCqnIq4EjDw==），说明键本身是对得上的，只是比较时编码不一致",
+      "修复建议": "readRows 的 text 里对 URL 做 decode，或者 keyOf 返回原始编码、比较时统一 decode；最简单的：rowsOf 改成 got.rows.filter(r => decodeURIComponent(r.text).includes(keyOf(u))) 之类（注意 decode 整行可能对 % 出错，可只对 URL 段 decode）"
+    },
+    "问题_点按钮没反应": {
+      "现象": "609 初审详细页上点「影像查询及修改」按钮，E1=clicked 但 tabs 不变、URL 不变（不开新标签也不本页跳转），脚本拿到的 img 还是详情页 → 点类别找不到 → 「表格里没找到这一类」",
+      "临时绕过": "DSH 在副本里加「img.url 不含 imageQueryAndModification 就 goto 影像页 URL（clmno）」兜底，然后 probe 才读到 6 行",
+      "建议": "仓库版也加这个兜底（点按钮后判断 URL，没到影像页就 goto /imageQueryAndModification?queryHome=base64({clmno})）"
+    }
+  },
+  "T2_没apply": "probe 不通过（要删/要留都没找到），按任务没 apply，内网没删任何影像",
+  "给主脑的建议": [
+    "①修 objectKey 编码比较：readRows 的 text 或 keyOf 统一 decode（当前一个编码一个 decode）",
+    "②加「点按钮没到影像页就 goto」的兜底",
+    "③改完再 probe，确认要删=身份证明-03/04（行 3、4）、留=01/02（行 1、2）再 apply"
+  ],
+  "红线": "没删任何影像（只 probe 只读）；反馈不写人名/地址/objectKey。"
+}
