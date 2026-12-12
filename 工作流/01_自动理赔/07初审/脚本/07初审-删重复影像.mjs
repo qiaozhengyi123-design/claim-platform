@@ -96,7 +96,7 @@ async function main() {
   const readRows = (pg) => pg.evaluate(() => {
     const t = (e) => ((e && (e.innerText || e.textContent)) || "").replace(/\s+/g, " ").trim();
     const vis = (e) => { const r = e.getBoundingClientRect(); return !!(e.offsetWidth || e.offsetHeight || r.width || r.height); };
-    const tb = [...document.querySelectorAll(".el-table")].filter(vis).find((x) => /影像ID|下载/.test([...x.querySelectorAll(".el-table__header th")].map(t).join(" ")));
+    const tb = [...document.querySelectorAll(".el-table")].filter(vis).find((x) => /文件HTTP路径|影像ID|下载/.test([...x.querySelectorAll(".el-table__header th")].map(t).join(" ")));
     if (!tb) return null;
     const rows = [...tb.querySelectorAll(".el-table__body tbody tr")];
     return {
@@ -113,7 +113,9 @@ async function main() {
     const hit = await img.evaluate((cat) => {
       const t = (e) => ((e && (e.innerText || e.textContent)) || "").replace(/\s+/g, " ").trim();
       const vis = (e) => { const r = e.getBoundingClientRect(); return !!(e.offsetWidth || e.offsetHeight || r.width || r.height); };
-      const cell = [...document.querySelectorAll(".el-table__body td .cell, .el-table__body td")].find((e) => vis(e) && t(e) === cat);
+      // 194 补：本地类别是「身份证明」，内网表格叫「身份证明类」
+      const cells = [...document.querySelectorAll(".el-table__body td .cell, .el-table__body td")].filter(vis);
+      const cell = cells.find((e) => t(e) === cat) || cells.find((e) => t(e) === cat + "类") || cells.find((e) => t(e).startsWith(cat) && t(e).length <= cat.length + 2);
       if (!cell) return false;
       cell.click();
       return true;
@@ -123,10 +125,20 @@ async function main() {
     let got = null;
     for (let i = 0; i < 10 && !got; i++) { got = await readRows(img); if (!got) await img.waitForTimeout(500); }
     if (!got) { report.push({ 类别: cat, 结果: "点了没出「影像信息修改」页列表" }); continue; }
-    const rowOf = (u) => got.rows.find((r) => r.text.includes(keyOf(u)));
-    const del = list.map((d) => ({ d, row: rowOf(d.url) })).filter((x) => x.row);
-    const keepMissing = list.filter((d) => !rowOf(d.同于url)).map((d) => d.同于);
-    const item = { 类别: cat, 共几行: got.rows.length, 表头: got.headers, 要删: del.map((x) => x.d.图片 + "（行" + (x.row.i + 1) + "，" + x.d.依据 + "）"), 列表里找不到的: list.filter((d) => !rowOf(d.url)).map((d) => d.图片) };
+    // 194 补：同一张图传两次时两行的下载地址（objectKey）一模一样（DSH 194 实测），按地址分不出删/留——
+    // 同一地址的行按列表顺序：第一行留，后面的行删；地址不一样的（同号发票等）按地址各找各的行
+    const rowsOf = (u) => got.rows.filter((r) => r.text.includes(keyOf(u)));
+    const used = new Set();
+    const del = [];
+    const keepMissing = [];
+    for (const d of list) {
+      const keepRows = rowsOf(d.同于url);
+      if (!keepRows.length) { keepMissing.push(d.同于); continue; }
+      const keepRow = keepRows[0];
+      const cand = rowsOf(d.url).filter((r) => r.i !== keepRow.i && !used.has(r.i));
+      if (cand.length) { used.add(cand[0].i); del.push({ d, row: cand[0] }); }
+    }
+    const item = { 类别: cat, 共几行: got.rows.length, 表头: got.headers, 要删: del.map((x) => x.d.图片 + "（行" + (x.row.i + 1) + "，" + x.d.依据 + "）"), 列表里找不到的: list.filter((d) => !del.some((x) => x.d === d)).map((d) => d.图片) };
     if (keepMissing.length) { report.push(Object.assign(item, { 结果: "要留的那张在列表里找不到：" + keepMissing.join("、") + "，这类不删" })); continue; }
     if (!del.length) { report.push(Object.assign(item, { 结果: "要删的都不在列表里" })); continue; }
     if (del.length >= got.rows.length) { report.push(Object.assign(item, { 结果: "要删的行 = 全部行，不删" })); continue; }
@@ -137,7 +149,7 @@ async function main() {
     await img.evaluate((idx) => {
       const t = (e) => ((e && (e.innerText || e.textContent)) || "").replace(/\s+/g, " ").trim();
       const vis = (e) => { const r = e.getBoundingClientRect(); return !!(e.offsetWidth || e.offsetHeight || r.width || r.height); };
-      const tb = [...document.querySelectorAll(".el-table")].filter(vis).find((x) => /影像ID|下载/.test([...x.querySelectorAll(".el-table__header th")].map(t).join(" ")));
+      const tb = [...document.querySelectorAll(".el-table")].filter(vis).find((x) => /文件HTTP路径|影像ID|下载/.test([...x.querySelectorAll(".el-table__header th")].map(t).join(" ")));
       const rows = [...tb.querySelectorAll(".el-table__body tbody tr")];
       for (const i of idx) { const cb = rows[i] && rows[i].querySelector(".el-checkbox__inner, .el-checkbox__original, input[type=checkbox]"); if (cb) cb.click(); }
     }, idx);
@@ -163,9 +175,10 @@ async function main() {
     await waitIdle(img);
     const msg = await img.evaluate(() => [...document.querySelectorAll(".el-message")].map((e) => (e.innerText || "").trim()).filter(Boolean).join(" | "));
     const after = await readRows(img);
-    const still = after ? del.filter((x) => after.rows.some((r) => r.text.includes(keyOf(x.d.url)))).map((x) => x.d.图片) : ["读不到列表"];
+    // 删完核对：总行数少了要删的那几行，要留的地址每个都还在
+    const gone = after && after.rows.length === got.rows.length - del.length;
     const kept = after ? list.every((d) => after.rows.some((r) => r.text.includes(keyOf(d.同于url)))) : false;
-    report.push(Object.assign(item, { 结果: still.length ? "删完还在：" + still.join("、") : "已删", 留的还在: kept, 提示: msg.slice(0, 80), 删后几行: after ? after.rows.length : null }));
+    report.push(Object.assign(item, { 结果: gone && kept ? "已删" : (after ? "删完行数 " + after.rows.length + "（删前 " + got.rows.length + "）、留的都在=" + kept : "读不到列表"), 提示: msg.slice(0, 80), 删后几行: after ? after.rows.length : null }));
   }
   const tag = MODE === "probe" ? "DEL_PROBE" : (report.every((r) => r.结果 === "已删") ? "DEL_OK" : "DEL_FAIL");
   return tag + " " + JSON.stringify(report);
