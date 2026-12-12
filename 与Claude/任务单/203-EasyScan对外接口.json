@@ -1,0 +1,27 @@
+{
+  "任务号": "203",
+  "下发方": "Claude",
+  "执行方": "DSH",
+  "目标": "202 抓包卡住：EasyScan 只能从用户浏览器（扩展）打开，上传走 HTTPS 看不到内容。用户不找 IT/厂家。先查 EasyScan 自带的对外接口（厂家留给别的系统嵌入调用的那种），只列名字，不调用任何上传/保存/删除方法。",
+  "先做": "git pull --rebase。只看：不调用任何方法、不上传、不改注册表和设置；不发飞书、不往台账写。",
+  "步骤": [
+    {
+      "编号": "T1",
+      "名称": "COM 登记",
+      "做法": "注册表搜 HKCR\\CLSID 和 HKCR 下 ProgID 里含 EasyScan / LiveRunner / LiveServer / Sinosoft 的项：列 ProgID、CLSID、InprocServer32/LocalServer32 指向的文件、TypeLib。有 ProgID 的，用 PowerShell New-Object -ComObject <ProgID> | Get-Member 列方法和属性名（只创建对象看成员，不调用任何方法；创建报错就记报错）。",
+      "产出": "COM 对象清单 + 成员名"
+    },
+    {
+      "编号": "T2",
+      "名称": ".NET 公开类型",
+      "做法": "对 EasyScan.ActiveX.dll、EasyScan.Main.dll、EasyScan.Custom.dll、LiveServer.exe 用 PowerShell 读元数据：[Reflection.Assembly]::LoadFile(路径).GetExportedTypes()，列每个公开类型名和它的公开方法名（GetMethods 里 DeclaringType 是它自己的），重点找名字带 Upload / Upload / 上载 / Submit / AddFile / AddImage / CreateDocument / NewDoc / Scan / Container 的。只读元数据，不反编译方法体、不实例化。",
+      "产出": "公开类型和方法名清单（只列和上传/单证相关的）"
+    },
+    {
+      "编号": "T3",
+      "名称": "写结果并推",
+      "做法": "写 与Claude\\反馈单\\203-EasyScan对外接口.json（只写类型名/方法名/ProgID/文件名，不写账号、地址里的 key、立案号）；当前状态.md 加一行；commit + push。",
+      "产出": "反馈单 203"
+    }
+  ]
+}
