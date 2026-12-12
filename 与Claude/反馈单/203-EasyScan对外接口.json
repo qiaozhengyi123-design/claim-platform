@@ -1,0 +1,31 @@
+{
+  "任务号": "203-EasyScan对外接口",
+  "执行方": "DSH（桌面会话）",
+  "执行时间": "2026-12-12 23:30~00:30",
+  "结论": "EasyScan 没有可直接调用的公开上传接口：①COM 登记只有 ProgID「EasyScan.ActiveControl」→ CLSID {EDA8A8AD-81F3-4D10-B7C0-EF9F84A1C15A}，但这个 CLSID 下没有 InprocServer32/LocalServer32（等于没实际注册）；②EasyScan.ActiveX.dll 里有「EasyScan.IComEvents」（事件接口），但没有上传方法；③上传相关类都在 EasyScan.Main.dll 内部（UploadService/UploadProxy/RealUploadProxy/IUploadPacker/UploadPacker/UploadBatch/UploadAll/NewDoc 等），是内部类/UI 方法，不是给外部调的公开接口。\n\n补充：EasyScan 的 DLL 是 32 位的，反射加载要 32 位 PowerShell；且依赖链（EasyKit.Services/Framework/ServiceModel）加载困难，所以 T2 用「读 DLL 字符串」的方式列类型名/方法名（没反编译方法体、没实例化）。",
+  "T1_COM登记": {
+    "ProgID": "EasyScan.ActiveControl",
+    "CLSID": "{EDA8A8AD-81F3-4D10-B7C0-EF9F84A1C15A}",
+    "InprocServer32": "不存在（reg query 报找不到）",
+    "LocalServer32": "不存在",
+    "说明": "有 ProgID→CLSID 映射，但 CLSID 没注册服务器文件，等于这个 COM 不可用",
+    "其他": "EasyScan.ActiveX.dll 里有 EasyScan.IComEvents（事件接口）；LiveRunner/LiveServer/Sinosoft 在 HKCR 根下没有 COM 类"
+  },
+  "T2_上传相关类型": {
+    "来源": "EasyScan.Main.dll 的字符串（.NET 元数据）",
+    "上传服务": "UploadService、TUploadService、UploadProxy、RealUploadProxy、MessageUploadProxy",
+    "上传打包": "IUploadPacker、UploadPacker",
+    "上传批次": "TUploadBatch、LV_UploadBatch、ILV_UploadBatchDao、LV_UploadBatchDao",
+    "上传事件/状态": "UploadEventArgs、UploadBatchEventArgs、UploadStateInfo、UploadInformation、UploadEventTimer、UploadPrepared",
+    "上传方法/UI": "UploadAll、btnUploadAll_Click、btnDocUpload、btnUploadAll、mnuDocUpload、doc_upload",
+    "新建单证": "NewDoc、IsNewDoc、IsNewDocFlag、btnTabNewDoc、UI_Radio_NewDoc",
+    "文件类型": "UploadFileType、UploadId、UploadNo、UploadThreadCount",
+    "配置项": "CON_AllowUploadDefaultDocCode、CON_AllowCheckDocCode、CON_DocCode、CON_DOCDEF、CON_SCANDEF"
+  },
+  "给主脑的结论": [
+    "①没有公开的 COM/ActiveX 上传接口（CLSID 没注册服务器），也没有公开的上传方法库——上传相关类都在 EasyScan.Main.dll 内部，靠 UI 操作",
+    "②要继续，只能：a) 让用户点一次「单证扫描」把界面开起来，然后 DSH 用桌面自动化点（之前试过很卡）；b) 或反编译 EasyScan.Main.dll 研究 UploadService/UploadPacker 的调用方式（用户说过不找厂家，但反编译要用户同意）；c) 或直接写 LiveServer.fdb（Firebird）的上载队列表（要反推表结构）",
+    "③从配置项看，EasyScan 有「UploadThreadCount/UploadRetryCount/AllowUploadDefaultDocCode」等设置，说明上传逻辑很重，硬接成本高"
+  ],
+  "红线": "全程只看（没调用任何方法、没上传、没改注册表和设置）；反馈只写类型名/方法名/ProgID/CLSID，不写账号、地址、key、立案号。"
+}
