@@ -171,21 +171,41 @@ async function main() {
     // ④ 删除选中页 → 是
     const e4 = await clickButton(img, "删除选中页");
     if (e4) { report.push(Object.assign(item, { 结果: e4 })); continue; }
-    await img.waitForTimeout(500);
-    const dlg = await img.evaluate(() => {
+    let dlg = "没弹确认框";
+    for (let i = 0; i < 6 && dlg === "没弹确认框"; i++) {
+      await img.waitForTimeout(500);
+      dlg = await img.evaluate(() => {
       const t = (e) => ((e && (e.innerText || e.textContent)) || "").replace(/\s+/g, " ").trim();
-      const box = [...document.querySelectorAll(".el-message-box__wrapper, .el-dialog__wrapper")].find((w) => w.style.display !== "none" && w.offsetParent !== null);
+      // 196 补：弹窗是 fixed 定位，offsetParent 永远是 null，按计算样式判可见
+      const shown = (w) => { const cs = getComputedStyle(w); return cs.display !== "none" && cs.visibility !== "hidden"; };
+      const box = [...document.querySelectorAll(".el-message-box__wrapper, .el-dialog__wrapper")].find(shown);
       if (!box) return "没弹确认框";
       if (!/删除选中页/.test(t(box))) { const c = [...box.querySelectorAll("button")].find((x) => /否|取消/.test(t(x))); if (c) c.click(); return "确认框不是删选中页：" + t(box).slice(0, 40); }
       const yes = [...box.querySelectorAll("button")].find((x) => /^是$|^确定$/.test(t(x)));
       if (!yes) return "确认框里没有「是」";
       yes.click();
       return "";
-    });
+      });
+    }
     if (dlg) { report.push(Object.assign(item, { 结果: dlg })); continue; }
     await waitIdle(img);
     const msg = await img.evaluate(() => [...document.querySelectorAll(".el-message")].map((e) => (e.innerText || "").trim()).filter(Boolean).join(" | "));
-    const after = await readRows(img);
+    // 196 补：删完列表会刷新/收起，重新点一下这一类再读（最多等 10 秒）
+    let after = null;
+    for (let i = 0; i < 10 && !after; i++) {
+      await img.waitForTimeout(1000);
+      await img.evaluate((cat) => {
+        const t = (e) => ((e && (e.innerText || e.textContent)) || "").replace(/\s+/g, " ").trim();
+        const vis = (e) => { const r = e.getBoundingClientRect(); return !!(e.offsetWidth || e.offsetHeight || r.width || r.height); };
+        const cells = [...document.querySelectorAll(".el-table__body td .cell, .el-table__body td")].filter(vis);
+        const cell = cells.find((e) => t(e) === cat) || cells.find((e) => t(e) === cat + "类") || cells.find((e) => t(e).startsWith(cat) && t(e).length <= cat.length + 2);
+        if (cell) cell.click();
+      }, cat);
+      await waitIdle(img);
+      const r = await readRows(img);
+      if (r && r.rows.length !== got.rows.length) after = r;
+      else if (r && i >= 4) after = r;
+    }
     // 删完核对：总行数少了要删的那几行，要留的地址每个都还在
     const gone = after && after.rows.length === got.rows.length - del.length;
     const kept = after ? list.every((d) => after.rows.some((r) => hasKey(r.text, d.同于url))) : false;

@@ -17,6 +17,7 @@ param(
     [switch]$NoAlert,
     [switch]$Api,
     [switch]$Cloud,
+    [switch]$Dedupe,        # 197：影像识别找出的重复页（完全一样的图/同号发票），在内网「影像查询及修改」删掉，每组留第一张。用户 2026-12-12 授权
     [switch]$SetSimple,     # 071：初审判成简易、页面还是普通 → 点简易案件圆点、修改、保存（不提交）。用户 2026-12-04 授权
     [switch]$SimpleProbe    # 071：只读看一眼案件类型圆点和 修改/保存/提交 按钮，不点
 )
@@ -34,6 +35,7 @@ $ListMjs = Join-Path $Base '07初审-采集列表.mjs'
 $ImgMjs = Join-Path $Base '07初审-采集影像.mjs'
 $BackMjs = Join-Path $Base '07初审-回列表.mjs'
 $SimpleMjs = Join-Path $Base '07初审-设简易案件.mjs'
+$DedupMjs = Join-Path $Base '07初审-删重复影像.mjs'
 $ApiMjs = Join-Path $Base '接口拉取_只读.mjs'
 $ApiPy = Join-Path $Base '接口对比.py'
 $OcrScript = Join-Path $Base '影像识别.py'
@@ -325,6 +327,20 @@ function Do-Case([string]$no) {
                 if (-not $line) { $line = 'SIMPLE_FAIL 没输出（exit=' + $os.code + '）' }
                 $rec.steps += [ordered]@{ step = 'set_simple'; ok = [bool]($line -match '^SIMPLE_(OK|SKIP|PROBE)'); msg = $line }
                 Say ('案件类型：' + $line)
+            }
+        }
+        if ($cmp.ok -and -not $CompareOnly -and $Dedupe) {
+            # 197：放在最后——删重复影像会把这个页签切到影像页，回列表靠 finally 里的 BackMjs
+            $dups = @()
+            try { $dups = @((Get-Content -LiteralPath (Join-Path $dir '重复影像.json') -Raw -Encoding UTF8 | ConvertFrom-Json).'重复' | Where-Object { $_.url -and $_.'同于url' }) } catch { }
+            if ($dups.Count -gt 0) {
+                [IO.File]::WriteAllText((Join-Path $Base '_请求-删重复.json'), (@{ case_no = $no; mode = 'apply' } | ConvertTo-Json), (New-Object System.Text.UTF8Encoding($false)))
+                Prog ('删重复影像 ' + $dups.Count + ' 页')
+                $od = Ego $DedupMjs 600
+                $line = @(($od.text -split "`n") | Where-Object { $_ -match '^DEL_' } | Select-Object -Last 1)[0]
+                if (-not $line) { $line = 'DEL_FAIL 没输出（exit=' + $od.code + '）' }
+                $rec.steps += [ordered]@{ step = 'dedupe'; ok = [bool]($line -match '^DEL_(OK|SKIP)'); msg = $line }
+                Say ('删重复影像：' + $line.Substring(0, [Math]::Min(200, $line.Length)))
             }
         }
         $recPath = Join-Path $dir ('运行记录-' + (Get-Date).ToString('yyyyMMdd-HHmmss') + '.json')

@@ -57,6 +57,7 @@ $started = (Get-Date).ToUniversalTime().ToString('o')
 $env:CLAIM_PLATFORM_ROOT = $Root      # 采集脚本按这个找网页插件的取值函数
 try {
     $simpleArg = @(); if ($c.autoSimple -ne $false) { $simpleArg = @('-SetSimple') }   # 071：默认开；不要了在 数据\自动初审.json 写 "autoSimple": false
+    if ($c.autoDedupe -ne $false) { $simpleArg += @('-Dedupe') }   # 197：内网删重复影像（用户 12-12 授权），默认开；不要了写 "autoDedupe": false
     $out = & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $Base '07初审-一键.ps1') -ListOnly -All -MaxCases $max -NoAlert @simpleArg 2>&1 | Out-String
     $runFile = (($out -split "`r?`n") | Where-Object { $_ -match '^RUN_FILE=' } | Select-Object -Last 1) -replace '^RUN_FILE=', ''
     $cases = @()
