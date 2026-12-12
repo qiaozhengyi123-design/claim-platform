@@ -247,8 +247,12 @@ MEDICAL_WORDS = ("医疗", "费用补偿", "住院", "意外伤害医疗")
 def _claim_family(inputs):
     """187：这次理赔该找哪类险种（用户 12-12 口径字典：出险原因 疾病/意外；理赔类型 疾病=重大疾病、医疗=意外伤害医疗/住院医疗）。
     重疾 → 找「重大疾病」险种；意外 → 意外伤害医疗；疾病 → 住院医疗。认不出返回空串，按原来的「任一医疗险种」。"""
-    checked = " ".join(str(x) for x in (inputs.get("claim_checked") or []))
+    items = [str(x).strip() for x in (inputs.get("claim_checked") or [])]
+    checked = " ".join(items)
     ct = _cmp_text(inputs.get("claim_type"))
+    # 187 补：理赔类型只勾「疾病」= 申请重大疾病（DSH 187 查到 claim_checked 取值：['医疗'] / ['疾病','医疗'] / ['疾病']）
+    if "疾病" in items and "医疗" not in items:
+        return "重疾"
     cause = _cmp_text(inputs.get("accident_cause"))
     mk = _cmp_text(inputs.get("medical_kind"))
     if "重疾" in checked or "重大疾病" in checked or "重疾" in ct or "重大疾病" in ct or ct == "疾病":
@@ -1681,7 +1685,7 @@ def compare(payload):
 
     # 5B. 重疾（067，用户 0542 批文）：申请了重疾，癌症这类必须有出入院记录和病理报告；病理报告单独认出来列明
     checked = [str(x) for x in (inputs.get("claim_checked") or [])]
-    if any(("重疾" in x or "重大疾病" in x) for x in checked):
+    if any(("重疾" in x or "重大疾病" in x or x.strip() == "疾病") for x in checked):   # 187 补：勾了「疾病」= 申请重疾
         need_parts = []
         if not seen("出院小结", "入院记录", "病案首页", "住院病历"):
             need_parts.append("出入院记录")

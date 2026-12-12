@@ -9701,6 +9701,7 @@ async function rereviewLoop() {
       writeJson(REREVIEW_FILE, all);
     } catch (e) { rereview.errors.push(`尾号${caseNo.slice(-4)} ${e.message || e}`); }
     rereview.done++;
+    await new Promise((r) => setTimeout(r, 200));   // 187：只重算时每件都是同步跑 Python，件与件之间让一下，网页/接口别整段卡死
   }
   rereview.running = false;
   rereview.current = '';
