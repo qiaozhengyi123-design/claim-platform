@@ -1147,6 +1147,11 @@ def compare(payload):
                 inputs["policies"], inputs["accident_date"],
                 fallback_date=case_date, claim_type=inputs.get("claim_type", ""),
                 policy_used=inputs.get("policy_used", ""), family=family)
+            # 190：理赔类型 疾病+医疗 都勾了 → 医疗那类没找到时，重大疾病险种盖住也算（用户批 0675：附加额外给付重大疾病）
+            if not outcome.get("通过") and family != "重疾" and "疾病" in [str(x).strip() for x in (inputs.get("claim_checked") or [])]:
+                alt = check_medical_policy(inputs["policies"], inputs["accident_date"], family="重疾")
+                if alt.get("通过"):
+                    outcome, family = alt, "重疾"
             if outcome.get("通过"):
                 if outcome.get("按立案日期"):
                     detail = ("出险日期 %s 不在原期间；按案件立案日期 %s 核对，"
@@ -1166,7 +1171,15 @@ def compare(payload):
                 add("R5", "保单层", "医疗险种覆盖出险日期", "待核",
                     "没有有效医疗类险种")
             elif outcome.get("原因") == "无对应险种":
-                add("R5", "保单层", "医疗险种覆盖出险日期", "待核", "；".join(_cmp_issues(outcome)))
+                text = "；".join(_cmp_issues(outcome))
+                if family == "意外":
+                    # 190：意外医疗责任常附在主险「××意外伤害保险」里，不单列险种（用户批 0531：点开主险详情附加了意外伤害医疗）
+                    main = [str(i.get("险种名称") or i.get("rider_name") or "") for i in inputs["policies"]
+                            if "意外" in str(i.get("险种名称") or i.get("rider_name") or "")
+                            and any(w in str(i.get("保单状态") or i.get("状态") or i.get("status") or "") for w in ("有效", "满期"))]
+                    if main:
+                        text = "没有单列的意外伤害医疗险种，但有「%s」：意外医疗责任可能附在主险里，点开主险详情看保障责任" % "、".join(main[:3])
+                add("R5", "保单层", "医疗险种覆盖出险日期", "待核", text)
             else:
                 add("R5", "保单层", "医疗险种覆盖出险日期", "命中",
                     "；".join(_cmp_issues(outcome)))
