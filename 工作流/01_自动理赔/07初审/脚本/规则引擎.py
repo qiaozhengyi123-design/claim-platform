@@ -819,6 +819,12 @@ def only_hospital_pending(waits, gaps):
     return bool(waits) and not gaps and all(r.get("编号") == "C-医院-1" for r in waits)
 
 
+def _is_simple(rules):
+    """R1 判了简易案件（有的分支只写在说明里、没设 案件类型）。"""
+    r1 = next((r for r in rules if r["编号"] == "R1"), None)
+    return bool(r1) and r1["状态"] == "通过" and (r1.get("案件类型") == "简易案件" or ("简易案件" in r1["说明"] and "普通" not in r1["说明"]))
+
+
 def compare(payload):
     """把标准 payload 做一次保单层/理赔层对比。
 
@@ -1481,6 +1487,9 @@ def compare(payload):
             occ_age = int(inputs.get("age"))
         except (TypeError, ValueError):
             occ_age = None
+        # 192：简易案件职业对不上不卡，备注即可（用户批 0680：实际操作中就通过了，有瑕疵但不耽误结案）
+        if status == "命中" and _is_simple(rules):
+            status, detail = "通过", detail + "（简易案件：职业对不上不影响结案，备注即可）"
         if occ_age is not None and 7 <= occ_age <= 17 and "学生" not in occ_names:
             # 187：上学年纪的孩子职业就该是一般学生，不是就不通过（用户批 0681：9 岁就应该是一般学生）
             status = "命中"
@@ -1784,7 +1793,7 @@ def compare(payload):
         pairs = [(n, t) for n, t in zip(docs["模糊页"], docs["模糊类型"]) if t not in ("检查报告", "医嘱单")]
         docs = dict(docs, 模糊页=[n for n, _ in pairs], 模糊类型=[t for _, t in pairs])
     # 187：简易的住院医疗，出院记录完整清晰就算通过（用户批 0680）
-    simple_case = any(r.get("案件类型") == "简易案件" for r in rules if r["编号"] == "R1")
+    simple_case = _is_simple(rules)
     if docs["页数"] and docs["模糊页"] and simple_case and hospitalized and seen("出院小结") \
             and "出院小结" not in (docs.get("模糊类型") or []):
         docs = dict(docs, 模糊页=[], 简易住院放行=True)
