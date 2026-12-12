@@ -27,6 +27,9 @@ const homeText = (u) => {
   } catch { return ""; }
 };
 // 下载地址里认得出这张图的那段：objectKey=… 优先，没有就用路径最后一段
+const dec = (x) => { try { return decodeURIComponent(x); } catch { return String(x).replace(/%3D/gi, "="); } };
+// 195 补：列表里的地址是 URL 编码的（结尾 %3D%3D），清单里也是编码的；两边都解码了再比
+const hasKey = (text, u) => { const k = keyOf(u); return !!k && (text.includes(k) || dec(text).includes(k) || text.includes(encodeURIComponent(k))); };
 const keyOf = (u) => {
   const s = String(u || "");
   const m = s.match(/objectKey=([^&]+)/);
@@ -90,6 +93,14 @@ async function main() {
     if (String(await page.evaluate(() => location.href)).includes("imageQueryAndModification")) break;
     await page.waitForTimeout(500);
   }
+  // 195 补：609 上点了按钮没反应（不开新标签也不跳转）→ 直接打开影像页（DSH 实测 queryHome = base64({clmno})）
+  if (img === page && !String(await page.evaluate(() => location.href)).includes("imageQueryAndModification")) {
+    const href = String(await page.evaluate(() => location.href));
+    const base = href.includes("/doradoClaim/") ? href.split("/doradoClaim/")[0] : new URL(href).origin;
+    const qh = Buffer.from(JSON.stringify({ clmno: WANT })).toString("base64");
+    await page.goto(base + "/doradoClaim/claimCase/caseAccepting/imageQueryAndModification?queryHome=" + encodeURIComponent(qh));
+    await waitIdle(page);
+  }
   await waitIdle(img);
 
   // 读「影像信息修改」页列表：每行的文字 + 行号
@@ -127,7 +138,7 @@ async function main() {
     if (!got) { report.push({ 类别: cat, 结果: "点了没出「影像信息修改」页列表" }); continue; }
     // 194 补：同一张图传两次时两行的下载地址（objectKey）一模一样（DSH 194 实测），按地址分不出删/留——
     // 同一地址的行按列表顺序：第一行留，后面的行删；地址不一样的（同号发票等）按地址各找各的行
-    const rowsOf = (u) => got.rows.filter((r) => r.text.includes(keyOf(u)));
+    const rowsOf = (u) => got.rows.filter((r) => hasKey(r.text, u));
     const used = new Set();
     const del = [];
     const keepMissing = [];
@@ -177,7 +188,7 @@ async function main() {
     const after = await readRows(img);
     // 删完核对：总行数少了要删的那几行，要留的地址每个都还在
     const gone = after && after.rows.length === got.rows.length - del.length;
-    const kept = after ? list.every((d) => after.rows.some((r) => r.text.includes(keyOf(d.同于url)))) : false;
+    const kept = after ? list.every((d) => after.rows.some((r) => hasKey(r.text, d.同于url))) : false;
     report.push(Object.assign(item, { 结果: gone && kept ? "已删" : (after ? "删完行数 " + after.rows.length + "（删前 " + got.rows.length + "）、留的都在=" + kept : "读不到列表"), 提示: msg.slice(0, 80), 删后几行: after ? after.rows.length : null }));
   }
   const tag = MODE === "probe" ? "DEL_PROBE" : (report.every((r) => r.结果 === "已删") ? "DEL_OK" : "DEL_FAIL");
