@@ -125,7 +125,7 @@ async function main() {
   const ids = { batch: randomUUID(), doc: randomUUID(), page: randomUUID() };
   const name = file.split(/[\\/]/).pop();
   const suffix = (name.match(/\.[^.]+$/) || [".jpg"])[0];
-  const pageName = name.replace(/\.[^.]+$/, "");
+  const pageName = SHAPE.ascii ? "qingkuangshuoming" : name.replace(/\.[^.]+$/, "");
   const stamp = new Date().toISOString().replace(/[:.]/g, "-");
   const save = (tag, text) => writeFile(`${PRIV}/${stamp}-${tag}.txt`, String(text).split(String(ax.UserCode || "\u0000")).join("XXX"), "utf8");
   async function post(step, url, xml, withFile) {
@@ -137,7 +137,10 @@ async function main() {
         fd.append("Page", new Blob([bin], { type: "image/jpeg" }), fname);
       }
       const r = await fetch(u, { method: "POST", body: fd, credentials: "include" });
-      return { status: r.status, text: await r.text() };
+      const buf = await r.arrayBuffer();
+      let text = new TextDecoder("utf-8").decode(buf);
+      if (/\uFFFD/.test(text)) { try { text = new TextDecoder("gbk").decode(buf); } catch { /* 浏览器不认 gbk 就算了 */ } }   // 217：中文报错乱码时按 GBK 再解一次
+      return { status: r.status, text };
     }, { u: https(url), xml, b64: withFile ? bytes.toString("base64") : "", fname: name });
     await save(step + "-请求", xml);
     await save(step + "-返回", `HTTP ${res.status}\n${res.text}`);
@@ -158,14 +161,19 @@ async function main() {
   };
   if (MODE === "matrix") {
     const tries = [];
-    for (const root of ["data", "IndexXML", "IndexXML+data"])
-      for (const nm of [["code", "code"], ["step", "step"], ["step", "code"], ["lower", "code"], ["", "code"]])
-        tries.push({ root, name: nm[0], action: nm[1], decl: true });
+    // 217：DSH 216 实测——服务器自己回的就是 <IndexXML><?xml …?><data>…</data></IndexXML>（声明夹在里面，不是标准 XML），
+    // 照这个外形发的 5 条（11-15）过了「报文格式有误」那关，换成另一个错（中文被服务器打成 ??????）——多半是中文页名/编码。
+    // 默认就试这个外形 × 页名英文/中文 × name/action；也可以在请求里给 "tries":[{…}] 自己列
+    if (Array.isArray(req.tries) && req.tries.length) tries.push(...req.tries);
+    else for (const ascii of [true, false]) for (const nm of [["code", "code"], ["step", "step"], ["step", "code"], ["", "code"]])
+      tries.push({ root: "IndexXML+data", name: nm[0], action: nm[1], decl: true, ascii });
     const lines = [];
     for (let i = 0; i < tries.length; i++) {
       const sh = tries[i];
-      const r = await post(`m${String(i + 1).padStart(2, "0")}-${sh.root}-${sh.name || "空"}-${sh.action}`, ax.ServerUri, wrap("UploadPrepared", batchXml(ax, ids, pageName, suffix), sh), false);
-      lines.push(`${i + 1}. root=${sh.root} name=${sh.name || "空"} action=${sh.action} → HTTP ${r.status} code=${r.code ?? "?"} ${r.msg.replace(/\s+/g, " ").slice(0, 50)}`);
+      const sh2 = Object.assign({}, SHAPE, sh);
+      const pn = sh2.ascii ? "qingkuangshuoming" : pageName;
+      const r = await post(`m${String(i + 1).padStart(2, "0")}-${sh2.root}-${sh2.name || "空"}-${sh2.action}${sh2.ascii ? "-英文名" : ""}`, ax.ServerUri, wrap("UploadPrepared", batchXml(ax, ids, pn, suffix), sh2), false);
+      lines.push(`${i + 1}. root=${sh2.root} name=${sh2.name || "空"} action=${sh2.action} 页名=${sh2.ascii ? "英文" : "中文"} → HTTP ${r.status} code=${r.code ?? "?"} ${r.msg.replace(/\s+/g, " ").slice(0, 50)}`);
       if (r.ok) { lines.push("↑ 这个外形服务器收了"); break; }
     }
     await save("matrix-汇总", lines.join("\n"));
