@@ -1,0 +1,30 @@
+{
+  "任务号": "215-EasyScan日志报文",
+  "执行方": "DSH（桌面会话）",
+  "执行时间": "2026-12-13 21:55~22:20",
+  "结论": "日志里**没有请求报文**，只有服务器返回的错误原文（EasyScan 解码失败时会把它记下来）：`IndexXML=<IndexXML><?xml version=\"1.0\" encoding=\"UTF-8\"?><data><head></head><result code=\"-500\"><message>生成返回…`。**关键**：EasyScan 自己 11-02~12-09 多次上传也收到同样的 code=-500「生成返回…」——说明 -500 是**后台通用错误**（EasyScan 也踩），不是我们报文格式的问题（至少不完全是）。配置里也没有日志级别/调试开关。",
+  "T1_命中情况": {
+    "位置": "Data\\LSLogs\\*.log（LiveServer 日志）",
+    "命中文件": "20261020、20261102、20261103、20261105、20261106、20261109、20261110、20261116、20261123、20261125、20261126、20261130、20261209、20261210（共 14 个）",
+    "命中内容": "IndexXML/xml=/<data 只出现在「返回的xml消息格式不正确」的错误行里（记录的是**服务器返回**，不是我们发的请求）",
+    "ESLogs": "ESLogs 最近是 20261212（527 字节），没有 1213 的（EasyScan 今天没跑）；ESLogs 里也没有 xml 报文",
+    "其他日志目录": "Data\\Logs、LiveRunner 目录没有类似报文"
+  },
+  "T2_日志里的样例（返回，不是请求）": {
+    "原文（打码前）": "IndexXML=<IndexXML><?xml version=\"1.0\" encoding=\"UTF-8\"?><data><head></head><result code=\"-500\"><message>生成返回…（被截断）",
+    "解读": "服务器返回的就是 `<IndexXML><?xml version=…><data><head></head><result code=\"-500\"><message>生成返回…</message></result><body></body></data></IndexXML>`——和 213 我们 prepare 拿到的结构**一模一样**",
+    "错误": "EasyScan 自己解码失败：DecodeXml:Name cannot begin with the ' ' character（服务器返回的 message 里有前导空格？）",
+    "结论": "拿不到请求样例；但能确认 -500 是后台对 EasyScan 自己也返回的错误"
+  },
+  "T3_日志开关": {
+    "结果": "没找到",
+    "说明": "Support\\*.config、Data 下 ini/xml、log4net 配置都搜了 LogLevel/Debug/Trace/logger，没有；EasyScan 的日志级别是写死在代码里的（LogHandler.Info/Debug/Warn/Error），Debug 行在 Release 版可能没输出"
+  },
+  "给主脑的判断": {
+    "①": "-500「生成返回…」不是我们格式错了——EasyScan 自己 11-02 到 12-09 也多次收到同样的错误（日志里 DecodeXml 报错那几条），说明是**后台/数据问题**；可能要求的是问题件（issueno）流程、或者 doccode 要真实单证代码、或者该案件影像里已有同类单证冲突",
+    "②": "日志能证明：服务器返回外面包 <IndexXML>，里面是 <data><head></head><result code=…><message>…</message></result><body></body></data>；请求那边不一定也是这个格式（EasyScan 用的是 XsPart 编码，根节点常量 5030）",
+    "③": "下一步建议：让 EasyScan 用真实操作传一次（用户点一次），同时开 记录代理 抓它的请求（207 的抓包方式，LiveServer 日志里看不到请求体）；或者用 dnSpy 在 XmlEncoder.ToString 上打断点/看调用",
+    "④": "另外可以试：把 caseno 换成问题件号（issueno）流程 / 用现有影像里的真实 doccode（比如从某案件影像查询的「理赔影像件分类」里取一个真实值）"
+  },
+  "红线": "只读日志（没改 EasyScan、没写库、没发请求）；日志原文件没提交；反馈里 token/工号/立案号/客户信息都没写（只写 IndexXML 结构）。"
+}
