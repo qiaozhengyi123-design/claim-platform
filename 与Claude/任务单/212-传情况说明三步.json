@@ -1,0 +1,33 @@
+{
+  "任务号": "212",
+  "下发方": "Claude",
+  "执行方": "DSH",
+  "目标": "211 的两处主脑已改：①「单证扫描」改从列表页左侧菜单点（理赔处理 → 单证扫描），key 不分案件；②pages 改成 XmlArray 包装 <pages><WebPage …/></pages>。并补上后两步：UploadFiles（IndexXML 里 <files filepath><file fieldname=\"Page\"/></files> + Page 文件字段，发到 fileurl.pageurl）、UploadIndex（同 Prepared 结构，页上带回传的 pageurl/filepath/filekey）。mode=full 时三步连着跑，哪步 code<0 就停。用户已授权情况说明自动上传。",
+  "先做": "git pull --rebase。只对 0684 这一件；不改 EasyScan、不写它的库；不发飞书、不往台账写。",
+  "步骤": [
+    {
+      "编号": "T1",
+      "名称": "probe",
+      "做法": "ego 固定 taskSpace 里开着初审列表页（值守用的那页）；_请求-传情况说明.json mode=probe 跑。要 UP_PROBE。",
+      "产出": "UP_PROBE"
+    },
+    {
+      "编号": "T2",
+      "名称": "prepare",
+      "做法": "mode=prepare 跑。要 UP_PREPARED 且 有pageurl=true。code<0 就把 私有\\传情况说明\\…-返回.txt 里 message 原文和返回结构（节点名，值打码）报给主脑，停。",
+      "产出": "UP_PREPARED / 返回结构"
+    },
+    {
+      "编号": "T3",
+      "名称": "full",
+      "做法": "prepare 成功才 mode=full 跑一次（会真传 0684 的情况说明）。看 UP_OK/UP_FAIL；然后内网 0684 →「影像查询及修改」看补充资料类里有没有新出的这一页、能不能打开看到图。失败就把失败那步的 message 原文和返回结构报回来，别重试第二次（避免传重复）。",
+      "产出": "传没传上、内网核对"
+    },
+    {
+      "编号": "T4",
+      "名称": "写结果并推",
+      "做法": "写 与Claude\\反馈单\\212-传情况说明三步.json（不写 token/key/工号/立案号/域名；返回结构只写节点名和 code/message）；当前状态.md 加一行；commit + push；确认没提交 私有\\。",
+      "产出": "反馈单 212"
+    }
+  ]
+}
