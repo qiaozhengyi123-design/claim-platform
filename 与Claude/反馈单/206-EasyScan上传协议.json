@@ -1,0 +1,26 @@
+{
+  "任务号": "206-EasyScan上传协议",
+  "执行方": "DSH（桌面会话）",
+  "执行时间": "2026-12-13 13:15~14:35",
+  "结论": "库下齐了（7 个 dll 到 私有\\工具\\decompiler，nuget.org 正常，几秒一个），但**反编译脚本跑不起来**：ICSharpCode.Decompiler.dll 加载报 0x80131515（Operation is not supported，netstandard2.0 在 PowerShell 5.1 下加载问题）；补了 netstandard.dll 之后又 StackOverflow（AssemblyResolve 递归）。本机 .NET Framework 是 4.8（够），但没有 netstandard 的 Facades 目录、也没装 SDK 的 ildasm.exe，所以没绕过去。",
+  "T1_库下载": {
+    "结果": "7 个包都下齐（nuget.org，每个几秒）",
+    "dll": "ICSharpCode.Decompiler.dll（2.5MB）、System.Reflection.Metadata.dll、System.Collections.Immutable.dll、System.Memory.dll、System.Runtime.CompilerServices.Unsafe.dll、System.Buffers.dll、System.Numerics.Vectors.dll",
+    "位置": "私有\\工具\\decompiler（没提交）",
+    "包结构": "ICSharpCode.Decompiler 8.2 只有 lib\\netstandard2.0（依赖 System.Collections.Immutable 6.0、System.Reflection.Metadata 6.0）"
+  },
+  "T2_反编译": {
+    "首错": "New-Object ICSharpCode.Decompiler.DecompilerSettings 报 Cannot find type",
+    "根因": "LoadFrom ICSharpCode.Decompiler.dll 报 0x80131515 Operation is not supported（.NET Framework 加载 netstandard2.0 程序集失败）",
+    "补 netstandard.dll": "从 NETStandard.Library 2.0.3 取了 ref 版 netstandard.dll 放进 lib，再跑变成 StackOverflowException（AssemblyResolve 事件递归）",
+    "环境": ".NET Framework 4.8（Release 534296）；C:\\Program Files (x86)\\Reference Assemblies\\...\\Facades\\netstandard.dll 不存在；SDK 的 ildasm.exe 也没装"
+  },
+  "T3_协议": "没拿到（反编译没成功，五问都答不了）",
+  "T4_建议": [
+    "①最快：下 dnSpy（独立 exe，自带 .NET 运行时，不需要装任何东西；GitHub 限速可用镜像），用它打开 EasyScan.Main.dll 看 UploadPacker/UploadProxy",
+    "②或者：装 .NET 8 Runtime + dotnet tool install -g ilspycmd（205 提过的路）",
+    "③PowerShell 5.1 直接加载 ICSharpCode.Decompiler 这条路基本走不通（.NET Framework 对 netstandard2.0 的支持有坑，除非写 app.config 加 bindingRedirect + loadFromRemoteSources 并用专门的 AppDomain，成本很高）",
+    "④如果都不行：让用户用 ILSpy/dnSpy 自己点开看（用户电脑可以装）"
+  ],
+  "红线": "库和反编译结果只在 私有\\（没提交）；没上传、没改 EasyScan 设置、没写它的库、没装任何软件；反馈不写 key/token/账号/立案号/域名。"
+}
