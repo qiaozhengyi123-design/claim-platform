@@ -1,0 +1,33 @@
+{
+  "任务号": "205",
+  "下发方": "Claude",
+  "执行方": "DSH",
+  "目标": "204 卡在 ILSpy 从 GitHub 下不动。换两条路，哪条通走哪条：A 用 NuGet 装 ilspycmd（包小、走 nuget.org，不走 GitHub）；B 不要完整反编译，直接用你已经装好的 dncil 把关键方法的 IL 指令打出来——IL 里的字符串常量（ldstr：地址路径、请求头名、表单字段名、XML 节点名）和调用的方法（call/callvirt：HttpWebRequest/WebClient/UploadData/AddFile/GetResponse 之类）就足够看清协议，不用还原成 C#。",
+  "先做": "git pull --rebase。反编译/IL 文本只放 私有\\反编译\\；不上传、不改设置、不写它的库；不发飞书、不往台账写。",
+  "步骤": [
+    {
+      "编号": "T1",
+      "名称": "A：NuGet 装 ilspycmd",
+      "做法": "dotnet --list-runtimes 看有没有 .NET 6/8。有：dotnet tool install -g ilspycmd（或下 https://www.nuget.org/api/v2/package/ilspycmd 解压用），然后 ilspycmd -p -o 私有\\反编译\\EasyScan.Main EasyScan.Main.dll。没有 .NET 或 10 分钟装不上就直接走 B。",
+      "产出": "A 通没通"
+    },
+    {
+      "编号": "T2",
+      "名称": "B：关键方法 IL",
+      "做法": "用 dncil 对 EasyScan.Main.dll（和 LiveServer.exe）里这些类的每个方法打印 IL：UploadProxy、RealUploadProxy、MessageUploadProxy、UploadPacker、UploadService、LV_UploadBatchDao、IssueDoc.SaveChange、DocMain.SavePages，以及名字带 Http/Web/Request/Login/Token/Auth/Sign 的类。每条指令打 opcode + 解析后的操作数（ldstr 的字符串原文、call 的「类型::方法」、ldfld 的字段名）。存 私有\\反编译\\IL-<类名>.txt。",
+      "产出": "打了几个类"
+    },
+    {
+      "编号": "T3",
+      "名称": "看懂协议",
+      "做法": "A 或 B 的结果里，回答 204 T3 的五问：①谁在传（界面直传 vs 塞 LV_UploadBatch 让 LiveServer 传；看 UploadService.Start / LV_UploadBatchDao 的 SQL 字符串——INSERT/SELECT 的表名和列名）；②发到哪（ldstr 里的 URL 路径、拼接顺序；域名用 XXX）；③发什么（Content-Type、multipart 的 name、XML/JSON 节点名、是否先 zip）；④认证（请求头名、cookie 名、token 从哪个方法拿、ioa-local:27800 那个调用的路径）；⑤成功判断（读返回的哪个字段/节点）。",
+      "产出": "协议说明"
+    },
+    {
+      "编号": "T4",
+      "名称": "写结果并推",
+      "做法": "写 与Claude\\反馈单\\205-EasyScan上传协议.json：五问的结论、SQL 里的表名列名、URL 路径、字段名、调用顺序伪代码；不贴整段代码原文，不写 key/token/账号/立案号/域名。当前状态.md 加一行；commit + push；确认没提交 私有\\ 下任何文件。",
+      "产出": "反馈单 205"
+    }
+  ]
+}
