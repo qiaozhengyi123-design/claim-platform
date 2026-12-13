@@ -786,8 +786,8 @@ def analyze_docs(pages):
             has_total_list = True
         if p.get("事故经过"):
             causes.append(p["事故经过"])
-        if p.get("诊断") and t == "出院小结":   # 234：用户——真正得什么病看出院记录/出院小结（入院诊断、病案首页不算）
-            diagnoses.append(_cmp_text(p["诊断"]))
+        if p.get("诊断"):
+            diagnoses.append((t, _cmp_text(p["诊断"])))
         grandchild = grandchild or bool(p.get("孙辈"))
         rabies = rabies or bool(p.get("狂犬"))
         m = re.search(r"第\s*(\d+)\s*页.*?共\s*(\d+)\s*页", _cmp_text(p.get("页码")))
@@ -813,7 +813,10 @@ def analyze_docs(pages):
     no_record = sorted({names[0] for names in invoice_hospitals
                         if not any(same_hospital(h, r) for h in names for r in record_hospitals)})
     return {"类型计数": types, "模糊页": unclear, "模糊类型": unclear_types, "本地能读页": ocr_rescued, "缺页": gaps, "有发票无病历": no_record,
-            "有总清单": has_total_list, "页数": len(pages), "事故经过": causes, "诊断": diagnoses, "孙辈": grandchild,
+            "有总清单": has_total_list, "页数": len(pages), "事故经过": causes, "孙辈": grandchild,
+            # 234：用户——有出院记录就以出院记录为准（95% 跟诊断证明/病案首页一样）；没有再看诊断证明、病案首页、入院记录
+            "诊断": [d for k in ("出院小结", "诊断证明", "病案首页", "入院记录", "住院病历", "门诊病历") for t, d in diagnoses if t == k][:1],
+            "诊断来源": next((k for k in ("出院小结", "诊断证明", "病案首页", "入院记录", "住院病历", "门诊病历") if any(t == k for t, _ in diagnoses)), ""),
             "狂犬": rabies}
 
 
@@ -1812,7 +1815,8 @@ def compare(payload):
         kind, need = critical_kind(dx)
         if not kind and seen("病理报告"):
             kind, need = "恶性肿瘤（没读到诊断，按有病理报告算）", "病理报告"
-        dx_text = "出院诊断「%s」" % dx[0] if dx else ("出院小结里没读到诊断" if seen("出院小结") else "没有出院记录/出院小结，看不出得的什么病")
+        src = docs.get("诊断来源") or ""
+        dx_text = "%s诊断「%s」" % ({"出院小结": "出院记录", "": ""}.get(src, src), dx[0]) if dx else "出院记录/诊断证明/病案首页里都没读到诊断"
         if kind and not seen(need) and not (need == "检查报告" and seen("病理报告")):
             need_parts.append(need)
         if need_parts:
