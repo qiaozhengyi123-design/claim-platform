@@ -1,0 +1,27 @@
+{
+  "任务号": "214",
+  "下发方": "Claude",
+  "执行方": "DSH",
+  "目标": "213 很接近了：服务器已经回话（code=-500 报文格式有误或头部信息不完整），而且回包外面包着 <IndexXML>，说明它走的不是我们照 WebXml 注解手拼的那种格式。与其猜，不如让 EasyScan 自己的编码器把报文拼出来：在本机 32 位 PowerShell 里加载它的 dll，造一个 UploadPrepared 消息对象，调它真正发请求前用的编码函数，把输出的字符串原样拿来——这就是服务器要的格式。另外 page.click 真点那条主脑已进仓库版。",
+  "先做": "git pull --rebase。只在本机跑厂家 dll 的编码函数（不联网、不发请求）；不改 EasyScan、不写它的库；不发飞书、不往台账写。",
+  "步骤": [
+    {
+      "编号": "T1",
+      "名称": "找编码器",
+      "做法": "在反编译结果里找 WebXmlClient.SendMessage / SendMessageXml 里把消息对象变成字符串的那一行（protocolCodecs.Encode/GetRequestStream/Serialize 之类），跟到 EasyKit.Protocol.ProtocolCodecs 和 EasyKit.Mapping（XsPart/Include_Request/Compatible._1009…）所在的 dll（207 说 ProtocolCodecs 找不到类型定义——在安装目录所有 dll 里搜 ProtocolCodecs/XsPart/Include_Request 字符串定位）。顺手用 210 的办法把 Compatible 里 _1008/_1009/_1010 的 Code、RootElement.Class 等混淆常量解出来列表。",
+      "产出": "编码器在哪个 dll、哪个方法；常量表"
+    },
+    {
+      "编号": "T2",
+      "名称": "让它自己拼",
+      "做法": "32 位 PowerShell：Load(byte[]) 加载 EasyKit.* 和 EasyScan.Main（缺依赖就挨个补 Load）；用反射 new 一个 WXUploadPrepared（或 WebXmlEncoder.ToWXUploadPrepared 需要的 TUploadBatch/DocMain，造不出来就直接 new 消息类、填 head 和 body：caseno=LA0000000000000000TEST、doccode 同、busstype=LP2、subtype=CA00206、managecom=864103、usercode=TEST、一页 pagename=情况说明 pagesuffix=.jpg），再调 T1 找到的编码函数，把输出字符串存 私有\\传情况说明\\编码器样例-UploadPrepared.txt；同样拼 UploadFiles、UploadIndex 各一份。另外记下 SendMessage 实际 AddField 的字段名和值（是不是就是这个编码后的字符串，还是再包一层 <IndexXML>）。",
+      "产出": "三份编码器原样输出"
+    },
+    {
+      "编号": "T3",
+      "名称": "写结果并推",
+      "做法": "写 与Claude\\反馈单\\214-EasyScan编码器样例.json：把三份样例**原文贴进来**（用的都是假值 TEST/LA0000…，可以贴），加上发送时表单字段名、外层有没有包装、Content-Type。当前状态.md 加一行；commit + push；确认没提交 私有\\ 下别的文件。",
+      "产出": "反馈单 214"
+    }
+  ]
+}

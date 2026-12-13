@@ -90,7 +90,11 @@ async function main() {
     await clickText("理赔处理");
     await page.waitForTimeout(1000);
   }
-  if (!(await clickText("单证扫描"))) return "UP_FAIL 左侧菜单里没找到「理赔处理 → 单证扫描」";
+  // 214：必须真点（page.click）——页面脚本里 el.click() 没有用户手势，浏览器会拦掉新开的 runner 标签（DSH 213 查出的根因）
+  let real = false;
+  try { await page.click("role:menuitem[name='单证扫描']"); real = true; } catch { /* 换文字定位再真点 */ }
+  if (!real) { try { await page.click("text=单证扫描"); real = true; } catch { /* 没有 */ } }
+  if (!real) return "UP_FAIL 左侧菜单里没找到「理赔处理 → 单证扫描」";
   let runner = "";
   for (let i = 0; i < 30 && !runner; i++) {
     await page.waitForTimeout(500);
