@@ -1,0 +1,31 @@
+{
+  "任务号": "217-传情况说明外形2",
+  "执行方": "DSH（桌面会话）",
+  "执行时间": "2026-12-13 23:40~23:59",
+  "结论": "matrix 8 条**全 -500「??????!」**（两轮：原样 + head 里 param=token、sessionid=key 的 uuid，结果一样）。**关键新发现**：不是报文外形的问题——连 `GET ServerUri`（`/easyscan/init?token=<JWT>`）本身都返回同样的 `-500 ???? ?!`，说明**这个服务端接口对所有调用都回 -500**（GBK 编码的中文错，多半是「系统异常!」之类），跟报文格式无关。",
+  "T1_matrix8行": [
+    "1. root=IndexXML+data name=code action=code 页名=英文 → HTTP 200 code=-500 ??????!",
+    "2. root=IndexXML+data name=step action=step 页名=英文 → HTTP 200 code=-500 ??????!",
+    "3. root=IndexXML+data name=step action=code 页名=英文 → HTTP 200 code=-500 ??????!",
+    "4. root=IndexXML+data name=空 action=code 页名=英文 → HTTP 200 code=-500 ??????!",
+    "5. root=IndexXML+data name=code action=code 页名=中文 → HTTP 200 code=-500 ??????!",
+    "6. root=IndexXML+data name=step action=step 页名=中文 → HTTP 200 code=-500 ??????!",
+    "7. root=IndexXML+data name=step action=code 页名=中文 → HTTP 200 code=-500 ??????!",
+    "8. root=IndexXML+data name=空 action=code 页名=中文 → HTTP 200 code=-500 ??????!"
+  ],
+  "T3_第二轮": {
+    "做法": "在 head 里把 param 填 token、sessionid 填 key 里的 uuid（改的是本地副本，diff：head() 的 `<param></param>` → `<param>${esc(ax.__token)}</param>`、`<sessionid></sessionid>` → `<sessionid>${esc(ax.__session)}</sessionid>`；拿到 cfg 后 `ax.__token = cfg.token; ax.__session = key 里的 uuid`）",
+    "结果": "8 条还是全 -500 ??????!，没变化"
+  },
+  "关键发现_GET_init也500": {
+    "做法": "点「单证扫描」→ 拿 runner 链接 → fetch openEasyScanContainer 拿配置 → 从配置里取 activex.ServerUri（`http://XXX/easyscan/init?token=<JWT>`）→ **直接 GET 它**",
+    "返回": "HTTP 200，Content-Type 空，153 字节：`<IndexXML><?xml version=\"1.0\" encoding=\"UTF-8\"?><data><head></head><result code=\"-500\"><message>??????!</message></result><body></body></data></IndexXML>`",
+    "结论": "**GET 也 -500「??????!」**——这个接口本身对任何调用都报这个错，不是我们 POST 的报文问题；`??????!` 是服务端把中文按 GBK 编码后前端解不出来（多半是「系统异常!」「接口异常!」）"
+  },
+  "给主脑的判断": {
+    "①": "别再猜外形了——根因不在报文：`/easyscan/init?token=` 这个接口连 GET 都 -500，说明服务端 EasyScan 适配器（EasyScanAdapterAction）本身有问题/没开/或这个路径不是上传入口",
+    "②": "可能 URL 不对：配置里的 ServerUri 是 `/easyscan/init?token=`，这个多半只是**初始化**入口；真正上传可能是别的路径（比如 init 成功后返回的地址，或者 /easyscan/upload、/easyscan/index 之类）——EasyScan 代码里 `WebXmlUri.Clone(fileurl.pageurl)` 说明文件上传地址是 UploadPrepared **返回的** pageurl，也就是说第一步必须成功才能拿到",
+    "③": "所以卡点是**第一步 UploadPrepared 的服务器端适配器异常**，不是客户端报文；建议：a) 找用户确认内网 EasyScan 影像服务最近有没有异常/维护；b) 或者让用户在 EasyScan 里手动传一次，看它是不是也报错（如果也报错，就是后台问题，跟我们脚本无关）"
+  },
+  "红线": "只对 0684 发 UploadPrepared（没传图、没登记）；GET init 是只读；没改 EasyScan、没写库；反馈没写 token/key/工号/立案号/域名。"
+}
