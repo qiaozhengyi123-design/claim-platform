@@ -1,0 +1,38 @@
+{
+  "任务号": "207-ILSpy反编译成功（206跟进）",
+  "执行方": "DSH（桌面会话）",
+  "执行时间": "2026-12-13 14:45~16:10",
+  "结论": "之前卡了 42 分钟的 ILSpy 下载终于下完了（52.7MB），解压后用 `-c` 指定配置目录（绕开 AppData 权限问题）**反编译成功**。已反编译出 UploadPacker、UploadService 两个关键类：**上传核心是生成 SQL 语句（SqlStatements）交给 LiveServer 执行，不是 HTTP 请求**。RealUploadProxy（真正发请求的类）还没拿到（ILSpy 的 -n 导航不稳定，停在 UploadService）。",
+  "ILSpy": {
+    "版本": "11.3.0.10298（windows selfcontained x64，自带 .NET 运行时）",
+    "下载": "52.7MB，42 分钟（GitHub 限速 ~2KB/s）",
+    "坑": "1) 默认写 C:\\Users\\qzy\\AppData\\Roaming\\ICSharpCode 被拒（UnauthorizedAccess）→ 用 -c 指定可写配置目录解决；2) -n 导航类型不稳定（数字型导航失败、停在 UploadService）",
+    "用法": "ILSpy.exe <dll> -n <类型名> -c <配置xml>，然后代码区 Ctrl+A/Ctrl+C 复制到文件"
+  },
+  "UploadPacker（已拿到）": {
+    "Pack": "Pack(TUploadBatch batch) → Convert(batch) → 对每个 DocMain 调 SaveChange(hasProps,hasPages) → 返回 SqlStatements（SQL 语句集合）",
+    "UnPack": "反过来把 DocMains 还原成 SourceDocs + Pages/Props",
+    "CreateDoc": "TDocMain.Data.UploadId = batch.UploadId；GroupNo = CaseNo（有 IssueNo 则用 IssueNo）",
+    "CreatePage": "按 UploadFileType 设 PageSuffix/UploadType（-1=原扩展名，0/1/2=图片/jpeg 等）",
+    "结论": "界面把单证打包成 TUploadBatch，生成 SQL；**不是直接发 HTTP**"
+  },
+  "UploadService（已拿到）": {
+    "本地模式": "!UseRemoteServer → LocalProxy = new RealUploadProxy(CurSpace)",
+    "远程模式": "UseRemoteServer → LocalProxy = new MessageUploadProxy(CurSpace, this)",
+    "StartServer": "启动 LiveServer.exe（OSHelper.ExecProcess，参数未知）",
+    "RemoveBatch": "ILV_DocMainDao.SelectCondition → 按 UploadId 分组 → ILV_UploadBatchDao.SelectById → UploadService.RemoveItem",
+    "结论": "LiveServer 是后台服务，负责真正上传；界面通过 DAO/SqlStatements 与它交互"
+  },
+  "还没拿到": {
+    "RealUploadProxy": "ILSpy 导航失败，没拿到（这是真正发请求的类）",
+    "MessageUploadProxy": "同上",
+    "UploadProxy": "同上",
+    "建议": "继续用 ILSpy 导航（先点树展开 EasyScan.Main.Core → 找 RealUploadProxy），或者用 ILSpy 的「Save Code」导出整个程序集再搜"
+  },
+  "给主脑": [
+    "①上传核心是 SQL 语句（SqlStatements）+ LiveServer 后台执行，不是 HTTP 请求——所以「自动上传」= 生成同样的 SQL 塞进 LiveServer.fdb 的上载队列表（TUploadBatch/LV_UploadBatch），或直接调 LiveServer",
+    "②要拿到完整表结构（LV_UploadBatch/LV_DocMain/LV_DocPage/LV_DocProp 的列名），需要反编译 LV_UploadBatchDao/LV_DocMainDao（DAO 类）",
+    "③建议下一步：ILSpy 打开 dll → 点树展开 Domain/DAO 分类 → 反编译 LV_UploadBatchDao/LV_DocMainDao/LV_DocPageDao，看 SELECT/INSERT 的列名"
+  ],
+  "红线": "反编译结果只在 私有\\反编译（没提交）；没上传、没改 EasyScan 设置、没写它的库；反馈不写 key/token/账号/立案号/域名。"
+}
