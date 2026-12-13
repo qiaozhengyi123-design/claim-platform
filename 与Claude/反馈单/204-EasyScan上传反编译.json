@@ -1,0 +1,39 @@
+{
+  "任务号": "204-EasyScan上传反编译",
+  "执行方": "DSH（桌面会话）",
+  "执行时间": "2026-12-13 12:37~13:30",
+  "结论": "ILSpy 没装成（GitHub 下载被限速，55MB 只下到 30MB、约 2KB/s），所以**方法体没反编译出来**；改用 dnfile/dncil 读了 EasyScan.Main.dll 的**元数据**（类型/方法/字段名），能看出上传是按 IssueDoc（案件）组织的、有 UploadPacker/UploadService/UploadProxy 三层，但具体的 HTTP 请求、Content-Type、认证方式看不到（要方法体）。",
+  "T1_工具": {
+    "ILSpy": "下了 ILSpy_windows_selfcontained_11.3.0.10298-x64.zip，55MB，GitHub 限速只下到约 30MB（2KB/s），没装成",
+    "替代": "用 pip 装了 dnfile + dncil（Python 的 .NET 元数据/IL 读取库），能读元数据"
+  },
+  "T2_反编译": "元数据读成功；方法体（IL 字节码）没解析到可读程度——dncil 能读但要手工重建流程，时间不够",
+  "T3_从元数据看的上传结构": {
+    "组织单位": "IssueDoc（案件）——有 CaseNo（立案号）、IssueNo、DocMains（单证列表）、Pages（页）、Add/UpdatePages/SaveChange（增加/更新页/保存）",
+    "单证结构": "DocMain（单证）——Create/SavePages/LoadDocs/Sort；DocPage（页）——Create/LoadThumbnail/Rename",
+    "类型选择": "DocTypeSet（业务类型/单证细类）——FindBussType/FindSubType/GetDocType",
+    "打包": "UploadPacker——Pack（打包）/UnPack（解包）/CreateDoc/CreateProp/CreatePage/Convert（把单证/属性/页转成上传包）",
+    "上传服务": "UploadService——Init/Start/Clear/Stop/Free/StartServer/IsStartServer/RemoveBatch",
+    "上传代理": "UploadProxy / RealUploadProxy / MessageUploadProxy（203 的字符串里）",
+    "上传批次": "LV_UploadBatchDao（LiveServer 侧的上传批次表）、TUploadBatch/LV_UploadBatch"
+  },
+  "T3_还没弄清（要方法体）": [
+    "HTTP 方法/Content-Type/是 multipart 还是 zip+xml",
+    "包里具体字段名（立案号/业务类型/单证细类/机构/页号/文件名/MD5 之类）",
+    "认证方式（cookie/token/签名）、token 从哪来、多久过期",
+    "成功/失败判断的返回字段名",
+    "谁在传（界面进程自己传 vs 塞进 LV_UploadBatch 让 LiveServer 后台传）"
+  ],
+  "T4_本地队列": {
+    "推测": "LV_UploadBatch（LiveServer 上传批次）——界面可能把待传记录塞进这个表，LiveServer 后台取出来传",
+    "表结构": "元数据里只有 DAO 类名（LV_UploadBatchDao），看不到表字段（要方法体或连库）",
+    "LiveServer.fdb": "Data\\LiveServer.fdb（Firebird）可能存这个队列表"
+  },
+  "T5_最可行的自动上传方式": {
+    "a_直接发HTTP": "要方法体才知道请求格式；ILSpy 下完可继续",
+    "b_塞LiveServer队列": "要 LV_UploadBatch 表结构 + 图片放哪（LSCaches？）；风险高（写厂家库）",
+    "c_界面自动化": "用户点开 EasyScan 后 DSH 桌面点（之前试过很卡）",
+    "推荐": "先把 ILSpy 下完（可用代理/镜像加速）反编译 UploadPacker/UploadProxy 的方法体，再决定 a 还是 b"
+  },
+  "红线": "反编译结果只在 私有\\反编译（本文没贴源码原文）；没上传、没改 EasyScan 设置、没写它的数据库；反馈不写 key/token/账号/立案号。"
+}
