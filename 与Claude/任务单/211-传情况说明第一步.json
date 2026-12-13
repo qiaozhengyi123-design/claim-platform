@@ -1,0 +1,33 @@
+{
+  "任务号": "211",
+  "下发方": "Claude",
+  "执行方": "DSH",
+  "目标": "字段名 IndexXML 有了，主脑写了 07初审-传情况说明.mjs 第一版：在初审详细页截住「单证扫描」要开的 runner 链接（不真开 EasyScan）→ 一次性 key 换配置 → POST UploadPrepared（multipart：IndexXML）。先在 0684 上验 probe 和 prepare，看服务器回什么，再写 UploadFiles/UploadIndex。用户已授权情况说明自动上传（CLAUDE.md 例外三）。",
+  "先做": "git pull --rebase。这单只发 UploadPrepared（不传文件、不登记索引）；不改 EasyScan、不写它的库；不发飞书、不往台账写。",
+  "步骤": [
+    {
+      "编号": "T1",
+      "名称": "probe",
+      "做法": "ego 固定 taskSpace 打开 0684 初审详细页。写 _请求-传情况说明.json {\"case_no\":\"<0684 完整立案号>\",\"file\":\"<私有\\\\情况说明-LA…0684.jpg 完整路径>\",\"mode\":\"probe\"}，ego-browser nodejs 跑脚本。看最后一行 UP_PROBE（拿到配置、列字段名）。没找到「单证扫描」或没截到 runner 链接：看按钮在哪（可能在某个下拉/更多菜单里）、链接是 window.open 还是 a 标签还是 location，报回来别硬改。",
+      "产出": "UP_PROBE 结果"
+    },
+    {
+      "编号": "T2",
+      "名称": "对报文",
+      "做法": "prepare 之前，先让脚本把要发的 XML 打出来（临时在本机副本里 console.log，或照脚本里 batchXml/head 拼一份），跟反编译的 WebXmlEncoder.ToWXUploadPrepared + WXUploadPrepared/WBody*/WebUploadBatch/WebGroup/WebDoc/WebPage 的 Xml 注解逐个对：根节点 data、head 是 name/version 属性 + action… 子元素、body 下面包的元素名（是不是 uploadbatch？还有没有 WBody 那层）、uploadbatch 的 uniqueid 是属性还是元素、List 项的元素名（doc、pages）、日期格式。哪里不一样写进反馈（主脑改），先别发。也把 WXUploadFiles、WXUploadIndex 及其 WBody 类的 Xml 结构列出来（主脑写后两步用）。",
+      "产出": "差异清单 + 后两步结构"
+    },
+    {
+      "编号": "T3",
+      "名称": "prepare",
+      "做法": "T2 没发现差异（或只差可空字段）才把 mode 改 prepare 跑一次。看 UP_PREPARED/UP_FAIL 那行；打开 私有\\传情况说明\\ 里的「返回.txt」，把返回 XML 的结构（节点名、code、message 原文、fileurl 有哪些属性——值打码）写进反馈。code<0 就把 message 原文给主脑。",
+      "产出": "服务器返回结构"
+    },
+    {
+      "编号": "T4",
+      "名称": "写结果并推",
+      "做法": "写 与Claude\\反馈单\\211-传情况说明第一步.json（不写 token/key/工号/立案号/域名，fileurl 只写形状）；当前状态.md 加一行；commit + push；确认没提交 私有\\。",
+      "产出": "反馈单 211"
+    }
+  ]
+}
