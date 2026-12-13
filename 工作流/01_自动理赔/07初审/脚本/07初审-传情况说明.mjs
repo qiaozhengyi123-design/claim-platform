@@ -50,44 +50,58 @@ async function main() {
   try { bytes = await readFile(file); } catch { return "UP_FAIL 读不到情况说明文件：" + file.split(/[\\/]/).pop(); }
   await mkdir(PRIV, { recursive: true });
 
-  // 找一个带左侧菜单的内网页（初审列表/首页，不要详情页）；只在 agent 空间；空间 0 是用户的；付款/财务空间不碰
-  let page = null;
-  for (const s of await listTaskSpaces()) {
-    if (s.id === 0 || s.ownership !== "agent" || ["autopay-zlqr", "fin-bot"].includes(String(s.name || ""))) continue;
+  // 213：DSH 212 实测——runner 链接是浏览器开出来的新标签（不走 window.open），「07初审-自动」空间里点了不出；
+  // 优先用「内网查采集」那种空间的初审列表页；按空间名挑，别按遍历顺序
+  const spaces = (await listTaskSpaces()).filter((s) => s.id !== 0 && s.ownership === "agent" && !["autopay-zlqr", "fin-bot", "07初审-自动"].includes(String(s.name || "")));
+  spaces.sort((x, y) => (/查采集|内网/.test(String(y.name)) ? 1 : 0) - (/查采集|内网/.test(String(x.name)) ? 1 : 0));
+  let page = null, task = null;
+  for (const s of spaces) {
     let t, tabs = [];
     try { t = await taskSpace(s.id); tabs = await t.tabs(); } catch { continue; }
-    const hit = tabs.find((x) => /minshenglife/.test(String(x.url)) && !/Detail|imageQuery/i.test(String(x.url)));
-    if (hit) { page = hit.label ? t.page(hit.label) : await t.adopt(hit.page); break; }
+    const hit = tabs.find((x) => /minshenglife/.test(String(x.url)) && /firstApprove|home/i.test(String(x.url)) && !/Detail|imageQuery/i.test(String(x.url)));
+    if (hit) { task = t; page = hit.label ? t.page(hit.label) : await t.adopt(hit.page); break; }
   }
-  if (!page) return "UP_FAIL 找不到带左侧菜单的内网页（初审列表页开着吗）";
+  if (!page) return "UP_FAIL 找不到初审列表页（开一个「内网查采集」空间的初审列表页）";
 
-  // ① 截住页面要打开的 runner:// 链接（不真打开 EasyScan）
-  await page.evaluate(() => {
+  // ① 先关掉旧的 runner 标签（免得读到用过的 key），再点「单证扫描」，从标签列表里抓新开的 runner:// 标签
+  const runnerTabs = async () => (await task.tabs()).filter((x) => String(x.url).startsWith("runner:"));
+  for (const x of await runnerTabs()) { try { await (x.label ? task.page(x.label) : await task.adopt(x.page)).close(); } catch { /* 关不掉就算了 */ } }
+  await page.evaluate(() => {   // 兜底：万一走的是 window.open，也截一下
     window.__runner = "";
     if (window.__openHooked) return;
-    const keep = (u) => { if (String(u || "").startsWith("runner:")) { window.__runner = String(u); return true; } return false; };
     const o = window.open.bind(window);
-    window.open = (u, ...a) => (keep(u) ? null : o(u, ...a));
-    document.addEventListener("click", (e) => { const a = e.target && e.target.closest && e.target.closest("a[href^='runner:']"); if (a && keep(a.href)) e.preventDefault(); }, true);
+    window.open = (u, ...a) => { if (String(u || "").startsWith("runner:")) { window.__runner = String(u); } return o(u, ...a); };
     window.__openHooked = true;
   });
+  const visibleText = (txt) => page.evaluate((txt) => {
+    const t = (e) => ((e && (e.innerText || e.textContent)) || "").replace(/\s+/g, "").trim();
+    const vis = (e) => { const r = e.getBoundingClientRect(); return !!(e.offsetWidth || e.offsetHeight) && r.width > 0 && r.height > 0; };
+    return [...document.querySelectorAll(".el-menu-item, .el-submenu__title, li, a, span, div")].some((x) => vis(x) && t(x) === txt && x.children.length <= 3);
+  }, txt);
   const clickText = (txt) => page.evaluate((txt) => {
     const t = (e) => ((e && (e.innerText || e.textContent)) || "").replace(/\s+/g, "").trim();
-    const vis = (e) => { const r = e.getBoundingClientRect(); return !!(e.offsetWidth || e.offsetHeight || r.width || r.height); };
+    const vis = (e) => { const r = e.getBoundingClientRect(); return !!(e.offsetWidth || e.offsetHeight) && r.width > 0 && r.height > 0; };
     const b = [...document.querySelectorAll(".el-menu-item, .el-submenu__title, li, a, span, div")].filter(vis).find((x) => t(x) === txt && x.children.length <= 3);
     if (!b) return false;
     b.click();
     return true;
   }, txt);
-  if (!(await clickText("单证扫描"))) {
-    await clickText("理赔处理");   // 左侧菜单要先展开「理赔处理」
-    await page.waitForTimeout(800);
-    if (!(await clickText("单证扫描"))) return "UP_FAIL 左侧菜单里没找到「理赔处理 → 单证扫描」";
+  if (!(await visibleText("单证扫描"))) {   // 菜单收着才点「理赔处理」，展开了就别再点（再点会收起）
+    await clickText("理赔处理");
+    await page.waitForTimeout(1000);
   }
+  if (!(await clickText("单证扫描"))) return "UP_FAIL 左侧菜单里没找到「理赔处理 → 单证扫描」";
   let runner = "";
-  for (let i = 0; i < 30 && !runner; i++) { await page.waitForTimeout(500); runner = await page.evaluate(() => window.__runner || ""); }
-  if (!runner) return "UP_FAIL 点了「单证扫描」没截到 runner 链接";
-  const m = runner.match(/\$(https?:\/\/[^!]+openEasyScanContainer\?key=[^!]+)!?/);
+  for (let i = 0; i < 30 && !runner; i++) {
+    await page.waitForTimeout(500);
+    const rt = await runnerTabs();
+    runner = rt.length ? String(rt[rt.length - 1].url) : await page.evaluate(() => window.__runner || "");
+  }
+  for (const x of await runnerTabs()) { try { await (x.label ? task.page(x.label) : await task.adopt(x.page)).close(); } catch { /* 无所谓 */ } }
+  if (!runner) return "UP_FAIL 点了「单证扫描」没出 runner 标签";
+  let raw = runner;
+  try { raw = decodeURIComponent(runner); } catch { /* 原样 */ }
+  const m = raw.match(/\$(https?:\/\/[^!]+openEasyScanContainer\?key=[^!]+)!?/);
   if (!m) return "UP_FAIL runner 链接里没有 openEasyScanContainer";
   const https = (u) => String(u).replace(/^http:/, "https:");   // 页面是 https，http 会被当混合内容拦掉（DSH 208 用 https 取到了）
 
