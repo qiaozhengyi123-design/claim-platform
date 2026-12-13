@@ -1,0 +1,40 @@
+{
+  "任务号": "207-EasyScan反编译再跑",
+  "执行方": "DSH（桌面会话）",
+  "执行时间": "2026-12-13 16:12~17:30",
+  "结论": "反编译通了（改法：0x80131515 用 `Assembly.Load(byte[])` 绕过，不走 LoadFile；`CSharpDecompiler` 用路径不用 Assembly 对象）。反编译出 EasyScan.Main.dll 29 个 + EasyKit.ServiceModel.dll 33 个关键类型，**上传协议完整拿到**：三步 XML（UploadPrepared / UploadFiles / UploadIndex），走 `WebClient.SendMessage` HTTP POST，文件用 multipart（fieldname=Page）。还差 ServerUri 和 HeadParam 从哪来，就能写脚本直接传。",
+  "反编译怎么通的": {
+    "0x80131515": "不是 netstandard 不支持——是 .NET Framework 加载「来自网上」的文件（带 Zone.Identifier / CAS 策略）时的报错。`Unblock-File` 对部分文件不顶用，最终用 `[Reflection.Assembly]::Load([IO.File]::ReadAllBytes($p))` 绕过",
+    "CSharpDecompiler": "构造函数只接受路径字符串（`New-Object CSharpDecompiler((Resolve-Path $Dll).Path, $settings)`），传 Assembly 对象会报 Could not find file",
+    "产出": "EasyScan.Main.dll 26 个类型 + EasyKit.ServiceModel.dll 33 个类型（含 WebContext/WebXmlEncoder/WebXmlPacket/TUploadBatch/LV_UploadBatchDao/UploadProxy/RealUploadProxy 等）",
+    "结果位置": "私有\\反编译\\（没提交）"
+  },
+  "上传协议（五问）": {
+    "①谁在传": "**界面进程自己发 HTTP**（不是塞队列让 LiveServer 传）。界面把单证打包成 TUploadBatch（同时生成 SqlStatements 存 LiveServer.fdb），然后 WebContext 用 WebClient.SendMessage 发 XML 到服务器。LiveServer 只是本地 SQL 执行/后端，不负责上传 HTTP",
+    "②发到哪": "batch.WebUri.ServerUri（来源：App.ServerUri）+ UploadPrepared 返回的 fileurl.pageurl（第二步文件上传地址）。域名用 XXX",
+    "③发什么": "三步：①UploadPrepared（WXUploadPrepared XML）→ 返回 fileurl；②UploadFiles（WXUploadFiles XML + multipart 文件包，fieldname=Page、filename=页名+扩展名）→ 传到 fileurl.pageurl；③UploadIndex（WXUploadIndex XML）→ 发索引。XML 里：uniqueid + group[caseno + doc[doccode/busstype/subtype/doctype/pagecount/scanuser/managecom/caseno... + props[code/value] + pages[pagecode/pagename/pagesuffix/filepath/pageurl/filekey/pagefile...]]。有「问题件」版本（WXUploadPrepared_Issue，用 issueno 代替 caseno）",
+    "④认证": "XML 的 head.param（= LV_UploadBatch.HeadParam）+ WebUri 里带 ManageCom（机构）/UserCode（工号）/ClientId/Channel/Protocol/SystemId/Language/NetAccess；没有看到 cookie/token 字段",
+    "⑤成功判断": "返回体 result.result.code（>=0 成功、<0 失败）+ result.result.message；失败会存进 batch.Data.ErrorCode/StateInfo"
+  },
+  "关键类型和字段": {
+    "WebContext": "UploadPrepared / UploadImageFile / UploadFilePack / UploadIndex（3 步入口）",
+    "WebXmlEncoder": "ToWXUploadPrepared / ToWXUploadIndex / ToWXUploadFiles / ToWebGroup / ToWebDoc / ToWebPage",
+    "WebXmlPacket": "PacketPage / AddPage（multipart：WebFile.fieldname=Page、sourcepath、filename）",
+    "TUploadBatch": "WebUri（ServerUri/ServerId/SystemId/Protocol/ManageCom/UserCode/ClientId/Channel/Language/NetAccess）、SaveChange（SqlUtil.InsertSQL/UpdateSQL）",
+    "LV_UploadBatch": "字段：UploadId(PK)/UploadNo/UniqueId/AllowRetryCount/WorkState/ErrorCode/StateInfo/HeadParam/CreateDate/ModifyDate/FinishDate/SystemId/Protocol/ServerId/ServerUri/ManageCom/UserCode/Channel/ClientId/Language/NetAccess/ProjectNo/ExtraData/Prop1-5",
+    "RealUploadProxy": "本地模式代理（真正发请求的类之一）"
+  },
+  "还缺什么": {
+    "ServerUri": "WebUri.ServerUri 来自 App.ServerUri——这个值从哪读（配置/启动参数/runner 链接）还没找到",
+    "HeadParam": "LV_UploadBatch.HeadParam 从哪生成（可能是登录后服务器下发或签名）还没找到",
+    "XML根节点": "WXUploadPrepared/WXUploadFiles/WXUploadIndex 的 XML 根节点名/命名空间（WebXml 序列化）还没看到",
+    "建议": "下一步看 App.ServerUri 的赋值处（搜 ServerUri 赋值）+ HeadParam 的来源（搜 HeadParam）+ WebXml 的序列化（根节点）"
+  },
+  "最可行的自动上传方式": {
+    "a_直接发HTTP": "三步 XML POST（multipart 传文件），要解决 ServerUri/HeadParam/XML 根节点；风险最低（不碰它的库）",
+    "b_写LiveServer队列": "往 LiveServer.fdb 的 LV_UploadBatch/LV_DocMain/LV_DocPage 插记录，让 LiveServer 自己传；但要精确还原表结构和触发机制",
+    "c_界面自动化": "用户点开 EasyScan 后 DSH 桌面点（之前试过很卡）",
+    "推荐": "先补 ServerUri/HeadParam/XML 根节点，走 a（直接发 HTTP）"
+  },
+  "红线": "反编译结果只在 私有\\反编译（没提交）；没上传、没改 EasyScan 设置、没写它的库、没装软件；反馈不写 key/token/账号/立案号/域名。"
+}
