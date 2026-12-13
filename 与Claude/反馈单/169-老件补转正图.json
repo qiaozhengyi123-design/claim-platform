@@ -10,7 +10,7 @@
   },
   "T2_排重审": {
     "POST": "added=78",
-    "state": "running=true current=LA864103202612090661 done=0/78 errors=0",
+    "state": "running=true current=LA…090661 done=0/78 errors=0",
     "小插曲": "第一次 POST 时 PowerShell ConvertTo-Json 把 Get-Content 的字符串带上了 PSPath 等扩展属性、序列化成了对象（caseNo 变成 [object Object]），78 件全报「找不到案件目录」；改成 [string] 强转后重排，这次 errors=0。平台代码没问题。"
   },
   "待主脑": "无。队列在跑，跑完自动补转正图 + 批注对照推 Git。",
