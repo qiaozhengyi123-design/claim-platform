@@ -200,6 +200,8 @@ def run(bundle, out_dir, ocr_path=None, invoices_path=None, docs_path=None):
     out_dir = Path(out_dir)
     if (out_dir / "已传情况说明.json").is_file():
         payload["已传情况说明"] = True
+    if (out_dir / "已改职业.json").is_file():
+        payload["已改职业"] = True
     result = CLI.build_result(payload)
     out_dir.mkdir(parents=True, exist_ok=True)
     (out_dir / "对比结果.json").write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")

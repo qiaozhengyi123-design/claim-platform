@@ -1176,8 +1176,8 @@ def compare(payload):
                 fallback_date=case_date, claim_type=inputs.get("claim_type", ""),
                 policy_used=inputs.get("policy_used", ""), family=family)
             # 190：理赔类型 疾病+医疗 都勾了 → 医疗那类没找到时，重大疾病险种盖住也算（用户批 0675：附加额外给付重大疾病）
-            # 226：出险原因是疾病、没有住院医疗 → 也找「重大疾病」字样的险种（用户 12-13：疾病就是重疾；0672/0690/0692）
-            if not outcome.get("通过") and family != "重疾" and (family == "疾病" or "疾病" in [str(x).strip() for x in (inputs.get("claim_checked") or [])]):
+            # 227：用户 12-13 更正——看「理赔类型」：勾了疾病找重大疾病、勾了医疗找医疗；出险原因疾病不等于重疾（撤 226）
+            if not outcome.get("通过") and family != "重疾" and "疾病" in [str(x).strip() for x in (inputs.get("claim_checked") or [])]:
                 alt = check_medical_policy(inputs["policies"], inputs["accident_date"], family="重疾")
                 if alt.get("通过"):
                     outcome, family = alt, "重疾"
@@ -1534,9 +1534,28 @@ def compare(payload):
             occ_age = int(inputs.get("age"))
         except (TypeError, ValueError):
             occ_age = None
-        # 192：简易案件职业对不上不卡，备注即可（用户批 0680：实际操作中就通过了，有瑕疵但不耽误结案）
-        if status == "命中" and _is_simple(rules):
-            status, detail = "通过", detail + "（简易案件：职业对不上不影响结案，备注即可）"
+        # 227：用户 12-13——职业对不上就把理赔层职业改成保单层的（0680：经理人员→出租车、救护车司机），不改过不了；
+        # 保单层职业代码在现行职业表里才自动改（值守 -FixOcc），老代码/没代码待核（撤 192 的「简易不卡」）
+        fix = []
+        if insured_same is False:
+            pcode = _cmp_text(insured_policy.get("职业代码"))
+            if pcode and occupation_info(pcode):
+                fix.append({"谁": "被保人", "代码": pcode, "名称": _cmp_text(insured_policy.get("职业名称")) or str(occupation_info(pcode).get("工作内容", ""))})
+            else:
+                status = "待核"
+                detail += "；保单层职业%s不在现行职业表（老代码或只有名称），人工看" % ("代码 " + pcode if pcode else "没有代码")
+        if holder_same is False:
+            hcode = _cmp_text(holder_policy.get("职业代码"))
+            if hcode and occupation_info(hcode):
+                fix.append({"谁": "投保人", "代码": hcode, "名称": _cmp_text(holder_policy.get("职业名称")) or str(occupation_info(hcode).get("工作内容", ""))})
+            else:
+                status = "待核"
+                detail += "；投保人保单职业%s不在现行职业表，人工看" % ("代码 " + hcode if hcode else "没有代码")
+        if fix and payload.get("已改职业"):
+            status, detail = "通过", "理赔层职业已改成保单层的：" + "、".join("%s %s %s" % (f["谁"], f["代码"], f["名称"]) for f in fix) + "（值守自动改）"
+            fix = []
+        elif fix and status == "命中":
+            detail += " → 理赔层职业改成保单层的：" + "、".join("%s %s %s" % (f["谁"], f["代码"], f["名称"]) for f in fix)
         if occ_age is not None and 7 <= occ_age <= 17 and "学生" not in occ_names:
             # 187：上学年纪的孩子职业就该是一般学生，不是就不通过（用户批 0681：9 岁就应该是一般学生）
             status = "命中"
@@ -1550,6 +1569,7 @@ def compare(payload):
             "投保人一致": holder_same,
             "是否一致": "否" if clauses else ("待核" if missing else "是"),
             "缺数据": missing,
+            "改职业": fix,
         })
 
     # ---- 八E、材料齐全性（只做医疗：意外伤害医疗 / 住院医疗。用户口径 2026-11-30） ----

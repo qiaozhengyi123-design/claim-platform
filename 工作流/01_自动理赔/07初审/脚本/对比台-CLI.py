@@ -1254,6 +1254,8 @@ def main(argv=None):
         out_dir = Path(args.out)
         if (out_dir / "已传情况说明.json").is_file():
             payload["已传情况说明"] = True
+        if (out_dir / "已改职业.json").is_file():
+            payload["已改职业"] = True
         result = build_result(payload)
         out_dir.mkdir(parents=True, exist_ok=True)
         (out_dir / "对比结果.json").write_text(
