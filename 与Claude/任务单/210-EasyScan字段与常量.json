@@ -1,0 +1,27 @@
+{
+  "任务号": "210",
+  "下发方": "Claude",
+  "执行方": "DSH",
+  "目标": "209 只差两块就能写自动上传：①multipart 里放 XML 的那个字段名（被混淆，要运行时解）；②三条消息和它们返回的 XML 每个类的完整字段（XmlElement/XmlAttribute 名、必填哪些、值怎么来：pagecode/filekey/uniqueid 是随机号、MD5 还是序号），以及 UploadPrepared 返回里 fileurl/pageurl 长什么样。拿到这两块主脑就写脚本。",
+  "先做": "git pull --rebase。只在本机跑厂家 dll 里的字符串解密函数（不联网）；不上传、不改设置、不写库；不发飞书、不往台账写。",
+  "步骤": [
+    {
+      "编号": "T1",
+      "名称": "解字段名",
+      "做法": "32 位 PowerShell（C:\\Windows\\SysWOW64\\WindowsPowerShell\\v1.0\\powershell.exe）里：$a=[Reflection.Assembly]::Load([IO.File]::ReadAllBytes('EasyKit.Services.dll 路径'))；找类型 fmFZKP1I2hkEVshnWi（$a.GetTypes() 里按名字找，可能是嵌套/内部类型，用 GetType(名, $false, $true) 或遍历）；用反射调静态方法 Ovij5Qs1PD(4856) 打印返回值。卡在静态构造/校验就把异常原文贴回来。同法把 SendMessageXml 里其他几个混淆常量（反编译代码里 Ovij5Qs1PD(数字) 出现的地方）也解出来列一张「数字 → 字符串」表（只限 WebXmlClient/WebXmlContext 里的）。",
+      "产出": "XML 字段名 + 常量表"
+    },
+    {
+      "编号": "T2",
+      "名称": "报文全字段",
+      "做法": "反编译 WXUploadPrepared、WXUploadFiles、WXUploadIndex 以及它们用到的 WebGroup/WebDoc/WebPage/WebProp/WebFile/WebFileUrl 和对应的返回类（名字带 Result/Response/Return 的），每个类列：属性名 → Xml 名（元素还是属性）→ 类型；再从 WebXmlEncoder.ToWXUploadPrepared/ToWebDoc/ToWebPage 和 UploadPacker.CreateDoc/CreatePage 看每个字段的值从哪来（随机 Guid？序号？文件 MD5？时间？固定值？）。head 的 name/version/action 三条消息各填什么。",
+      "产出": "字段表 + 值来源"
+    },
+    {
+      "编号": "T3",
+      "名称": "写结果并推",
+      "做法": "写 与Claude\\反馈单\\210-EasyScan字段与常量.json（字段名、Xml 名、值来源、常量表可写；真实 token/key/工号/立案号/域名不写）；当前状态.md 加一行；commit + push；确认没提交 私有\\。",
+      "产出": "反馈单 210"
+    }
+  ]
+}
