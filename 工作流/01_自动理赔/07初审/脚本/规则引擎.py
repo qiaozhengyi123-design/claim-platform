@@ -1878,6 +1878,18 @@ def compare(payload):
             "；".join(docs["缺页"][:5]) if docs["缺页"] else "带页码的单据页码连续")
         # 179：用户删掉「发票与病历对应」（看案用不上）；单据类型计数挂在缺页这条上
         rules[-1]["单据类型"] = docs["类型计数"]
+        # 230：清单缺页时「费用清单」那条别再说已见几页就通过（用户批 0688：第1页/共3页 + 第3页/共3页，真缺第 2 页）
+        # 只认「中间断了」（有第1页、第3页却没第2页）；只有第1页/共2页的不算（用户批 0519 那种通过）
+        seen_no = {}
+        for p in (payload.get("单据识别") or {}).get("逐页") or []:
+            m = re.search(r"第(\d+)页/共(\d+)页", _cmp_text(p.get("页码")) if isinstance(p, dict) and _cmp_text(p.get("类型")) == "费用清单" else "")
+            if m:
+                seen_no.setdefault(int(m.group(2)), set()).add(int(m.group(1)))
+        list_gaps = ["费用清单（共 %d 页）缺第 %s 页" % (n, "、".join(str(k) for k in range(1, max(got)) if k not in got))
+                     for n, got in sorted(seen_no.items()) if any(k not in got for k in range(1, max(got)))]
+        cl = next((r for r in rules if r["编号"] == "C-材料-清单"), None)
+        if list_gaps and cl and cl["状态"] == "通过":
+            cl.update({"状态": "待核", "说明": "；".join(list_gaps[:3]) + "（要补缺的那页）；" + cl["说明"]})
 
     # 187：申请重疾——按保额给付，不需要发票、费用清单，不算自付金额，也不是简易案件（用户批 0675/0668）
     if family == "重疾":
