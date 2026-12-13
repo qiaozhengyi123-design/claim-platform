@@ -786,7 +786,7 @@ def analyze_docs(pages):
             has_total_list = True
         if p.get("事故经过"):
             causes.append(p["事故经过"])
-        if p.get("诊断"):
+        if p.get("诊断") and t == "出院小结":   # 234：用户——真正得什么病看出院记录/出院小结（入院诊断、病案首页不算）
             diagnoses.append(_cmp_text(p["诊断"]))
         grandchild = grandchild or bool(p.get("孙辈"))
         rabies = rabies or bool(p.get("狂犬"))
@@ -1812,7 +1812,7 @@ def compare(payload):
         kind, need = critical_kind(dx)
         if not kind and seen("病理报告"):
             kind, need = "恶性肿瘤（没读到诊断，按有病理报告算）", "病理报告"
-        dx_text = "诊断「%s」" % dx[0] if dx else "没读到诊断"
+        dx_text = "出院诊断「%s」" % dx[0] if dx else ("出院小结里没读到诊断" if seen("出院小结") else "没有出院记录/出院小结，看不出得的什么病")
         if kind and not seen(need) and not (need == "检查报告" and seen("病理报告")):
             need_parts.append(need)
         if need_parts:
