@@ -1,0 +1,36 @@
+{
+  "任务号": "213-传情况说明",
+  "执行方": "DSH（桌面会话）",
+  "执行时间": "2026-12-13 19:55~21:00",
+  "结论": "T1 probe **3/3 都 UP_PROBE**（稳定，但要用 `page.click` 真点，不能用 evaluate 里的 b.click()——程序化点击没有用户手势，浏览器会拦掉 runner 新标签，这是 212/213 一直不稳的根因）。T2 prepare 服务器**回了**：HTTP 200、code=-500、message=「EasyScanAdapterAction--影像跳转失败！:报文格式有误或头部信息不完整」，按任务停止，没跑 full。",
+  "T1_probe3次": {
+    "第1次": "UP_PROBE",
+    "第2次": "UP_PROBE",
+    "第3次": "UP_PROBE",
+    "结论": "稳定",
+    "关键修复": "脚本原来用 `page.evaluate(() => b.click())` 点「单证扫描」——这是程序化点击，**没有用户手势，浏览器会拦掉 window.open/新标签**，所以 runner 标签一直不出。改成真实点击 `page.click(\"role:menuitem[name='单证扫描']\")` 后 3/3 稳定。这条建议进仓库版"
+  },
+  "T2_prepare": {
+    "结果": "HTTP 200，code=-500",
+    "message": "EasyScanAdapterAction--影像跳转失败！:报文格式有误或头部信息不完整",
+    "返回结构": "<IndexXML><data><head></head><result code=\"-500\"><message>…</message></result><body></body></data></IndexXML>（注意：返回外面包了一层 <IndexXML>）",
+    "我们发的": "<?xml version=\"1.0\" encoding=\"utf-8\"?><data><head name=\"UploadPrepared\" version=\"1.0\"><action>UploadPrepared</action><param></param><systemid></systemid><sessionid></sessionid><managecom>…</managecom><usercode>…</usercode><channel>1</channel><netaccess></netaccess><language>zh-CHS</language></head><body><uploadbatch uniqueid=\"…\"><group caseno=\"…\"><doc …><pages><WebPage …/></pages></doc></group></uploadbatch></body></data>",
+    "试过但不行的": "①head name/action 改数字 1009（Compatible 类 _1009_uploadprepared_result 暗示）——同样 -500；②请求外面包 <IndexXML>——同样 -500",
+    "原文位置": "私有\\传情况说明\\2026-12-13T06-2*-*.txt（请求/返回都有，没提交）"
+  },
+  "T3_full": "没跑（T2 code<0，按任务停止，没传图）",
+  "给主脑的分析": {
+    "可能原因": [
+      "①头部缺东西：head 里 systemid/netaccess/sessionid/param 都是空（配置里 SystemId/NetAccess 本来就空，param 是 HeadParam 也没值）——服务器可能要求 sessionid 或 param 有值",
+      "②协议不是 WebXml 的 <data>：反编译里 EasyScan 还有一套 EasyKit.Mapping 的 XsPart 协议（_1009_uploadprepared_result 继承 Include_Response，有 Code/RootElement.Class），服务器可能期望的是 Xs 格式而不是 WebXml 的 data/head",
+      "③head 的 action 码不是 1009：Compatible 的 Code 是混淆字符串解出来的（wq74ZmDnL(8898)），要再解一次才知道",
+      "④返回包了 <IndexXML>——请求也可能要特定的包法（试过外层包 IndexXML 不行，可能位置/命名不同）"
+    ],
+    "下一步建议": [
+      "解 Compatible 里 _1009/_1008/_1010 的 Code/RootElement.Class（用 210 的 32 位 PowerShell 反射调 wq74ZmDnL）——那是真正的 action 码和根节点",
+      "或者看 EasyKit.Mapping.XsPart 的 XML 写法（Include_Response/Include_Request 类）",
+      "另外：真实点击那条一定要进仓库版脚本（否则永远抓不到 runner）"
+    ]
+  },
+  "红线": "没传图（T3 没跑）；没改 EasyScan、没写它的库；反馈不写 token/key/工号/立案号/域名（值用 XXX）。"
+}
