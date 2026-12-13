@@ -5,7 +5,9 @@
 存到 输出目录\\<序号>-<主机>.bin，并在 输出目录\\记录.txt 记一行：时间、方法、地址、头字段名、请求体大小。
 HTTPS（CONNECT）只记主机名，原样打隧道，看不到内容。
 
-用法：python 记录代理.py [--port 8080] [--out <目录>]
+用法：python 记录代理.py [--port 8080] [--out <目录>] [--upstream 127.0.0.1:7900] [--only minshenglife]
+  --upstream：原来系统代理是什么就填什么（218：公司电脑原本走 127.0.0.1:7900），不是 --only 里的主机都转给它，不影响上网
+  --only：只记、只直连这些主机（逗号分隔的关键字），其余原样转给 upstream
 输出目录默认 保单层与理赔层信息对比\\私有\\抓包（不进仓库）。Ctrl+C 停。
 记录里有账号/cookie/客户资料，只在本机看，别提交、别贴进反馈。
 """
@@ -39,6 +41,14 @@ def pipe(src, dst, sink=None):
                 pass
 
 
+UPSTREAM = None   # (host, port)
+ONLY = []
+
+
+def mine(host):
+    return not ONLY or any(k in host for k in ONLY)
+
+
 def handle(client, out):
     head = b""
     while b"\r\n\r\n" not in head and len(head) < 65536:
@@ -60,6 +70,26 @@ def handle(client, out):
         counter[0] += 1
         n = counter[0]
     now = datetime.datetime.now().strftime("%H:%M:%S")
+    if method == "CONNECT" and UPSTREAM and not mine(target):
+        try:   # 218：别的网站的 HTTPS 原样交给原来的代理，自己不碰
+            server = socket.create_connection(UPSTREAM, timeout=30)
+            server.sendall(head)
+        except OSError:
+            client.close()
+            return
+        threading.Thread(target=pipe, args=(server, client), daemon=True).start()
+        pipe(client, server)
+        return
+    if method != "CONNECT" and UPSTREAM and not mine(target):
+        try:
+            server = socket.create_connection(UPSTREAM, timeout=30)
+            server.sendall(head)
+        except OSError:
+            client.close()
+            return
+        threading.Thread(target=pipe, args=(server, client), daemon=True).start()
+        pipe(client, server)
+        return
     if method == "CONNECT":
         host, _, port = target.partition(":")
         with open(os.path.join(out, "记录.txt"), "a", encoding="utf-8") as f:
@@ -100,7 +130,14 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", type=int, default=8080)
     ap.add_argument("--out", default=DEFAULT_OUT)
+    ap.add_argument("--upstream", default="")
+    ap.add_argument("--only", default="")
     a = ap.parse_args()
+    global UPSTREAM, ONLY
+    if a.upstream:
+        h, _, pt = a.upstream.partition(":")
+        UPSTREAM = (h, int(pt or 80))
+    ONLY = [k for k in a.only.split(",") if k]
     os.makedirs(a.out, exist_ok=True)
     srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
