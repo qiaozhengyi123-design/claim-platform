@@ -1,0 +1,35 @@
+{
+  "任务号": "208-EasyScan配置与报文",
+  "执行方": "DSH（桌面会话）",
+  "执行时间": "2026-12-13 13:42~15:30",
+  "结论": "三样都查到了：①key→配置链路：点「单证扫描」→ 浏览器开 `runner://0/1/0/$<openEasyScanContainer?key=easyScan/<uuid>>!;` + `GET /easyscan/access?token=<JWT>`；`fetch openEasyScanContainer?key=...` 返回 **JSON（JsSettings）**，里面 activex 就有 ServerUri（`http://XXX/easyscan/init?token=<JWT>`）、ManageCom、UserCode、Channel 等；②XML 三步（UploadPrepared/UploadFiles/UploadIndex）结构拿到（head.param + body.uploadbatch），multipart 的 fieldname=Page；③HeadParam 在代码里**没有赋值处**（可能空/不用），认证主要靠 ServerUri 里的 token。",
+  "T1_key到配置链路": {
+    "完整链路": "①浏览器点「单证扫描」→ 发 GET /easyscan/access?token=<JWT>（拿 token）→ 打开 runner://0/1/0/$http://XXX/easyscan/openEasyScanContainer?key=easyScan/<uuid>!;；②LiveRunner 解析 runner 链接（JsProtocol.ExtractLink）→ type=UriLink 时用 HttpClient.Get(url) 拿 stream；③stream 是 JSON（JsSettings）→ JavaScriptConvert.DeserializeObject<JsSettings>；④JsSettings.activex（JsActiveX）里就是 ServerUri/ManageCom/UserCode/token 等；⑤EasyScan 用 ServerUri（/easyscan/init?token=...）初始化上传",
+    "JsSettings 字段": "unique/mode/token/source/activex",
+    "JsActiveX 字段": "IsLogin/SystemId/ServerId/NetAccess/ClientId/ServerUri/Language/ManageCom/UserCode/Channel/Module/InitParams/SourceMode/UpdateMode/UserPath/AutoLoad/AutoUpdate/AutoSettings/AutoFeedback",
+    "ServerUri": "`http://XXX/easyscan/init?token=<JWT>`（内网地址，带 token）",
+    "ManageCom": "864103（机构）",
+    "UserCode": "867130835（工号）",
+    "runner链接格式": "`runner://0/1/0/$<stream>!;`（`/$` 后是 type/version/level/stream；type=UriLink 时 stream 是 URL，UriEncode 时是 JSON）",
+    "HeadParam": "LV_UploadBatch.HeadParam 在反编译里**只有读、没有赋值**（WebXmlEncoder 只读它），所以多半是空/不用——认证靠 ServerUri 里的 token"
+  },
+  "T2_XML怎么发": {
+    "三步": "①UploadPrepared（WXUploadPrepared）→ 返回 fileurl；②UploadFiles（WXUploadFiles + multipart 文件包）→ POST 到 fileurl.pageurl；③UploadIndex（WXUploadIndex）→ 发索引",
+    "XML结构（占位）": "WXUploadPrepared：head.param（HeadParam，可能空）+ body.uploadbatch{uniqueid, group[{caseno=<立案号>, doc[{doccode=<单证代码>, busstype=<业务类型LP2>, subtype=<单证细类CA00206>, doctype, pagecount, scanuser=<工号>, managecom=<机构>, caseno, pages[{pagecode, pagename, pagesuffix, filepath, pageurl, filekey, pagefile...}]}]}]}。WXUploadIndex 同结构。WXUploadFiles：body.files{filepath=<第一步返回>, file[]}",
+    "multipart": "文件字段名 fieldname=Page；filename=页名+扩展名；按 MaxPackSize 分包（WebPageTransfer.PostPages）",
+    "Content-Type/请求体": "**没拿到**——SendMessage 在 EasyKit.WebXml（WebClient/WebXmlContext），这个 dll 没在安装目录里单列，反编译 ServiceModel/EasyKit.Core/EasyKit.dll 都没匹配到 WebXmlContext",
+    "压缩/加密": "**没看到**（GZip/Base64 只用在 runner 链接的编码上，不在上传报文里）"
+  },
+  "T3_key怎么来": {
+    "拿 key 的请求": "点「单证扫描」→ GET /easyscan/access?token=<JWT>（拿 token）+ window.open(runner://...openEasyScanContainer?key=easyScan/<uuid>)",
+    "换配置": "fetch https://XXX/easyscan/openEasyScanContainer?key=easyScan/<uuid> → 200，Content-Type text/plain，返回 JSON（JsSettings，1416 字节）",
+    "返回结构": "unique=EasyScan、mode=空、token=<JWT>、source=EasyScan、activex{IsLogin:false, ServerId:空, NetAccess:空, ClientId:空, ServerUri=http://XXX/easyscan/init?token=<JWT>, Language=zh-CHS, ManageCom=864103, UserCode=867130835, Channel=1, Module=0, InitParams=json={...}, SourceMode=Control, UpdateMode=Control, UserPath=..\\Data, AutoLoad:false, AutoUpdate:false, AutoSettings:true, AutoFeedback:false}",
+    "key 有效期": "用旧的 key 再 fetch 返回「1」（失效）；要重新点单证扫描拿新 key"
+  },
+  "给主脑": {
+    "能绕开 EasyScan 吗": "能——ego 里点一次单证扫描拿 key，fetch openEasyScanContainer 拿 ServerUri/ManageCom/UserCode/token，然后直接发三步 XML",
+    "还差": "WebXmlContext/WebClient.SendMessage 的实现（Content-Type、XML 根节点、请求体格式）——这个在 EasyKit.WebXml，安装目录里没有单独 dll，可能在 EasyKit.dll 里但类名不在这几个（建议搜 EasyKit.dll 全部类型找 WebXmlContext）",
+    "下一步": "反编译 EasyKit.dll 全部类型（-Match . ）找 WebXmlContext/WebClient/SendMessage，就能得到 XML 根节点和 Content-Type"
+  },
+  "红线": "反编译结果只在 私有\\（没提交）；没上传、没改 EasyScan 设置、没写它的库；反馈不写 key/token/账号/立案号（ServerUri 域名写 XXX）。"
+}
