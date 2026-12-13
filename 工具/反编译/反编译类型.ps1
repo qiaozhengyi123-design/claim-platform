@@ -15,16 +15,24 @@ param(
 $ErrorActionPreference = 'Stop'
 New-Item -ItemType Directory -Force -Path $Out | Out-Null
 
-# 依赖版本对不上时，按文件名从 $Lib 里找（PowerShell 没有 binding redirect）
+# 207：从网上下的 dll 带「来自互联网」标记（Zone.Identifier），.NET Framework 拒绝加载，报 0x80131515 —— 先去掉标记
 $libDir = (Resolve-Path $Lib).Path
+Get-ChildItem $libDir -Filter *.dll | Unblock-File
+# 207：引用版 netstandard.dll（NETStandard.Library\ref）不能拿来运行、会让解析无限递归；.NET 4.7.1+ 自带 netstandard 门面，删掉它
+Remove-Item (Join-Path $libDir 'netstandard.dll') -ErrorAction SilentlyContinue
+
+# 依赖版本对不上时，按文件名从 $Lib 里找（PowerShell 没有 binding redirect）；同一个名字只解析一次，防递归
+$script:resolving = @{}
 [AppDomain]::CurrentDomain.add_AssemblyResolve({
     param($s, $e)
     $name = (New-Object Reflection.AssemblyName($e.Name)).Name
+    if ($script:resolving.ContainsKey($name)) { return $script:resolving[$name] }
+    $script:resolving[$name] = $null
     $p = Join-Path $libDir ($name + '.dll')
-    if (Test-Path $p) { return [Reflection.Assembly]::LoadFrom($p) }
-    return $null
+    if (Test-Path $p) { $script:resolving[$name] = [Reflection.Assembly]::LoadFile($p) }
+    return $script:resolving[$name]
 })
-foreach ($f in Get-ChildItem $libDir -Filter *.dll) { try { [void][Reflection.Assembly]::LoadFrom($f.FullName) } catch { } }
+[void][Reflection.Assembly]::LoadFile((Join-Path $libDir 'ICSharpCode.Decompiler.dll'))
 
 $settings = New-Object ICSharpCode.Decompiler.DecompilerSettings
 $settings.ThrowOnAssemblyResolveErrors = $false

@@ -1,0 +1,27 @@
+{
+  "任务号": "207",
+  "下发方": "Claude",
+  "执行方": "DSH",
+  "目标": "206 的 0x80131515 不是 netstandard 不支持——这是 .NET Framework 加载「从网上下的文件」（带 Zone.Identifier 标记）时的典型报错，去掉标记就行；StackOverflow 是补进去的引用版 netstandard.dll（不能运行）加上解析事件递归。主脑已改 反编译类型.ps1：先 Unblock-File、删掉那个 netstandard.dll（.NET 4.8 自带门面）、解析事件防递归、只加载 Decompiler 本体。",
+  "先做": "git pull --rebase。反编译结果只放 私有\\反编译\\；不上传、不改 EasyScan 设置、不写它的库、不装软件；不发飞书、不往台账写。",
+  "步骤": [
+    {
+      "编号": "T1",
+      "名称": "再跑",
+      "做法": "同 206 T2 命令用仓库新版脚本跑 EasyScan.Main.dll 和 LiveServer.exe。还报错就贴完整错误（含 InnerException）给主脑，别自己装 .NET。",
+      "产出": "出了几个类"
+    },
+    {
+      "编号": "T2",
+      "名称": "看懂协议",
+      "做法": "同 206 T3 五问。",
+      "产出": "协议说明"
+    },
+    {
+      "编号": "T3",
+      "名称": "写结果并推",
+      "做法": "写 与Claude\\反馈单\\207-EasyScan上传协议.json（同 206 T4 要求）；当前状态.md 加一行；commit + push；确认没提交 私有\\。",
+      "产出": "反馈单 207"
+    }
+  ]
+}
