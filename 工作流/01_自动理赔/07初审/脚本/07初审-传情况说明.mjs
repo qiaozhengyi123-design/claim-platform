@@ -24,14 +24,18 @@ const PRIV = BASE + "/私有/传情况说明";
 let req = {};
 try { req = JSON.parse(await readFile(BASE + "/_请求-传情况说明.json", "utf8")); } catch { /* 没请求 */ }
 const WANT = String(req.case_no || "").trim();
-const MODE = ["prepare", "full"].includes(req.mode) ? req.mode : "probe";
+const MODE = ["prepare", "full", "matrix"].includes(req.mode) ? req.mode : "probe";
+// 216：报文外形还没定（服务器回「报文格式有误或头部信息不完整」）。外形做成可选，matrix 模式挨个试 UploadPrepared（只预约、不传图）
+const SHAPE = Object.assign({ root: "data", name: "UploadPrepared", action: "UploadPrepared", decl: true }, req.shape || {});
+const STEP = { UploadPrepared: "1009", UploadFiles: "1008", UploadIndex: "1010" };   // 214：WXConsts 里的 action 码
 const DOC = { busstype: "LP2", subtype: "CA00206" };   // LP2-理赔业务-补充资料；CA00206-补充资料-能证明事故性质的其他材料（用户 12-11 教的）
 
 const esc = (s) => String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 const now = () => new Date(Date.now() + 8 * 3600e3).toISOString().slice(0, 19).replace("T", " ");
 
-function head(name, ax) {
-  return `<head name="${name}" version="1.0"><action>${name}</action><param></param><systemid>${esc(ax.SystemId)}</systemid><sessionid></sessionid>` +
+function head(step, ax, shape = SHAPE) {
+  const pick = (v) => (v === "code" ? STEP[step] : v === "step" ? step : v === "lower" ? step.toLowerCase() : v === "UploadPrepared" ? step : v);
+  return `<head name="${esc(pick(shape.name))}" version="1.0"><action>${esc(pick(shape.action))}</action><param></param><systemid>${esc(ax.SystemId)}</systemid><sessionid></sessionid>` +
     `<managecom>${esc(ax.ManageCom)}</managecom><usercode>${esc(ax.UserCode)}</usercode><channel>${esc(ax.Channel)}</channel>` +
     `<netaccess>${esc(ax.NetAccess)}</netaccess><language>${esc(ax.Language)}</language></head>`;
 }
@@ -144,7 +148,30 @@ async function main() {
   const attr = (text, k) => { const mm = text.match(new RegExp("\\b" + k + "=\"([^\"]*)\"", "i")); return mm ? mm[1] : ""; };
   const where = `（原文在 私有\\传情况说明\\${stamp}-*）`;
 
-  const prepXml = `<?xml version="1.0" encoding="utf-8"?><data>${head("UploadPrepared", ax)}<body>${batchXml(ax, ids, pageName, suffix)}</body></data>`;
+  // 外形：root = data（<data>…</data>）| IndexXML（<IndexXML><head/><body/></IndexXML>）| IndexXML+data（<IndexXML><data>…</data></IndexXML>）
+  const wrap = (step, body, shape = SHAPE) => {
+    const decl = shape.decl ? '<?xml version="1.0" encoding="UTF-8"?>' : "";
+    const inner = head(step, ax, shape) + "<body>" + body + "</body>";
+    if (shape.root === "IndexXML") return `${decl}<IndexXML>${inner}</IndexXML>`;
+    if (shape.root === "IndexXML+data") return `<IndexXML>${decl}<data>${inner}</data></IndexXML>`;
+    return `${decl}<data>${inner}</data>`;
+  };
+  if (MODE === "matrix") {
+    const tries = [];
+    for (const root of ["data", "IndexXML", "IndexXML+data"])
+      for (const nm of [["code", "code"], ["step", "step"], ["step", "code"], ["lower", "code"], ["", "code"]])
+        tries.push({ root, name: nm[0], action: nm[1], decl: true });
+    const lines = [];
+    for (let i = 0; i < tries.length; i++) {
+      const sh = tries[i];
+      const r = await post(`m${String(i + 1).padStart(2, "0")}-${sh.root}-${sh.name || "空"}-${sh.action}`, ax.ServerUri, wrap("UploadPrepared", batchXml(ax, ids, pageName, suffix), sh), false);
+      lines.push(`${i + 1}. root=${sh.root} name=${sh.name || "空"} action=${sh.action} → HTTP ${r.status} code=${r.code ?? "?"} ${r.msg.replace(/\s+/g, " ").slice(0, 50)}`);
+      if (r.ok) { lines.push("↑ 这个外形服务器收了"); break; }
+    }
+    await save("matrix-汇总", lines.join("\n"));
+    return "UP_MATRIX\n" + lines.join("\n");
+  }
+  const prepXml = wrap("UploadPrepared", batchXml(ax, ids, pageName, suffix));
   const p1 = await post("1-UploadPrepared", ax.ServerUri, prepXml, false);
   if (!p1.ok) return `UP_FAIL UploadPrepared HTTP ${p1.status} code=${p1.code ?? "?"} message=${p1.msg.slice(0, 80)}${where}`;
   const fileurl = { pageurl: attr(p1.text, "pageurl"), filepath: attr(p1.text, "filepath") };
@@ -152,14 +179,14 @@ async function main() {
   if (!fileurl.pageurl) return "UP_FAIL UploadPrepared 成功但没给 fileurl.pageurl" + where;
 
   // UploadFiles：IndexXML 里 <files filepath=…><file fieldname="Page" …/></files>，图片作为 Page 文件字段
-  const filesXml = `<?xml version="1.0" encoding="utf-8"?><data>${head("UploadFiles", ax)}<body><files filepath="${esc(fileurl.filepath)}"><file fieldname="Page" sourcepath="${esc(name)}" filename="${esc(name)}" /></files></body></data>`;
+  const filesXml = wrap("UploadFiles", `<files filepath="${esc(fileurl.filepath)}"><file fieldname="Page" sourcepath="${esc(name)}" filename="${esc(name)}" /></files>`);
   const pageUrl = /^https?:/.test(fileurl.pageurl) ? fileurl.pageurl : new URL(fileurl.pageurl, ax.ServerUri).toString();
   const p2 = await post("2-UploadFiles", pageUrl, filesXml, true);
   if (!p2.ok) return `UP_FAIL UploadFiles HTTP ${p2.status} code=${p2.code ?? "?"} message=${p2.msg.slice(0, 80)}${where}`;
 
   // UploadIndex：结构同 UploadPrepared，页上带上传后服务器回的 pageurl/filepath/filekey（回了就带）
   const up = { pageurl: attr(p2.text, "pageurl") || fileurl.pageurl, filepath: attr(p2.text, "filepath") || fileurl.filepath, filekey: attr(p2.text, "filekey") };
-  const idxXml = `<?xml version="1.0" encoding="utf-8"?><data>${head("UploadIndex", ax)}<body>${batchXml(ax, ids, pageName, suffix, up)}</body></data>`;
+  const idxXml = wrap("UploadIndex", batchXml(ax, ids, pageName, suffix, up));
   const p3 = await post("3-UploadIndex", ax.ServerUri, idxXml, false);
   if (!p3.ok) return `UP_FAIL UploadIndex HTTP ${p3.status} code=${p3.code ?? "?"} message=${p3.msg.slice(0, 80)}${where}`;
   return `UP_OK 三步都成功，去内网影像查询核对${where}`;
