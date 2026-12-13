@@ -1814,7 +1814,7 @@ def compare(payload):
             need_parts.append("出入院记录或诊断证明")
         dx = [d for d in docs.get("诊断") or [] if d]
         kind, need = critical_kind(dx)
-        if not kind and seen("病理报告"):
+        if not kind and not dx and seen("病理报告"):   # 235：读到了诊断就按诊断（0542 良性肿瘤别当癌）
             kind, need = "恶性肿瘤（没读到诊断，按有病理报告算）", "病理报告"
         src = docs.get("诊断来源") or ""
         dx_text = "%s诊断「%s」" % ({"出院小结": "出院记录", "": ""}.get(src, src), dx[0]) if dx else "出院记录/诊断证明/病案首页里都没读到诊断"
