@@ -12,6 +12,12 @@ def rule_file(name):
     for path in (here / name, here.parent / "规则" / name):
         if path.is_file():
             return path
+    # 238：本机一键/对比跑在「保单层与理赔层信息对比」（拷过去的脚本），新加的规则表没跟过去 → 往上几层找仓库里的 07初审\规则
+    sub = Path("工作流") / "01_自动理赔" / "07初审" / "规则" / name
+    for base in [here, *list(here.parents)[:3]]:
+        for path in [base / sub, *base.glob("*/" + sub.as_posix())]:
+            if path.is_file():
+                return path
     return here.parent / "规则" / name
 
 

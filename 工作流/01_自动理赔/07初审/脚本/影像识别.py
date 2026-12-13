@@ -374,7 +374,8 @@ def doc_page(engine, index, cat, data):
             good = s2 * len(l2) * (1.5 if 单据规则.title_type(y2["标题"]) else 1.0)
             if best is None or good > best[0]:
                 best = (good, l2, s2, y2, turn)
-        if best and best[0] > score * len(lines):
+        # 238：竖排占七成以上就是横着拍的，直接用转过来里认得好的那个（0637 费用清单 37/38 竖框 0.8，原来横着认分数也不低，没转）
+        if best and (best[0] > score * len(lines) or lay["竖排"] >= 0.7):
             _, lines, score, lay, turned = best
     flipped = False
     try:
