@@ -1,0 +1,32 @@
+{
+  "任务号": "209-EasyScan报文细节",
+  "执行方": "DSH（桌面会话）",
+  "执行时间": "2026-12-13 15:40~16:35",
+  "结论": "最后一块拿到了：WebXmlContext/WebXmlClient 在 **EasyKit.Services.dll**（不是 EasyKit.ServiceModel）。请求是 **POST multipart/form-data**，XML 放在一个 form 字段里（字段名是混淆字符串，需运行时解密）；XML 根节点是 `<data>`，head 有 name/version/action/param/systemid/sessionid/managecom/usercode/channel/netaccess/language；URL 就是 ServerUri（/easyscan/init?token=JWT）原样 POST，文件也走同一个 multipart（fieldname=Page）。",
+  "T1_WebXmlContext在哪": {
+    "文件": "EasyKit.Services.dll",
+    "类": "EasyKit.WebClient.WebXmlClient（SendMessage/SendMessageXml）、WebXmlContext、WebXmlUri",
+    "其他含 WebXmlContext 的文件": "EasyKit.ServiceModel.dll、EasyScan.Main.dll、EasyView.Main.dll、LiveServer.exe、LiveServer.Main.dll"
+  },
+  "T2_请求怎么发": {
+    "HTTP方法": "POST",
+    "Content-Type": "multipart/form-data（FormContent.Multipart）",
+    "XML位置": "放在 multipart 的一个 form 字段里：multipart.AddField(<字段名>, xml)；字段名是混淆字符串 fmFZKP1I2hkEVshnWi.Ovij5Qs1PD(4856)，静态解不出来（大 switch + AES），要运行时求值",
+    "multipart文件": "multipart.AddData(file.fieldname, file.sourcepath, file.filename)，fieldname=Page",
+    "URL": "httpClient.Post(uriParam.ToUriString(), multipart)；uriParam 来自 xmluri.ServerUri（即 http://XXX/easyscan/init?token=JWT）原样；上传文件时用 WebXmlUri.Clone(fileurl.pageurl)",
+    "XML根节点": "<data>（[XmlRoot(\"data\")]）；<head name=\"...\" version=\"...\"> 带 action/param/systemid/sessionid/managecom/usercode/channel/netaccess/language；<body><uploadbatch><uniqueid/><group><caseno/><doc>...</doc></group></uploadbatch></body>",
+    "返回": "protocolCodecs.GetResponseStream(indexXml) 解析 XML 响应；ProcessResult 里看 result.result.code（>=0 成功、<0 失败）+ result.result.message",
+    "压缩加密": "没看到 GZip/Base64/签名（GZip/Base64 只用在 runner 链接的编码上）",
+    "占位样例": "POST http://XXX/easyscan/init?token=<JWT>\nContent-Type: multipart/form-data; boundary=----XXX\n\n------XXX\nContent-Disposition: form-data; name=\"<XML字段名>\"\n\n<data><head name=\"UploadPrepared\" version=\"1.0\"><param/><systemid/><sessionid/><managecom>XXX</managecom><usercode>XXX</usercode><channel>1</channel><language>zh-CHS</language></head><body><uploadbatch><uniqueid>XXX</uniqueid><group><caseno>XXX</caseno><doc><doccode>XXX</doccode><busstype>LP2</busstype><subtype>CA00206</subtype><pages><page><pagename>XXX</pagename><pagesuffix>.jpg</pagesuffix></page></pages></doc></group></uploadbatch></body></data>\n------XXX\nContent-Disposition: form-data; name=\"Page\"; filename=\"XXX.jpg\"\nContent-Type: image/jpeg\n\n<binary>\n------XXX--"
+  },
+  "T3_init做什么": {
+    "结论": "ServerUri = http://XXX/easyscan/init?token=<JWT>，它不是单独的初始化请求，而是**每次上传 POST 的目标地址**（token 已在 URL 里）；代码里 SendMessage 直接 httpClient.Post(ServerUri)，没有先 GET init",
+    "token来源": "浏览器点单证扫描时 GET /easyscan/access?token=<JWT> 拿的 JWT，随 openEasyScanContainer 返回的 activex.ServerUri 带过来"
+  },
+  "还差什么": {
+    "XML字段名": "multipart 里放 XML 的字段名（4856 解密）——可以在运行时用 EasyScan 的 dll 求值，或者试常见值（xml/data/message）",
+    "ProtocolCodecs": "EasyKit.Protocol.ProtocolCodecs 反编译失败（找不到类型定义），XML 序列化细节（属性/元素）没看到；但 WebXml 的 XmlRoot/XmlElement 注解已经说明了 XML 结构",
+    "建议": "下一步：在 32 位 PowerShell 里加载 EasyKit.Services.dll 调 Ovij5Qs1PD(4856) 拿字段名（注意静态构造函数的校验可能卡住）；或者直接用常见字段名试"
+  },
+  "红线": "反编译结果只在 私有\\（没提交）；没上传、没改设置、没写库；反馈值全部占位（XXX），工号/token/key/域名都不写。"
+}
