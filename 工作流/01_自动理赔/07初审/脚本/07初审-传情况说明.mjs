@@ -6,6 +6,8 @@
  *   ② GET openEasyScanContainer?key= → JSON：activex.ServerUri（…/easyscan/init?token=JWT）、ManageCom、UserCode、Channel、Language…
  *   ③ multipart/form-data，字段 IndexXML = <?xml…?><data><head name="EASYSCAN" version="3.3.3"><action>码</action><sessionid>新 hex</sessionid>…</head><body>…</body></data>
  *      1009 准备（发 ServerUri）→ 1008 传图（发 /easyscan/uploads，加 Page 文件）→ 1010 登记（发 ServerUri）；返回 <result code="≥0 成功">
+ * 224：用户 12-13「EasyScan 开着就能用，不用每次都点」——换到的配置存 私有\传情况说明\会话.json，下次直接用；
+ *   服务器不认了（1009 失败）才去真点一次「单证扫描」换新的，再试一次。
  * 每步的请求和服务器原文都存 私有\传情况说明\（不进仓库）。
  *
  * 读请求：保单层与理赔层信息对比\_请求-传情况说明.json
@@ -34,72 +36,100 @@ async function main() {
   try { bytes = await readFile(file); } catch { return "UP_FAIL 读不到情况说明文件：" + file.split(/[\\/]/).pop(); }
   await mkdir(PRIV, { recursive: true });
 
-  // 213：DSH 212 实测——runner 链接是浏览器开出来的新标签（不走 window.open），「07初审-自动」空间里点了不出；
-  // 优先用「内网查采集」那种空间的初审列表页；按空间名挑，别按遍历顺序
-  const spaces = (await listTaskSpaces()).filter((s) => s.id !== 0 && s.ownership === "agent" && !["autopay-zlqr", "fin-bot", "07初审-自动"].includes(String(s.name || "")));
-  spaces.sort((x, y) => (/查采集|内网/.test(String(y.name)) ? 1 : 0) - (/查采集|内网/.test(String(x.name)) ? 1 : 0));
-  let page = null, task = null;
-  for (const s of spaces) {
-    let t, tabs = [];
-    try { t = await taskSpace(s.id); tabs = await t.tabs(); } catch { continue; }
-    const hit = tabs.find((x) => /minshenglife/.test(String(x.url)) && /firstApprove|home/i.test(String(x.url)) && !/Detail|imageQuery/i.test(String(x.url)));
-    if (hit) { task = t; page = hit.label ? t.page(hit.label) : await t.adopt(hit.page); break; }
-  }
-  if (!page) return "UP_FAIL 找不到初审列表页（开一个「内网查采集」空间的初审列表页）";
-
-  // ① 先关掉旧的 runner 标签（免得读到用过的 key），再点「单证扫描」，从标签列表里抓新开的 runner:// 标签
-  const runnerTabs = async () => (await task.tabs()).filter((x) => String(x.url).startsWith("runner:"));
-  for (const x of await runnerTabs()) { try { await (x.label ? task.page(x.label) : await task.adopt(x.page)).close(); } catch { /* 关不掉就算了 */ } }
-  await page.evaluate(() => {   // 兜底：万一走的是 window.open，也截一下
-    window.__runner = "";
-    if (window.__openHooked) return;
-    const o = window.open.bind(window);
-    window.open = (u, ...a) => { if (String(u || "").startsWith("runner:")) { window.__runner = String(u); } return o(u, ...a); };
-    window.__openHooked = true;
-  });
-  const visibleText = (txt) => page.evaluate((txt) => {
-    const t = (e) => ((e && (e.innerText || e.textContent)) || "").replace(/\s+/g, "").trim();
-    const vis = (e) => { const r = e.getBoundingClientRect(); return !!(e.offsetWidth || e.offsetHeight) && r.width > 0 && r.height > 0; };
-    return [...document.querySelectorAll(".el-menu-item, .el-submenu__title, li, a, span, div")].some((x) => vis(x) && t(x) === txt && x.children.length <= 3);
-  }, txt);
-  const clickText = (txt) => page.evaluate((txt) => {
-    const t = (e) => ((e && (e.innerText || e.textContent)) || "").replace(/\s+/g, "").trim();
-    const vis = (e) => { const r = e.getBoundingClientRect(); return !!(e.offsetWidth || e.offsetHeight) && r.width > 0 && r.height > 0; };
-    const b = [...document.querySelectorAll(".el-menu-item, .el-submenu__title, li, a, span, div")].filter(vis).find((x) => t(x) === txt && x.children.length <= 3);
-    if (!b) return false;
-    b.click();
-    return true;
-  }, txt);
-  if (!(await visibleText("单证扫描"))) {   // 菜单收着才点「理赔处理」，展开了就别再点（再点会收起）
-    await clickText("理赔处理");
-    await page.waitForTimeout(1000);
-  }
-  // 214：必须真点（page.click）——页面脚本里 el.click() 没有用户手势，浏览器会拦掉新开的 runner 标签（DSH 213 查出的根因）
-  let real = false;
-  try { await page.click("role:menuitem[name='单证扫描']"); real = true; } catch { /* 换文字定位再真点 */ }
-  if (!real) { try { await page.click("text=单证扫描"); real = true; } catch { /* 没有 */ } }
-  if (!real) return "UP_FAIL 左侧菜单里没找到「理赔处理 → 单证扫描」";
-  let runner = "";
-  for (let i = 0; i < 30 && !runner; i++) {
-    await page.waitForTimeout(500);
-    const rt = await runnerTabs();
-    runner = rt.length ? String(rt[rt.length - 1].url) : await page.evaluate(() => window.__runner || "");
-  }
-  for (const x of await runnerTabs()) { try { await (x.label ? task.page(x.label) : await task.adopt(x.page)).close(); } catch { /* 无所谓 */ } }
-  if (!runner) return "UP_FAIL 点了「单证扫描」没出 runner 标签";
-  let raw = runner;
-  try { raw = decodeURIComponent(runner); } catch { /* 原样 */ }
-  const m = raw.match(/\$(https?:\/\/[^!]+openEasyScanContainer\?key=[^!]+)!?/);
-  if (!m) return "UP_FAIL runner 链接里没有 openEasyScanContainer";
+  // 224：配置缓存——有就先用，不用点
+  const CACHE = PRIV + "/会话.json";
+  let cached = null;
+  try { cached = JSON.parse(await readFile(CACHE, "utf8")); } catch { /* 没有 */ }
   const https = (u) => String(u).replace(/^http:/, "https:");   // 页面是 https，http 会被当混合内容拦掉（DSH 208 用 https 取到了）
+  // 发请求用的页面：任一内网页签都行（付款/财务空间不碰）
+  async function anyIntranetPage() {
+    for (const s of await listTaskSpaces()) {
+      if (s.id === 0 || s.ownership !== "agent" || ["autopay-zlqr", "fin-bot"].includes(String(s.name || ""))) continue;
+      let t, tabs = [];
+      try { t = await taskSpace(s.id); tabs = await t.tabs(); } catch { continue; }
+      const hit = tabs.find((x) => /minshenglife/.test(String(x.url)));
+      if (hit) return hit.label ? t.page(hit.label) : await t.adopt(hit.page);
+    }
+    return null;
+  }
 
-  // ② 一次性 key 换配置
-  const cfgText = await page.evaluate(async (u) => { const r = await fetch(u, { credentials: "include" }); return r.ok ? await r.text() : "HTTP " + r.status; }, https(m[1]));
-  let cfg;
-  try { cfg = JSON.parse(cfgText); } catch { return "UP_FAIL 换配置没拿到 JSON（" + String(cfgText).slice(0, 40) + "）"; }
-  const ax = cfg.activex || {};
-  if (!ax.ServerUri) return "UP_FAIL 配置里没有 ServerUri";
-  if (MODE === "probe") return "UP_PROBE 拿到配置（字段：" + Object.keys(ax).join(",") + "）";
+  async function clickAx() {
+    // 213：DSH 212 实测——runner 链接是浏览器开出来的新标签（不走 window.open），「07初审-自动」空间里点了不出；
+    // 优先用「内网查采集」那种空间的初审列表页；按空间名挑，别按遍历顺序
+    const spaces = (await listTaskSpaces()).filter((s) => s.id !== 0 && s.ownership === "agent" && !["autopay-zlqr", "fin-bot", "07初审-自动"].includes(String(s.name || "")));
+    spaces.sort((x, y) => (/查采集|内网/.test(String(y.name)) ? 1 : 0) - (/查采集|内网/.test(String(x.name)) ? 1 : 0));
+    let page = null, task = null;
+    for (const s of spaces) {
+      let t, tabs = [];
+      try { t = await taskSpace(s.id); tabs = await t.tabs(); } catch { continue; }
+      const hit = tabs.find((x) => /minshenglife/.test(String(x.url)) && /firstApprove|home/i.test(String(x.url)) && !/Detail|imageQuery/i.test(String(x.url)));
+      if (hit) { task = t; page = hit.label ? t.page(hit.label) : await t.adopt(hit.page); break; }
+    }
+    if (!page) return "UP_FAIL 找不到初审列表页（开一个「内网查采集」空间的初审列表页）";
+
+    // ① 先关掉旧的 runner 标签（免得读到用过的 key），再点「单证扫描」，从标签列表里抓新开的 runner:// 标签
+    const runnerTabs = async () => (await task.tabs()).filter((x) => String(x.url).startsWith("runner:"));
+    for (const x of await runnerTabs()) { try { await (x.label ? task.page(x.label) : await task.adopt(x.page)).close(); } catch { /* 关不掉就算了 */ } }
+    await page.evaluate(() => {   // 兜底：万一走的是 window.open，也截一下
+      window.__runner = "";
+      if (window.__openHooked) return;
+      const o = window.open.bind(window);
+      window.open = (u, ...a) => { if (String(u || "").startsWith("runner:")) { window.__runner = String(u); } return o(u, ...a); };
+      window.__openHooked = true;
+    });
+    const visibleText = (txt) => page.evaluate((txt) => {
+      const t = (e) => ((e && (e.innerText || e.textContent)) || "").replace(/\s+/g, "").trim();
+      const vis = (e) => { const r = e.getBoundingClientRect(); return !!(e.offsetWidth || e.offsetHeight) && r.width > 0 && r.height > 0; };
+      return [...document.querySelectorAll(".el-menu-item, .el-submenu__title, li, a, span, div")].some((x) => vis(x) && t(x) === txt && x.children.length <= 3);
+    }, txt);
+    const clickText = (txt) => page.evaluate((txt) => {
+      const t = (e) => ((e && (e.innerText || e.textContent)) || "").replace(/\s+/g, "").trim();
+      const vis = (e) => { const r = e.getBoundingClientRect(); return !!(e.offsetWidth || e.offsetHeight) && r.width > 0 && r.height > 0; };
+      const b = [...document.querySelectorAll(".el-menu-item, .el-submenu__title, li, a, span, div")].filter(vis).find((x) => t(x) === txt && x.children.length <= 3);
+      if (!b) return false;
+      b.click();
+      return true;
+    }, txt);
+    if (!(await visibleText("单证扫描"))) {   // 菜单收着才点「理赔处理」，展开了就别再点（再点会收起）
+      await clickText("理赔处理");
+      await page.waitForTimeout(1000);
+    }
+    // 214：必须真点（page.click）——页面脚本里 el.click() 没有用户手势，浏览器会拦掉新开的 runner 标签（DSH 213 查出的根因）
+    let real = false;
+    try { await page.click("role:menuitem[name='单证扫描']"); real = true; } catch { /* 换文字定位再真点 */ }
+    if (!real) { try { await page.click("text=单证扫描"); real = true; } catch { /* 没有 */ } }
+    if (!real) return "UP_FAIL 左侧菜单里没找到「理赔处理 → 单证扫描」";
+    let runner = "";
+    for (let i = 0; i < 30 && !runner; i++) {
+      await page.waitForTimeout(500);
+      const rt = await runnerTabs();
+      runner = rt.length ? String(rt[rt.length - 1].url) : await page.evaluate(() => window.__runner || "");
+    }
+    for (const x of await runnerTabs()) { try { await (x.label ? task.page(x.label) : await task.adopt(x.page)).close(); } catch { /* 无所谓 */ } }
+    if (!runner) return "UP_FAIL 点了「单证扫描」没出 runner 标签";
+    let raw = runner;
+    try { raw = decodeURIComponent(runner); } catch { /* 原样 */ }
+    const m = raw.match(/\$(https?:\/\/[^!]+openEasyScanContainer\?key=[^!]+)!?/);
+    if (!m) return "UP_FAIL runner 链接里没有 openEasyScanContainer";
+
+    // ② 一次性 key 换配置
+    const cfgText = await page.evaluate(async (u) => { const r = await fetch(u, { credentials: "include" }); return r.ok ? await r.text() : "HTTP " + r.status; }, https(m[1]));
+    let cfg;
+    try { cfg = JSON.parse(cfgText); } catch { return "UP_FAIL 换配置没拿到 JSON（" + String(cfgText).slice(0, 40) + "）"; }
+    const ax = cfg.activex || {};
+    if (!ax.ServerUri) return "UP_FAIL 配置里没有 ServerUri";
+    return { ax, page };
+  }
+
+  let ax, page, fresh = false;
+  if (cached && cached.ServerUri) { ax = cached; page = await anyIntranetPage(); }
+  if (!page) {
+    const got = await clickAx();
+    if (typeof got === "string") return got;
+    ({ ax, page } = got); fresh = true;
+    await writeFile(CACHE, JSON.stringify(ax), "utf8");
+  }
+  if (MODE === "probe") return "UP_PROBE 拿到配置（" + (fresh ? "新点的" : "用缓存") + "；字段：" + Object.keys(ax).join(",") + "）";
 
   // ③ 三步上传——219：照 DSH 218 抓到的 EasyScan 真实报文原样拼（之前按反编译猜的外形服务器不认）：
   //   head name="EASYSCAN" version="3.3.3"，子元素顺序 action→sessionid→channel→param→managecom→usercode→netaccess→language→systemid，
@@ -151,7 +181,14 @@ async function main() {
   const attr = (text, k) => { const mm = text.match(new RegExp("\\b" + k + "=\"([^\"]*)\"", "i")); return mm ? mm[1] : ""; };
   const where = `（原文在 私有\\传情况说明\\${stamp}-*）`;
 
-  const p1 = await post("1-1009", ax.ServerUri, xmlOf("1009", batch()), false);
+  let p1 = await post("1-1009", ax.ServerUri, xmlOf("1009", batch()), false);
+  if (!p1.ok && !fresh) {   // 224：缓存的配置不认了 → 真点一次换新的再试
+    const got = await clickAx();
+    if (typeof got === "string") return got + "（缓存配置 1009 失败：" + p1.msg.slice(0, 40) + "）";
+    ({ ax, page } = got); fresh = true;
+    await writeFile(CACHE, JSON.stringify(ax), "utf8");
+    p1 = await post("1-1009", ax.ServerUri, xmlOf("1009", batch()), false);
+  }
   if (!p1.ok) return `UP_FAIL 1009 HTTP ${p1.status} code=${p1.code ?? "?"} message=${p1.msg.slice(0, 80)}${where}`;
   // 文件目录：第一步回的 filepath 优先；没回就照抓到的样子 /年/Easyscan/机构/年/月/日/
   const dir = attr(p1.text, "filepath") || `/${ymd.slice(0, 4)}/Easyscan/${ax.ManageCom}/${ymd.replace(/-/g, "/")}/`;
