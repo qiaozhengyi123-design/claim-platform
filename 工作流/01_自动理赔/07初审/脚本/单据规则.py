@@ -384,7 +384,7 @@ def _load_evidence():
     sub = Path("工作流") / "01_自动理赔" / "07初审" / "规则" / "重疾证据.json"
     cands = [here / "重疾证据.json", here.parent / "规则" / "重疾证据.json"]
     for base in [here, *list(here.parents)[:3]]:   # 238：跑在拷贝目录时往上找仓库
-        cands += [base / sub, *base.glob("*/" + sub.as_posix())]
+        cands += [base / sub, *(p for d in ("*/", "*/*/", "*/*/*/") for p in base.glob(d + sub.as_posix()))]   # 239：仓库可能三层深
     for f in cands:
         if f.is_file():
             return json.loads(f.read_text(encoding="utf-8")).get("证据关键词") or {}
