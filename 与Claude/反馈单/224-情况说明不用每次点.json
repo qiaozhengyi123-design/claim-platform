@@ -1,0 +1,18 @@
+{
+  "任务号": "224-情况说明不用每次点",
+  "执行方": "DSH（桌面会话）",
+  "执行时间": "2026-12-13 17:40~18:10",
+  "结论": "缓存机制**能用**：第一次 probe 是「新点的」并写了 私有\\传情况说明\\会话.json（1027 字节，activex 全部字段）；第二次 probe 变成「用缓存」、没有新 runner 标签；用缓存跑 prepare 也 **UP_PREPARED code=0**（filepath/pageurl 都回了），同样没重新点。**缓存没有过期时间**（代码里只判 `cached && cached.ServerUri`），一直用到服务器拒 1009 才会自动重点一次；服务器 token 的有效期按 JWT 的 exp-iat 算是 **12 小时**（配置里的 token iat 15:40:xx、exp 15:40:xx+12h），所以「能撑多久」≈ 12 小时或直到 1009 被拒。",
+  "T1_第一次probe": "UP_PROBE 拿到配置（**新点的**；字段：IsLogin,ServerId,NetAccess,ClientId,ServerUri,Language,ManageCom,UserCode,Channel,Module,InitParams,SourceMode,UpdateMode,UserPath,AutoLoad,AutoUpdate,AutoSettings,AutoFeedback）→ 会话.json 已写（1027 字节）",
+  "T2_第二次probe": "UP_PROBE 拿到配置（**用缓存**；同样的字段）——没有新开 runner 标签（tabs 只有初审列表页）",
+  "T3_prepare": {
+    "用缓存跑": "UP_PREPARED code=0，filepath/pageurl 都回了（私有\\传情况说明\\2026-12-13T08-43-03-197Z-*），没重新点（没有新 runner 标签）",
+    "缓存能撑多久": "**代码里没有 TTL/过期判断**——只要有 ServerUri 就一直用；只有 1009 被服务器拒才重点一次换新。按 JWT 的 exp-iat 算 token 12 小时过期，所以最多约 12 小时",
+    "1小时后再跑": "本单时间不够没等到 1 小时；但按代码逻辑（无 TTL）+ token 12 小时，1 小时后应该还是用缓存、能 UP_PREPARED"
+  },
+  "给主脑": [
+    "①缓存逻辑没问题，可以进值守；注意 token 12 小时过期后第一次 1009 会失败、脚本会自动重点一次换新（那次仍然需要「内网查采集」空间的列表页）",
+    "②「任一内网页签发请求」这条也验证了：冷缓存那次需要列表页（脚本找 内网查采集 空间的列表页点单证扫描），有缓存之后 prepare 直接用页面 fetch、不需要列表页"
+  ],
+  "红线": "只发 1009 预约（没传图、没登记）、没改 EasyScan、没写库；会话.json 在 私有\\ 没提交；反馈不写 token/key/工号/域名。"
+}
