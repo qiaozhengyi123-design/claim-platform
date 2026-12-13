@@ -217,6 +217,9 @@ def page_record(index, cat, lines, score, layout=None):
         rec["医院"] = 单据规则.hospital(text)   # 病历也要有医院名，才能和发票对上
     if kind in 单据规则.RECORD_TYPES:
         rec["事故经过"] = 单据规则.accident_cause(text)
+        dx = 单据规则.diagnosis(text)
+        if dx:
+            rec["诊断"] = dx   # 233：重疾按病种查材料
     if kind == "户口本":
         rec["孙辈"] = 单据规则.grandchild_on_hukou(text)
     elif "户主" in text and 单据规则.grandchild_on_hukou(text):

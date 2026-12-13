@@ -377,6 +377,23 @@ def accident_cause(text):
     return ""
 
 
+def diagnosis(text):
+    """233：病历里的诊断（出院诊断 > 主要诊断 > 入院诊断 > 诊断），取标签后面一段（去掉序号），给重疾按病种查材料用。"""
+    lines = [l.strip() for l in str(text or "").splitlines()]
+    for label in ("出院诊断", "主要诊断", "入院诊断", "临床诊断", "诊断"):
+        for i, l in enumerate(lines):
+            m = re.search(label + r"\s*[:：]?\s*(.*)", l)
+            if not m:
+                continue
+            body = m.group(1).strip()
+            if len(body) < 2 and i + 1 < len(lines):   # 标签单独一行，诊断在下一行
+                body = lines[i + 1]
+            body = re.sub(r"^[0-9一二三四五六七八九十]+[\.、．]\s*", "", body)
+            if len(body) >= 2 and not body.startswith(("证明", "书")):
+                return body[:60]
+    return ""
+
+
 def grandchild_on_hukou(text):
     """户口本被保人页写的是孙子/孙女/外孙这一辈：按理要出生证明，实际补情况说明。"""
     s = _flat(text)
@@ -403,6 +420,9 @@ def selftest():
     no_title = "某某\n现金支付：50.00\n个人账户支付：0\n医保统筹基金支付：80.00"
     settle = "门诊费用结算单\n先行自付：12.00\n个人支付总额：300.00"
     checks = [
+        ("233：出院诊断取标签后面", diagnosis("出院诊断：1.冠心病 急性前壁心肌梗死") == "冠心病 急性前壁心肌梗死"),
+        ("233：标签单独一行取下一行", diagnosis("入院诊断\n肺恶性肿瘤") == "肺恶性肿瘤"),
+        ("233：诊断证明书标题不当诊断", diagnosis("诊断证明书") == ""),
         ("发票：错字标签也能抠金额", invoice_amounts(invoice) == {"现金支付": 300.0, "个人账户支付": 0.0, "统筹支付": 700.0, "自费": 0.0, "按比例自付": 120.5}),
         ("发票：号码、小写合计、医院", invoice_fields(invoice).get("发票号码") == "0012345678" and invoice_fields(invoice).get("金额合计") == 1000.0 and invoice_fields(invoice).get("医院") == "某县人民医院"),
         ("标题扫糊的发票靠字段认", classify(no_title) == "发票"),
