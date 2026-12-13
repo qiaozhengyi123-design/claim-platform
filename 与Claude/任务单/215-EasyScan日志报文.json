@@ -1,0 +1,33 @@
+{
+  "任务号": "215",
+  "下发方": "Claude",
+  "执行方": "DSH",
+  "目标": "214 查到一个现成的线索：解出来的常量里 4876 = 「SendMessage: xml=」，是日志前缀——EasyScan 发报文时会把报文原文写进它自己的日志。用户以前用 EasyScan 传过影像，日志里很可能就躺着真实的 UploadPrepared/UploadFiles/UploadIndex 原文。先翻日志，比破解反调试省事得多。",
+  "先做": "git pull --rebase。只读日志；不改 EasyScan、不写它的库、不发请求；不发飞书、不往台账写。日志里有 token/工号/立案号/客户信息：只在本机看。",
+  "步骤": [
+    {
+      "编号": "T1",
+      "名称": "翻日志",
+      "做法": "在 C:\\easyscanSinosoft\\EasyScan 5.0\\ 下所有日志目录（Data\\ESLogs、Data\\LSLogs、Data\\Logs、Logs、LiveRunner 等，含子目录，各种扩展名）里搜：SendMessage、xml=、IndexXML、<data、1009、1008、1010、UploadPrepared、uploadbatch。列出命中的文件名、命中行数、最早最晚日期。",
+      "产出": "命中情况"
+    },
+    {
+      "编号": "T2",
+      "名称": "取一份完整样例",
+      "做法": "有命中就各取一条完整的 1009/1008/1010 请求原文（含外层包装、head 全部节点、body 结构），把真实值全部换成占位（token→TOKEN、工号→USER、立案号→LA0000000000000000TEST、机构可留 864103、文件路径/URL 里的域名→XXX、uuid→UUID），贴进反馈。也贴对应的服务器返回（同样打码）。",
+      "产出": "三条请求 + 返回的打码原文"
+    },
+    {
+      "编号": "T3",
+      "名称": "没有就看开关",
+      "做法": "日志里没有报文：看配置（Support\\*.config、Data 下 ini/xml）里有没有日志级别/调试开关（LogLevel、Debug、Trace 之类）能让它写报文；只报开关在哪、现在是什么值，先别改。",
+      "产出": "日志开关"
+    },
+    {
+      "编号": "T4",
+      "名称": "写结果并推",
+      "做法": "写 与Claude\\反馈单\\215-EasyScan日志报文.json；当前状态.md 加一行；commit + push；确认没提交 私有\\ 和日志原文件。",
+      "产出": "反馈单 215"
+    }
+  ]
+}
