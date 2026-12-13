@@ -2,6 +2,11 @@
 """07 初审材料规则自测（用户口径 2026-11-30：只做医疗）。全部虚构数据。"""
 import sys
 from pathlib import Path
+for _s in (sys.stdout, sys.stderr):   # 223：Windows GBK 控制台打 ✓ 会崩
+    try:
+        _s.reconfigure(encoding="utf-8")
+    except Exception:
+        pass
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import 规则引擎 as E
 

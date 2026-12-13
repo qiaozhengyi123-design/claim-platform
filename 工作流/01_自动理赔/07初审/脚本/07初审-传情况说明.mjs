@@ -65,7 +65,18 @@ async function main() {
       const hit = tabs.find((x) => /minshenglife/.test(String(x.url)) && /firstApprove|home/i.test(String(x.url)) && !/Detail|imageQuery/i.test(String(x.url)));
       if (hit) { task = t; page = hit.label ? t.page(hit.label) : await t.adopt(hit.page); break; }
     }
-    if (!page) return "UP_FAIL 找不到初审列表页（开一个「内网查采集」空间的初审列表页）";
+    if (!page) {
+      // 225：值守时可能没有人工开的列表页（DSH 223 T4）→ 自己建/复用「内网查采集」空间开列表页（213 查明点不出是没用真点，不是空间问题）
+      try {
+        task = await taskSpace("内网查采集");
+        const tabs = await task.tabs();
+        page = tabs.length ? (tabs[0].label ? task.page(tabs[0].label) : await task.adopt(tabs[0].page)) : await task.newPage();
+        await page.goto("https://core.minshenglife.com/doradoClaim/claimCase/caseAccepting/firstApprove", { timeout: 90000 }).catch(() => {});
+        await page.waitForLoadState({ timeout: 30000 }).catch(() => {});
+        await page.waitForTimeout(2500);
+      } catch { page = null; }
+    }
+    if (!page) return "UP_FAIL 找不到也开不了初审列表页";
 
     // ① 先关掉旧的 runner 标签（免得读到用过的 key），再点「单证扫描」，从标签列表里抓新开的 runner:// 标签
     const runnerTabs = async () => (await task.tabs()).filter((x) => String(x.url).startsWith("runner:"));
