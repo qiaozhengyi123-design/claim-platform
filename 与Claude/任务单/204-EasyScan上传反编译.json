@@ -1,0 +1,39 @@
+{
+  "任务号": "204",
+  "下发方": "Claude",
+  "执行方": "DSH",
+  "目标": "用户 12-13 同意反编译 EasyScan 的上传部分，目的只有一个：弄清它怎么把一张图传进某个立案号的影像，好写脚本自动传情况说明。反编译结果只放本机 保单层与理赔层信息对比\\私有\\反编译\\（不进仓库、不贴进反馈原文）；反馈里只写流程和字段名，不抄厂家代码。",
+  "先做": "git pull --rebase。这单不上传任何东西、不改 EasyScan 设置、不写它的数据库；不发飞书、不往台账写。",
+  "步骤": [
+    {
+      "编号": "T1",
+      "名称": "装反编译工具",
+      "做法": "用 GitHub 上的开源 ILSpy：有 dotnet 就 dotnet tool install -g ilspycmd；没有就下 ILSpy 的 Release 压缩包（icsharpcode/ILSpy，选带 ilspycmd 或 ILSpy 的 Windows 包）解压到 私有\\工具\\。",
+      "产出": "用的哪个、版本"
+    },
+    {
+      "编号": "T2",
+      "名称": "反编译",
+      "做法": "把 C:\\easyscanSinosoft\\EasyScan 5.0\\ 下的 EasyScan.Main.dll、LiveServer.exe、LiveRunner.exe，以及名字带 EasyKit 的 dll 反编译成 C# 工程，输出到 私有\\反编译\\<文件名>\\。",
+      "产出": "出了几个工程"
+    },
+    {
+      "编号": "T3",
+      "名称": "顺着上传找",
+      "做法": "从 UploadAll / btnUploadAll_Click 开始往下跟：UploadService → UploadPacker → RealUploadProxy / MessageUploadProxy → 真正发网络请求的那行。弄清：①谁在传——界面进程自己传，还是交给 LiveServer 后台传（LV_UploadBatch 这类表是不是 LiveServer 的上传队列，界面只是往队列里塞一条）；②请求发到哪：地址从哪来（配置/runner 链接里的 openEasyScanContainer?key=…/服务器下发），路径长什么样（路径可写，key/token 值不写）；③发什么：HTTP 方法、Content-Type、是 multipart 还是打成 zip/xml 再传；包里有哪些字段（立案号、业务类型 LP2、单证细类 CA00206、机构、页号、文件名、MD5…——只写字段名和含义）；④怎么认证：带的是浏览器 cookie、ioa-local:27800 换来的 token、还是签名；token 从哪取、多久过期；⑤成功/失败怎么判断（返回字段名）。",
+      "产出": "上传流程说明"
+    },
+    {
+      "编号": "T4",
+      "名称": "本地队列",
+      "做法": "如果是 LiveServer 从队列里取了再传：看 LiveServer.fdb 里队列相关的表名和字段名（只读：用反编译出的 DAO 类就能看出表结构，不用连库），一条待上传记录要填哪些字段、图片文件放哪（LSCaches？）。",
+      "产出": "队列表结构"
+    },
+    {
+      "编号": "T5",
+      "名称": "写结果并推",
+      "做法": "写 与Claude\\反馈单\\204-EasyScan上传反编译.json：T3/T4 的结论 + 你判断最可行的自动上传方式（a 直接发 HTTP 请求 / b 往 LiveServer 队列塞一条让它自己传 / c 别的）和各自要解决的难点。只写流程、路径、字段名、类名方法名，可以写几行伪代码说明顺序，不贴厂家源码原文，不写任何 key/token/账号/立案号。当前状态.md 加一行；commit + push。确认 git status 里没有 私有\\ 下的文件。",
+      "产出": "反馈单 204"
+    }
+  ]
+}
