@@ -171,6 +171,18 @@ def _upside_votes(engine, img, cv2, np):
     crops = [c for _, c in sorted(crops, key=lambda t: -t[0])[:8] if c.size]
     if len(crops) < 2:
         return False
+    # 242：方向分类模型逐行投票——判成 180° 的占六成以上就是倒着的（DSH 242 用这法找出 0591/0606/0636 的 7 张，正着的页没误报）；
+    # 原来只比「正着认/倒过来认」的分数，倒着的字也常认得分不低，这 7 张漏了
+    try:
+        votes = 0
+        for c in crops:
+            cr = engine(c, use_det=False, use_cls=True, use_rec=False)
+            lab = (getattr(cr, "cls_res", None) or [("0", 0)])[0][0]
+            votes += str(lab) == "180"
+        if votes >= 0.6 * len(crops):
+            return True
+    except Exception:
+        pass
     a = b = 0.0
     for c in crops:
         r1 = engine(c, use_det=False, use_cls=False, use_rec=True)
