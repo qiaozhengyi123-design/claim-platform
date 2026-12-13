@@ -1,12 +1,11 @@
 /**
  * 07初审-传情况说明.mjs（211/212）
  * 用户 2026-12-12 授权：缺关系证明时生成的情况说明，自动传进该案影像（不用打开 EasyScan）。
- * 协议（DSH 204~211 反编译 EasyScan 得到）：
- *   ① 列表页左侧菜单「理赔处理 → 单证扫描」→ 页面 window.open(runner://…$<openEasyScanContainer?key=easyScan/uuid>!;)（一次性 key，不分案件）
+ * 协议（DSH 204~211 反编译 + 218 用户手传一次抓到的真实报文）：
+ *   ① 列表页左侧菜单「理赔处理 → 单证扫描」（要 page.click 真点）→ 浏览器新开 runner://…$<openEasyScanContainer?key=easyScan/uuid>!; 标签（一次性 key，不分案件）
  *   ② GET openEasyScanContainer?key= → JSON：activex.ServerUri（…/easyscan/init?token=JWT）、ManageCom、UserCode、Channel、Language…
- *   ③ POST ServerUri，multipart/form-data：字段 IndexXML = <data><head name=…>…</head><body>…</body></data>，文件字段 Page
- *      三步：UploadPrepared（拿 fileurl）→ UploadFiles（传图到 fileurl.pageurl）→ UploadIndex（登记）；返回 <result code="≥0 成功">
- *   WebDoc.pages 是 [XmlArray]：<pages><WebPage …/></pages>（212，DSH 211 对出来的）
+ *   ③ multipart/form-data，字段 IndexXML = <?xml…?><data><head name="EASYSCAN" version="3.3.3"><action>码</action><sessionid>新 hex</sessionid>…</head><body>…</body></data>
+ *      1009 准备（发 ServerUri）→ 1008 传图（发 /easyscan/uploads，加 Page 文件）→ 1010 登记（发 ServerUri）；返回 <result code="≥0 成功">
  * 每步的请求和服务器原文都存 私有\传情况说明\（不进仓库）。
  *
  * 读请求：保单层与理赔层信息对比\_请求-传情况说明.json
@@ -24,28 +23,9 @@ const PRIV = BASE + "/私有/传情况说明";
 let req = {};
 try { req = JSON.parse(await readFile(BASE + "/_请求-传情况说明.json", "utf8")); } catch { /* 没请求 */ }
 const WANT = String(req.case_no || "").trim();
-const MODE = ["prepare", "full", "matrix"].includes(req.mode) ? req.mode : "probe";
-// 216：报文外形还没定（服务器回「报文格式有误或头部信息不完整」）。外形做成可选，matrix 模式挨个试 UploadPrepared（只预约、不传图）
-const SHAPE = Object.assign({ root: "data", name: "UploadPrepared", action: "UploadPrepared", decl: true }, req.shape || {});
-const STEP = { UploadPrepared: "1009", UploadFiles: "1008", UploadIndex: "1010" };   // 214：WXConsts 里的 action 码
+const MODE = ["prepare", "full"].includes(req.mode) ? req.mode : "probe";   // 219：matrix 试探已完成使命，去掉
 const DOC = { busstype: "LP2", subtype: "CA00206" };   // LP2-理赔业务-补充资料；CA00206-补充资料-能证明事故性质的其他材料（用户 12-11 教的）
-
 const esc = (s) => String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
-const now = () => new Date(Date.now() + 8 * 3600e3).toISOString().slice(0, 19).replace("T", " ");
-
-function head(step, ax, shape = SHAPE) {
-  const pick = (v) => (v === "code" ? STEP[step] : v === "step" ? step : v === "lower" ? step.toLowerCase() : v === "UploadPrepared" ? step : v);
-  return `<head name="${esc(pick(shape.name))}" version="1.0"><action>${esc(pick(shape.action))}</action><param></param><systemid>${esc(ax.SystemId)}</systemid><sessionid></sessionid>` +
-    `<managecom>${esc(ax.ManageCom)}</managecom><usercode>${esc(ax.UserCode)}</usercode><channel>${esc(ax.Channel)}</channel>` +
-    `<netaccess>${esc(ax.NetAccess)}</netaccess><language>${esc(ax.Language)}</language></head>`;
-}
-function batchXml(ax, ids, pageName, suffix, up = {}) {
-  const t = now();
-  const extra = ["pageurl", "filepath", "filekey"].filter((k) => up[k]).map((k) => ` ${k}="${esc(up[k])}"`).join("");
-  const page = `<pages><WebPage uniqueid="${ids.page}" pagecode="1" pagename="${esc(pageName)}" pagesuffix="${esc(suffix)}"${extra} scanuser="${esc(ax.UserCode)}" scancom="${esc(ax.ManageCom)}" scandate="${t}" createdate="${t}" updatedate="${t}" /></pages>`;
-  const doc = `<doc uniqueid="${ids.doc}" doccode="${esc(WANT)}" busstype="${DOC.busstype}" subtype="${DOC.subtype}" pagecount="1" scanuser="${esc(ax.UserCode)}" managecom="${esc(ax.ManageCom)}" scancom="${esc(ax.ManageCom)}" caseno="${esc(WANT)}" scandate="${t}" createdate="${t}" updatedate="${t}">${page}</doc>`;
-  return `<uploadbatch uniqueid="${ids.batch}"><group caseno="${esc(WANT)}">${doc}</group></uploadbatch>`;
-}
 
 async function main() {
   if (!WANT) return "UP_FAIL 没给立案号";
@@ -121,27 +101,47 @@ async function main() {
   if (!ax.ServerUri) return "UP_FAIL 配置里没有 ServerUri";
   if (MODE === "probe") return "UP_PROBE 拿到配置（字段：" + Object.keys(ax).join(",") + "）";
 
-  // ③ 三步上传
-  const ids = { batch: randomUUID(), doc: randomUUID(), page: randomUUID() };
-  const name = file.split(/[\\/]/).pop();
-  const suffix = (name.match(/\.[^.]+$/) || [".jpg"])[0];
-  const pageName = SHAPE.ascii ? "qingkuangshuoming" : name.replace(/\.[^.]+$/, "");
+  // ③ 三步上传——219：照 DSH 218 抓到的 EasyScan 真实报文原样拼（之前按反编译猜的外形服务器不认）：
+  //   head name="EASYSCAN" version="3.3.3"，子元素顺序 action→sessionid→channel→param→managecom→usercode→netaccess→language→systemid，
+  //   sessionid 每个请求一个新的 32 位 hex；页元素是 <page>（小写）带 <markxml/><content/><remark/>；pagename/pagefile 用 32 位 hex；
+  //   1009/1010 发 ServerUri（/easyscan/init?token=），1008 发 /easyscan/uploads；multipart 手拼：name="IndexXML"; 带分号，
+  //   文件 part name="Page";filename=…，application/octet-stream
+  const hex = () => randomUUID().replace(/-/g, "");
+  const ids = { batch: hex(), doc: hex(), page: hex() };
+  const pageKey = hex();
+  const suffix = ((file.split(/[\\/]/).pop() || "").match(/\.[^.]+$/) || [".jpg"])[0].toLowerCase();
+  const pageFile = pageKey + suffix;
   const stamp = new Date().toISOString().replace(/[:.]/g, "-");
-  const save = (tag, text) => writeFile(`${PRIV}/${stamp}-${tag}.txt`, String(text).split(String(ax.UserCode || "\u0000")).join("XXX"), "utf8");
+  const save = (tag, text) => writeFile(`${PRIV}/${stamp}-${tag}.txt`, String(text).split(String(ax.UserCode || "\u0000")).join("USER"), "utf8");
+  const d8 = new Date(Date.now() + 8 * 3600e3);
+  const ymd = d8.toISOString().slice(0, 10);
+  const t0 = d8.toISOString().slice(0, 19).replace("T", " ");
+  const tms = d8.toISOString().slice(0, 23).replace("T", " ");
+  const headX = (action) => `<head name="EASYSCAN" version="3.3.3"><action>${action}</action><sessionid>${hex()}</sessionid><channel>${esc(ax.Channel || "1")}</channel><param /><managecom>${esc(ax.ManageCom)}</managecom><usercode>${esc(ax.UserCode)}</usercode><netaccess /><language>${esc(ax.Language || "zh-CHS")}</language><systemid /></head>`;
+  const batch = (pg = {}) => {
+    const page = `<page uniqueid="${ids.page}" pagecode="1" pageurl="${esc(pg.pageurl || "")}" filepath="${esc(pg.filepath || "")}" pagename="${pageKey}" pagesuffix="${suffix}" scanuser="${esc(ax.UserCode)}" scandate="${t0}" pageflag="0" format="" pagefile="${pageFile}" pagetext="" filekey="${esc(pg.filekey || "")}" boxno=""><markxml /><content /><remark /></page>`;
+    const doc = `<doc doccode="${esc(WANT)}" caseno="${esc(WANT)}" busstype="${DOC.busstype}" subtype="${DOC.subtype}" pagecount="1" scanuser="${esc(ax.UserCode)}" scancom="${esc(ax.ManageCom)}" managecom="${esc(ax.ManageCom)}" scandate="${t0}" uniqueid="${ids.doc}" createdate="${tms}" updatedate="${tms}" boxno="" docversion="0" printcode="" scanorder="1" docsource="" permission="" extradata="" prop1="" prop2="" prop3=""><props /><pages>${page}</pages></doc>`;
+    return `<uploadbatch uniqueid="${ids.batch}"><group caseno="${esc(WANT)}">${doc}</group></uploadbatch>`;
+  };
+  const xmlOf = (action, body) => `<?xml version="1.0" encoding="utf-8"?><data>${headX(action)}<body>${body}</body></data>`;
+  const origin = new URL(https(ax.ServerUri)).origin;
   async function post(step, url, xml, withFile) {
     const res = await page.evaluate(async ({ u, xml, b64, fname }) => {
-      const fd = new FormData();
-      fd.append("IndexXML", xml);
+      const B = "-----------------------" + Math.random().toString(16).slice(2, 14);
+      const enc = new TextEncoder();
+      const parts = [enc.encode(`--${B}\r\nContent-Disposition: form-data; name="IndexXML";\r\n\r\n${xml}\r\n`)];
       if (b64) {
-        const bin = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
-        fd.append("Page", new Blob([bin], { type: "image/jpeg" }), fname);
+        parts.push(enc.encode(`--${B}\r\nContent-Disposition: form-data; name="Page";filename="${fname}"\r\nContent-Type: application/octet-stream\r\n\r\n`));
+        parts.push(Uint8Array.from(atob(b64), (c) => c.charCodeAt(0)));
+        parts.push(enc.encode("\r\n"));
       }
-      const r = await fetch(u, { method: "POST", body: fd, credentials: "include" });
+      parts.push(enc.encode(`--${B}--\r\n`));
+      const r = await fetch(u, { method: "POST", body: new Blob(parts), headers: { "Content-Type": "multipart/form-data; boundary=" + B }, credentials: "include" });
       const buf = await r.arrayBuffer();
       let text = new TextDecoder("utf-8").decode(buf);
-      if (/\uFFFD/.test(text)) { try { text = new TextDecoder("gbk").decode(buf); } catch { /* 浏览器不认 gbk 就算了 */ } }   // 217：中文报错乱码时按 GBK 再解一次
+      if (/�/.test(text)) { try { text = new TextDecoder("gbk").decode(buf); } catch { /* 不认 gbk 就算了 */ } }
       return { status: r.status, text };
-    }, { u: https(url), xml, b64: withFile ? bytes.toString("base64") : "", fname: name });
+    }, { u: https(url), xml, b64: withFile ? bytes.toString("base64") : "", fname: pageFile });
     await save(step + "-请求", xml);
     await save(step + "-返回", `HTTP ${res.status}\n${res.text}`);
     const code = (String(res.text).match(/<result[^>]*\bcode="(-?\d+)"/) || [])[1];
@@ -151,53 +151,20 @@ async function main() {
   const attr = (text, k) => { const mm = text.match(new RegExp("\\b" + k + "=\"([^\"]*)\"", "i")); return mm ? mm[1] : ""; };
   const where = `（原文在 私有\\传情况说明\\${stamp}-*）`;
 
-  // 外形：root = data（<data>…</data>）| IndexXML（<IndexXML><head/><body/></IndexXML>）| IndexXML+data（<IndexXML><data>…</data></IndexXML>）
-  const wrap = (step, body, shape = SHAPE) => {
-    const decl = shape.decl ? '<?xml version="1.0" encoding="UTF-8"?>' : "";
-    const inner = head(step, ax, shape) + "<body>" + body + "</body>";
-    if (shape.root === "IndexXML") return `${decl}<IndexXML>${inner}</IndexXML>`;
-    if (shape.root === "IndexXML+data") return `<IndexXML>${decl}<data>${inner}</data></IndexXML>`;
-    return `${decl}<data>${inner}</data>`;
-  };
-  if (MODE === "matrix") {
-    const tries = [];
-    // 217：DSH 216 实测——服务器自己回的就是 <IndexXML><?xml …?><data>…</data></IndexXML>（声明夹在里面，不是标准 XML），
-    // 照这个外形发的 5 条（11-15）过了「报文格式有误」那关，换成另一个错（中文被服务器打成 ??????）——多半是中文页名/编码。
-    // 默认就试这个外形 × 页名英文/中文 × name/action；也可以在请求里给 "tries":[{…}] 自己列
-    if (Array.isArray(req.tries) && req.tries.length) tries.push(...req.tries);
-    else for (const ascii of [true, false]) for (const nm of [["code", "code"], ["step", "step"], ["step", "code"], ["", "code"]])
-      tries.push({ root: "IndexXML+data", name: nm[0], action: nm[1], decl: true, ascii });
-    const lines = [];
-    for (let i = 0; i < tries.length; i++) {
-      const sh = tries[i];
-      const sh2 = Object.assign({}, SHAPE, sh);
-      const pn = sh2.ascii ? "qingkuangshuoming" : pageName;
-      const r = await post(`m${String(i + 1).padStart(2, "0")}-${sh2.root}-${sh2.name || "空"}-${sh2.action}${sh2.ascii ? "-英文名" : ""}`, ax.ServerUri, wrap("UploadPrepared", batchXml(ax, ids, pn, suffix), sh2), false);
-      lines.push(`${i + 1}. root=${sh2.root} name=${sh2.name || "空"} action=${sh2.action} 页名=${sh2.ascii ? "英文" : "中文"} → HTTP ${r.status} code=${r.code ?? "?"} ${r.msg.replace(/\s+/g, " ").slice(0, 50)}`);
-      if (r.ok) { lines.push("↑ 这个外形服务器收了"); break; }
-    }
-    await save("matrix-汇总", lines.join("\n"));
-    return "UP_MATRIX\n" + lines.join("\n");
-  }
-  const prepXml = wrap("UploadPrepared", batchXml(ax, ids, pageName, suffix));
-  const p1 = await post("1-UploadPrepared", ax.ServerUri, prepXml, false);
-  if (!p1.ok) return `UP_FAIL UploadPrepared HTTP ${p1.status} code=${p1.code ?? "?"} message=${p1.msg.slice(0, 80)}${where}`;
-  const fileurl = { pageurl: attr(p1.text, "pageurl"), filepath: attr(p1.text, "filepath") };
-  if (MODE === "prepare") return `UP_PREPARED code=${p1.code} 有pageurl=${!!fileurl.pageurl} 有filepath=${!!fileurl.filepath}${where}`;
-  if (!fileurl.pageurl) return "UP_FAIL UploadPrepared 成功但没给 fileurl.pageurl" + where;
+  const p1 = await post("1-1009", ax.ServerUri, xmlOf("1009", batch()), false);
+  if (!p1.ok) return `UP_FAIL 1009 HTTP ${p1.status} code=${p1.code ?? "?"} message=${p1.msg.slice(0, 80)}${where}`;
+  // 文件目录：第一步回的 filepath 优先；没回就照抓到的样子 /年/Easyscan/机构/年/月/日/
+  const dir = attr(p1.text, "filepath") || `/${ymd.slice(0, 4)}/Easyscan/${ax.ManageCom}/${ymd.replace(/-/g, "/")}/`;
+  if (MODE === "prepare") return `UP_PREPARED code=${p1.code} 回了filepath=${!!attr(p1.text, "filepath")} 回了pageurl=${!!attr(p1.text, "pageurl")}${where}`;
 
-  // UploadFiles：IndexXML 里 <files filepath=…><file fieldname="Page" …/></files>，图片作为 Page 文件字段
-  const filesXml = wrap("UploadFiles", `<files filepath="${esc(fileurl.filepath)}"><file fieldname="Page" sourcepath="${esc(name)}" filename="${esc(name)}" /></files>`);
-  const pageUrl = /^https?:/.test(fileurl.pageurl) ? fileurl.pageurl : new URL(fileurl.pageurl, ax.ServerUri).toString();
-  const p2 = await post("2-UploadFiles", pageUrl, filesXml, true);
-  if (!p2.ok) return `UP_FAIL UploadFiles HTTP ${p2.status} code=${p2.code ?? "?"} message=${p2.msg.slice(0, 80)}${where}`;
+  const p2 = await post("2-1008", origin + "/easyscan/uploads", xmlOf("1008", `<files filepath="${esc(dir)}"><file filename="${pageFile}" /></files>`), true);
+  if (!p2.ok) return `UP_FAIL 1008 HTTP ${p2.status} code=${p2.code ?? "?"} message=${p2.msg.slice(0, 80)}${where}`;
 
-  // UploadIndex：结构同 UploadPrepared，页上带上传后服务器回的 pageurl/filepath/filekey（回了就带）
-  const up = { pageurl: attr(p2.text, "pageurl") || fileurl.pageurl, filepath: attr(p2.text, "filepath") || fileurl.filepath, filekey: attr(p2.text, "filekey") };
-  const idxXml = wrap("UploadIndex", batchXml(ax, ids, pageName, suffix, up));
-  const p3 = await post("3-UploadIndex", ax.ServerUri, idxXml, false);
-  if (!p3.ok) return `UP_FAIL UploadIndex HTTP ${p3.status} code=${p3.code ?? "?"} message=${p3.msg.slice(0, 80)}${where}`;
-  return `UP_OK 三步都成功，去内网影像查询核对${where}`;
+  // 1010：结构同 1009，页上带上传后的地址（回包给了就用回包的）
+  const pg = { filepath: attr(p2.text, "filepath") || dir, pageurl: attr(p2.text, "pageurl") || attr(p1.text, "pageurl") || "", filekey: attr(p2.text, "filekey") || "" };
+  const p3 = await post("3-1010", ax.ServerUri, xmlOf("1010", batch(pg)), false);
+  if (!p3.ok) return `UP_FAIL 1010 HTTP ${p3.status} code=${p3.code ?? "?"} message=${p3.msg.slice(0, 80)}${where}`;
+  return `UP_OK 1009/1008/1010 都成功，去内网影像查询核对${where}`;
 }
 
 let out = "";
