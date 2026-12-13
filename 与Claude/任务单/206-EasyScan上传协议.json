@@ -1,0 +1,33 @@
+{
+  "任务号": "206",
+  "下发方": "Claude",
+  "执行方": "DSH",
+  "目标": "205 两条路都卡在本机没 .NET。换一条不用装任何东西的路：Windows 自带 PowerShell 5.1 跑的就是 .NET Framework 4.x，ILSpy 的内核 ICSharpCode.Decompiler 是 netstandard2.0 的库，直接在 PowerShell 里加载就能反编译。主脑写了 工具\\反编译\\反编译类型.ps1。只需要从 NuGet 下几个 dll（几 MB，不走 GitHub）。",
+  "先做": "git pull --rebase。反编译结果只放 私有\\反编译\\；不上传、不改 EasyScan 设置、不写它的库、不装任何软件；不发飞书、不往台账写。",
+  "步骤": [
+    {
+      "编号": "T1",
+      "名称": "下库",
+      "做法": "下这几个 .nupkg（就是 zip，改后缀解压），把里面 lib\\netstandard2.0\\（没有就 lib\\net462\\ 或 lib\\net461\\）的 dll 都放进 私有\\工具\\decompiler\\：ICSharpCode.Decompiler 8.2.0.7535、System.Reflection.Metadata 6.0.1、System.Collections.Immutable 6.0.0、System.Memory 4.5.5、System.Runtime.CompilerServices.Unsafe 6.0.0、System.Buffers 4.5.1、System.Numerics.Vectors 4.5.0。地址格式 https://www.nuget.org/api/v2/package/<包名>/<版本>；慢的话用华为镜像 https://repo.huaweicloud.com/repository/nuget/v3-flatcontainer/<包名小写>/<版本>/<包名小写>.<版本>.nupkg。",
+      "产出": "下全没有"
+    },
+    {
+      "编号": "T2",
+      "名称": "反编译关键类",
+      "做法": "powershell -ExecutionPolicy Bypass -File 工具\\反编译\\反编译类型.ps1 -Lib 私有\\工具\\decompiler -Dll \"C:\\easyscanSinosoft\\EasyScan 5.0\\EasyScan.Main.dll\" -Out 私有\\反编译\\Main -Match \"Upload|IssueDoc|DocMain|DocPage|Http|Web|Login|Token|Auth|Sign|Proxy|Batch\"。LiveServer.exe 同样跑一遍（-Out 私有\\反编译\\LiveServer）。报错把错误原文贴给主脑（多半是依赖 dll 版本），别自己去装 .NET。",
+      "产出": "出了几个类"
+    },
+    {
+      "编号": "T3",
+      "名称": "看懂协议",
+      "做法": "读反编译出的代码，回答 204 的五问：①谁在传（界面直传，还是 INSERT 进 LV_UploadBatch 让 LiveServer 传；SQL 里的表名列名）；②发到哪（URL 怎么拼，路径可写、域名写 XXX；runner 链接里的 key 怎么用）；③发什么（HTTP 方法、Content-Type、multipart 的 name/XML 节点/JSON 字段名、是否先 zip/加密；立案号、业务类型、单证细类、机构、页号、文件名、MD5 各放哪个字段）；④认证（请求头名、cookie 名、token 从哪个调用拿、ioa-local:27800 调的什么、多久过期）；⑤成功怎么判（返回的哪个字段）。",
+      "产出": "协议说明"
+    },
+    {
+      "编号": "T4",
+      "名称": "写结果并推",
+      "做法": "写 与Claude\\反馈单\\206-EasyScan上传协议.json：五问结论 + 调用顺序伪代码 + 你判断最可行的自动上传方式和难点；不贴大段源码原文，不写 key/token/账号/立案号/域名。当前状态.md 加一行；commit + push；确认没提交 私有\\ 任何文件。",
+      "产出": "反馈单 206"
+    }
+  ]
+}
