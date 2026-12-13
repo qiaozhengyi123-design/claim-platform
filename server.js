@@ -9546,6 +9546,61 @@ function chushenCaseDirs() {
     return { caseNo: d.name.slice(3), dir, file, mtime };
   }).filter(Boolean).sort((a, b) => String(b.caseNo).localeCompare(String(a.caseNo)));  // 2026-12-03 用户要求：按立案号从大到小排，批阅时好找
 }
+// 229：影像标号（用户 12-13）：不按 1、2、3 标，按「发票1、发票2、费用清单1-1、费用清单2-1、费用清单2-2」——
+// 费用清单跟着它对应的发票编号：先按金额对（清单合计 ≈ 某张发票，或 ≈ 几张发票加起来＝汇总清单，标「费用清单1~5-1」），
+// 对不上就跟前面最近的那张发票；同一张发票的清单页接着往下数。其他类型按「类型+序号」。
+function labelImages(images) {
+  const tol = (v) => Math.max(0.5, v * 0.005);
+  const invs = [];
+  const count = {};
+  for (const im of images) {
+    if (im.type === '发票') {
+      invs.push({ no: invs.length + 1, amt: Number(im._rec && im._rec.金额合计) || 0, at: im.n });
+      im.label = '发票' + invs.length;
+    }
+  }
+  const nameOf = (nos) => (nos.length > 1 ? (nos.every((x, i) => i === 0 || x === nos[i - 1] + 1) ? nos[0] + '~' + nos[nos.length - 1] : nos.join('、')) : String(nos[0]));
+  const byAmount = (totals) => {
+    for (const t of totals) {
+      const one = invs.find((v) => v.amt && Math.abs(v.amt - t) <= tol(t));
+      if (one) return [one.no];
+    }
+    for (const t of totals) {   // 汇总清单：连着的几张发票加起来
+      for (let i = 0; i < invs.length; i++) {
+        let sum = 0;
+        for (let j = i; j < invs.length; j++) {
+          sum += invs[j].amt || 0;
+          if (j > i && Math.abs(sum - t) <= tol(t)) return invs.slice(i, j + 1).map((v) => v.no);
+        }
+      }
+    }
+    return null;
+  };
+  let cur = null;   // 当前这份清单挂在哪（续页沿用）
+  const perKey = {};
+  for (const im of images) {
+    if (im.type === '发票') { cur = null; continue; }
+    if (im.type !== '费用清单') {
+      cur = null;
+      count[im.type] = (count[im.type] || 0) + 1;
+      im.label = im.type + count[im.type];
+      continue;
+    }
+    const rec = im._rec || {};
+    const m = /第(\d+)页/.exec(String(rec.页码 || ''));
+    const cont = cur && ((m && Number(m[1]) >= 2) || rec.续页);
+    if (!cont) {
+      const totals = (rec.清单合计 || []).map(Number).filter((x) => x > 0);
+      const hit = totals.length ? byAmount(totals) : null;
+      const before = [...invs].reverse().find((v) => v.at < im.n) || invs[0];
+      cur = hit ? nameOf(hit) : (before ? String(before.no) : '');
+    }
+    perKey[cur] = (perKey[cur] || 0) + 1;
+    im.label = cur ? '费用清单' + cur + '-' + perKey[cur] : '费用清单' + perKey[cur];
+  }
+  return images;
+}
+
 // 066：批阅时改图片类型——存 单据类型更正.json（对比台-CLI 读它，以后重跑也认），并马上用本地数据重算这一件（不碰内网）
 const DOC_TYPES = ['发票', '费用清单', '门诊病历', '诊断证明', '出院小结', '入院记录', '病案首页', '住院病历', '医嘱单', '检查报告', '病理报告',
   '事故证明', '户口本', '身份证', '出生证明', '情况说明', '银行卡', '医保结算单', '分割单', '申请声明类', '空白页', '未识别'];
@@ -10279,8 +10334,10 @@ function deskDetail(id, key) {
         const up = p.图片 ? '转正-' + p.图片 : '';
         const view = up && fs.existsSync(path.join(d.dir, '影像', up)) ? up : '';
         const tag = [rec.续页 ? '续页' : '', view ? '已转正' : ''].filter(Boolean).join('、');   // 069
-        return { n: p.序号, type: mine || machine, machine, fixed: !!mine, tag, name: (note && note.name) || '', clear: !!mine || (rec.清晰 !== false && !p.错误), tone: bad ? 'bad' : 'ok', file: p.图片 || '', view };
+        return { n: p.序号, type: mine || machine, machine, fixed: !!mine, tag, name: (note && note.name) || '', clear: !!mine || (rec.清晰 !== false && !p.错误), tone: bad ? 'bad' : 'ok', file: p.图片 || '', view, _rec: rec };
       });
+      labelImages(images);
+      images.forEach((im) => { delete im._rec; });
     } catch (e) { /* 没有逐页识别 */ }
     return { title: key, kind: 'chushen', level: r.结论级别 || '', conclusion: r.结论 || '', counts: chushenCounts(r), sections, images, docTypes: DOC_TYPES, review: reviewAll()[key] || null };
   }

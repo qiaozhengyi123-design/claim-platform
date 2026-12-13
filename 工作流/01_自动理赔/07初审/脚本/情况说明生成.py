@@ -160,19 +160,19 @@ def _find_rule(obj, code):
     return None
 
 
-def from_case(case_dir, sign_from, day=None):
+def from_case(case_dir, sign_from, day=None, force=False):
     """223：值守用。对比结果里「孙辈缺出生证明/情况说明」才生成；名字性别取接口包。
     输出最后一行 SM_OK=<文件> / SM_SKIP <原因> / SM_FAIL <原因>。"""
     import json
     d = Path(case_dir)
-    if (d / "已传情况说明.json").is_file():
+    if not force and (d / "已传情况说明.json").is_file():
         return "SM_SKIP 已传过"
     try:
         res = json.loads((d / "对比结果.json").read_text(encoding="utf-8"))
     except Exception:
         return "SM_SKIP 没有对比结果"
     rule = _find_rule(res, "C-材料-关系") or {}
-    if rule.get("状态") != "待核" or "孙辈" not in str(rule.get("说明", "")):
+    if not force and rule.get("状态") != "待核" or "孙辈" not in str(rule.get("说明", "")):
         return "SM_SKIP 不需要情况说明"
     bundles = sorted(d.glob("接口包-*.json"), key=lambda p: p.stat().st_mtime)
     if not bundles:
@@ -264,13 +264,14 @@ def main(argv=None):
     p.add_argument("--sign-from", dest="sign_from", help="本机样板（.doc/.docx）或签名图片")
     p.add_argument("--out", default=".")
     p.add_argument("--selftest", action="store_true")
+    p.add_argument("--force", action="store_true", help="229：试传用，不管要不要都出一张（用户 12-13 让随便找件试）")
     p.add_argument("--from-case", dest="from_case", help="223：案件目录；按对比结果和接口包自动判断要不要、自动填")
     a = p.parse_args(argv)
     if a.selftest:
         return selftest()
     if a.from_case:
         try:
-            line = from_case(a.from_case, a.sign_from)
+            line = from_case(a.from_case, a.sign_from, force=a.force)
         except Exception as exc:
             line = "SM_FAIL %s" % exc
         print(line)

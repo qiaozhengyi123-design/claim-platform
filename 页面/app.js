@@ -1499,7 +1499,7 @@
         ${d.kind === 'chushen' ? '<p class="rv-tip">图片认错了：在图下面写它到底是什么文件（如 门诊清单、出院记录，写完按回车，这一件马上重判；清空回车 = 改回机器认的），会推去改识别</p>' : ''}
         <div class="dt-imgs">${d.images.map((im) => `<div class="dt-img-box"><a class="dt-img tone-${im.tone}${im.fixed ? ' img-fixed' : ''}" href="/api/desk/image?case=${encodeURIComponent(d.title)}&file=${encodeURIComponent(im.view || im.file)}" target="_blank" rel="noopener">
           ${im.file ? `<img loading="lazy" src="/api/desk/image?case=${encodeURIComponent(d.title)}&file=${encodeURIComponent(im.view || im.file)}" alt="">` : ''}
-          <span>第 ${im.n} 页${d.kind === 'chushen' && im.file && d.docTypes ? '' : ' · ' + escapeHtml(im.type)}${im.tag && !im.fixed ? '（' + escapeHtml(im.tag) + '）' : ''}${im.fixed ? '（你改的，机器认成' + escapeHtml(im.machine) + '）' : ''}${im.clear ? '' : ' · 不清晰'}</span></a>
+          <span title="第 ${im.n} 页">${escapeHtml(im.label || ('第 ' + im.n + ' 页'))}${d.kind === 'chushen' && im.file && d.docTypes ? '' : ' · ' + escapeHtml(im.type)}${im.tag && !im.fixed ? '（' + escapeHtml(im.tag) + '）' : ''}${im.fixed ? '（你改的，机器认成' + escapeHtml(im.machine) + '）' : ''}${im.clear ? '' : ' · 不清晰'}</span></a>
           ${d.kind === 'chushen' && im.file && d.docTypes ? `<input class="dt-img-type" data-file="${escapeHtml(im.file)}" data-machine="${escapeHtml(im.machine || im.type)}" list="dtTypes" maxlength="40"
             placeholder="机器认的：${escapeHtml(im.machine || im.type)}" value="${escapeHtml(im.fixed ? (im.name || im.type) : '')}">` : ''}</div>`).join('')}</div>
         ${d.kind === 'chushen' && d.docTypes ? `<datalist id="dtTypes">${d.docTypes.map((t) => `<option value="${escapeHtml(t)}">`).join('')}</datalist>` : ''}
