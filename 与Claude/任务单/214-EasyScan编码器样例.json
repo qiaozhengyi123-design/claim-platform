@@ -14,7 +14,7 @@
     {
       "编号": "T2",
       "名称": "让它自己拼",
-      "做法": "32 位 PowerShell：Load(byte[]) 加载 EasyKit.* 和 EasyScan.Main（缺依赖就挨个补 Load）；用反射 new 一个 WXUploadPrepared（或 WebXmlEncoder.ToWXUploadPrepared 需要的 TUploadBatch/DocMain，造不出来就直接 new 消息类、填 head 和 body：caseno=LA0000000000000000TEST、doccode 同、busstype=LP2、subtype=CA00206、managecom=864103、usercode=TEST、一页 pagename=情况说明 pagesuffix=.jpg），再调 T1 找到的编码函数，把输出字符串存 私有\\传情况说明\\编码器样例-UploadPrepared.txt；同样拼 UploadFiles、UploadIndex 各一份。另外记下 SendMessage 实际 AddField 的字段名和值（是不是就是这个编码后的字符串，还是再包一层 <IndexXML>）。",
+      "做法": "32 位 PowerShell：Load(byte[]) 加载 EasyKit.* 和 EasyScan.Main（缺依赖就挨个补 Load）；用反射 new 一个 WXUploadPrepared（或 WebXmlEncoder.ToWXUploadPrepared 需要的 TUploadBatch/DocMain，造不出来就直接 new 消息类、填 head 和 body：caseno=LA…0000TEST、doccode 同、busstype=LP2、subtype=CA00206、managecom=864103、usercode=TEST、一页 pagename=情况说明 pagesuffix=.jpg），再调 T1 找到的编码函数，把输出字符串存 私有\\传情况说明\\编码器样例-UploadPrepared.txt；同样拼 UploadFiles、UploadIndex 各一份。另外记下 SendMessage 实际 AddField 的字段名和值（是不是就是这个编码后的字符串，还是再包一层 <IndexXML>）。",
       "产出": "三份编码器原样输出"
     },
     {
