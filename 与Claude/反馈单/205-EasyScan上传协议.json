@@ -1,0 +1,24 @@
+{
+  "任务号": "205-EasyScan上传协议",
+  "执行方": "DSH（桌面会话）",
+  "执行时间": "2026-12-13 12:37~14:15",
+  "结论": "两条路都没走通：A 路（dotnet/ilspycmd）——本机**没有 .NET 运行时**（C:\\Program Files\\dotnet 不存在、dotnet --list-runtimes 报 no dotnet），ilspycmd 装不了；B 路（dncil 打 IL）——dncil 的 CilMethodBody 解析 EasyScan.Main.dll 的方法体失败（parse_instructions 出来 0 条指令，方法体字节读到了但解析不了），另外 dump 了 UserString 堆只有 28 个字符串、0 个命中上传关键字（EasyScan.Main.dll 的字符串常量很少，大部分在 .resources 资源里）。",
+  "T1_A路": {
+    "dotnet": "没有（dotnet --version 报 no dotnet；C:\\Program Files\\dotnet\\dotnet.exe、C:\\Program Files (x86)\\dotnet\\dotnet.exe 都不存在）",
+    "ilspycmd": "装不了（需要 dotnet tool）",
+    "ILSpy压缩包": "之前 204 从 GitHub 下 selfcontained 包，55MB 只下到 30MB、约 2KB/s，被限速，没下完"
+  },
+  "T2_B路": {
+    "dncil": "已装；能读元数据（类型/方法名），但 CilMethodBody 解析方法体失败：读到了方法体字节（RVA→文件偏移、tiny/fat header 都能算），但 parse_header/parse_instructions 出来 0 条指令，可能是 dncil 版本/reader 适配问题",
+    "UserString堆": "EasyScan.Main.dll 的 UserString 堆只有 34068 字节 ≈ 28 个字符串，筛上传关键字命中 0——说明这个 dll 的字符串常量很少，大部分字符串在 EasyScan.Main.*.resources 资源里（不在代码的 UserString 堆）",
+    "ldstr扫描": "直接扫 IL 字节里的 0x72（ldstr）会误判（0x72 也出现在操作数里），拿到一堆随机 base64，不可用"
+  },
+  "T3_协议": "没拿到——方法体解析失败，五问（谁在传/发到哪/发什么/认证/成功判断）都答不了",
+  "T4_建议": [
+    "A 路继续：先装 .NET 8 Runtime（微软 dotnet-install.ps1 或离线安装包），再 dotnet tool install -g ilspycmd，然后 ilspycmd -p 反编译 EasyScan.Main.dll（比 GitHub 下 ILSpy 包可靠）",
+    "B 路备选：装完 dotnet 后用 dncil 重新试（.NET 运行时可能影响 dnfile 的 stream 解析，之前一直报 stream is too small）",
+    "或者：先装 .NET 8 Runtime + 下 ILSpy 的 x64 包（20MB，比 selfcontained 55MB 小），GitHub 限速的话用镜像（ghproxy 之类）",
+    "如果都装不上：只能回到「用户点一次 EasyScan + DSH 桌面自动化」的路（之前 189 试过很卡）"
+  ],
+  "红线": "没上传、没改 EasyScan 设置、没写它的库；反编译/IL 文本只在 私有\\（没提交）；反馈不写 key/token/账号/立案号/域名。"
+}
