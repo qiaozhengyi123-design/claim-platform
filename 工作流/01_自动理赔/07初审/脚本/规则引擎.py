@@ -1803,14 +1803,14 @@ def compare(payload):
     else:
         hukou_pages = doc_types.get("户口本", 0)
         birth = bool(seen("出生证明")) or image_has("出生")
-        statement = bool(seen("情况说明"))
+        statement = bool(seen("情况说明")) or bool(payload.get("已传情况说明"))   # 223：值守自动传过的（传在补充资料类，认图认不出类型）
         if docs["孙辈"] and not birth and not statement:
             put("C-材料-关系", "关系证明", "待核",
                 "户口本上被保人是孙辈，要出生证明；没有就用 情况说明生成.py 出一份情况说明")
         elif birth:
             put("C-材料-关系", "关系证明", "通过", "已见：出生证明")
         elif docs["孙辈"] and statement:
-            put("C-材料-关系", "关系证明", "通过", "被保人是孙辈，已附情况说明")
+            put("C-材料-关系", "关系证明", "通过", "被保人是孙辈，已附情况说明" + ("（值守自动生成并上传）" if payload.get("已传情况说明") else ""))
         elif hukou_pages >= 2:
             put("C-材料-关系", "关系证明", "通过", "已见：户口本 %d 页" % hukou_pages)
         elif hukou_pages == 1:

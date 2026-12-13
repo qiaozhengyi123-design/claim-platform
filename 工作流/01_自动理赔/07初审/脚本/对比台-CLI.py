@@ -1251,8 +1251,10 @@ def main(argv=None):
                     str(args.self_pay).replace(",", "").strip())
             except ValueError:
                 raise ValueError("--self_pay 不是数值：%s" % args.self_pay)
-        result = build_result(payload)
         out_dir = Path(args.out)
+        if (out_dir / "已传情况说明.json").is_file():
+            payload["已传情况说明"] = True
+        result = build_result(payload)
         out_dir.mkdir(parents=True, exist_ok=True)
         (out_dir / "对比结果.json").write_text(
             json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")

@@ -197,8 +197,10 @@ def run(bundle, out_dir, ocr_path=None, invoices_path=None, docs_path=None):
     if invoices_path:
         payload["发票证据"] = CLI.load_invoices(Path(invoices_path))
         payload["元信息"]["发票文件"] = str(Path(invoices_path).resolve())
-    result = CLI.build_result(payload)
     out_dir = Path(out_dir)
+    if (out_dir / "已传情况说明.json").is_file():
+        payload["已传情况说明"] = True
+    result = CLI.build_result(payload)
     out_dir.mkdir(parents=True, exist_ok=True)
     (out_dir / "对比结果.json").write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
     (out_dir / "对比摘要.md").write_text(CLI.render_summary(result, payload), encoding="utf-8")

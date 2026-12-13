@@ -17,7 +17,9 @@ param(
     [switch]$NoAlert,
     [switch]$Api,
     [switch]$Cloud,
-    [switch]$Dedupe,        # 197：影像识别找出的重复页（完全一样的图/同号发票），在内网「影像查询及修改」删掉，每组留第一张。用户 2026-12-12 授权
+    [switch]$Dedupe,
+    [switch]$Statement,     # 223：孙辈缺出生证明 → 自动生成情况说明（关系按理赔层申请人/出险人性别）并传内网补充资料类。用户 2026-12-12/13 授权
+    [string]$SignFrom = 'C:\Users\qzy\Desktop\情况说明-没有出生证明.doc',   # 用户本人签名的样板        # 197：影像识别找出的重复页（完全一样的图/同号发票），在内网「影像查询及修改」删掉，每组留第一张。用户 2026-12-12 授权
     [switch]$SetSimple,     # 071：初审判成简易、页面还是普通 → 点简易案件圆点、修改、保存（不提交）。用户 2026-12-04 授权
     [switch]$SimpleProbe    # 071：只读看一眼案件类型圆点和 修改/保存/提交 按钮，不点
 )
@@ -36,6 +38,8 @@ $ImgMjs = Join-Path $Base '07初审-采集影像.mjs'
 $BackMjs = Join-Path $Base '07初审-回列表.mjs'
 $SimpleMjs = Join-Path $Base '07初审-设简易案件.mjs'
 $DedupMjs = Join-Path $Base '07初审-删重复影像.mjs'
+$StmtPy = Join-Path $Base '情况说明生成.py'
+$StmtMjs = Join-Path $Base '07初审-传情况说明.mjs'
 $ApiMjs = Join-Path $Base '接口拉取_只读.mjs'
 $ApiPy = Join-Path $Base '接口对比.py'
 $OcrScript = Join-Path $Base '影像识别.py'
@@ -327,6 +331,31 @@ function Do-Case([string]$no) {
                 if (-not $line) { $line = 'SIMPLE_FAIL 没输出（exit=' + $os.code + '）' }
                 $rec.steps += [ordered]@{ step = 'set_simple'; ok = [bool]($line -match '^SIMPLE_(OK|SKIP|PROBE)'); msg = $line }
                 Say ('案件类型：' + $line)
+            }
+        }
+        if ($cmp.ok -and -not $CompareOnly -and $Statement) {
+            # 223：要不要、填什么都由 情况说明生成.py --from-case 判断（已传过/不缺就 SM_SKIP）
+            $sm = (& $Py $StmtPy --from-case $dir --sign-from $SignFrom 2>&1 | Out-String)
+            $sline = @(($sm -split "`n") | Where-Object { $_ -match '^SM_' } | Select-Object -Last 1)[0]
+            if (-not $sline) { $sline = 'SM_FAIL 没输出' }
+            $sline = $sline.Trim()
+            if ($sline -match '^SM_OK=(.+)$') {
+                $jpg = $Matches[1].Trim()
+                [IO.File]::WriteAllText((Join-Path $Base '_请求-传情况说明.json'), (@{ case_no = $no; mode = 'full'; file = $jpg } | ConvertTo-Json), (New-Object System.Text.UTF8Encoding($false)))
+                Prog '传情况说明'
+                $ou = Ego $StmtMjs 420
+                $uline = @(($ou.text -split "`n") | Where-Object { $_ -match '^UP_' } | Select-Object -Last 1)[0]
+                if (-not $uline) { $uline = 'UP_FAIL 没输出（exit=' + $ou.code + '）' }
+                if ($uline -match '^UP_OK') {
+                    # 标记：以后不再传；重跑对比时 C-材料-关系 认作已附情况说明
+                    [IO.File]::WriteAllText((Join-Path $dir '已传情况说明.json'), (@{ at = (Get-Date).ToString('o'); file = (Split-Path $jpg -Leaf) } | ConvertTo-Json), (New-Object System.Text.UTF8Encoding($false)))
+                    $null = Do-Compare $no
+                }
+                $rec.steps += [ordered]@{ step = 'statement'; ok = [bool]($uline -match '^UP_OK'); msg = $uline }
+                Say ('情况说明：' + $uline)
+            } elseif ($sline -notmatch '^SM_SKIP') {
+                $rec.steps += [ordered]@{ step = 'statement'; ok = $false; msg = $sline }
+                Say ('情况说明：' + $sline)
             }
         }
         if ($cmp.ok -and -not $CompareOnly -and $Dedupe) {

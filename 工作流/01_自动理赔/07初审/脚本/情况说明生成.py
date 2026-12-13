@@ -136,6 +136,64 @@ def run(args):
     return 0
 
 
+SEX = {"1": "男", "2": "女", "男": "男", "女": "女"}
+
+
+def relation_of(applicant_sex, insured_sex):
+    """223 用户定：理赔层申请人男+出险人女=父女，男男=父子，女女=母女，女男=母子。"""
+    a, i = SEX.get(str(applicant_sex or "").strip()), SEX.get(str(insured_sex or "").strip())
+    if not a or not i:
+        return ""
+    return ("父" if a == "男" else "母") + ("子" if i == "男" else "女")
+
+
+def _find_rule(obj, code):
+    if isinstance(obj, dict):
+        if obj.get("编号") == code:
+            return obj
+        obj = list(obj.values())
+    if isinstance(obj, list):
+        for x in obj:
+            hit = _find_rule(x, code)
+            if hit:
+                return hit
+    return None
+
+
+def from_case(case_dir, sign_from, day=None):
+    """223：值守用。对比结果里「孙辈缺出生证明/情况说明」才生成；名字性别取接口包。
+    输出最后一行 SM_OK=<文件> / SM_SKIP <原因> / SM_FAIL <原因>。"""
+    import json
+    d = Path(case_dir)
+    if (d / "已传情况说明.json").is_file():
+        return "SM_SKIP 已传过"
+    try:
+        res = json.loads((d / "对比结果.json").read_text(encoding="utf-8"))
+    except Exception:
+        return "SM_SKIP 没有对比结果"
+    rule = _find_rule(res, "C-材料-关系") or {}
+    if rule.get("状态") != "待核" or "孙辈" not in str(rule.get("说明", "")):
+        return "SM_SKIP 不需要情况说明"
+    bundles = sorted(d.glob("接口包-*.json"), key=lambda p: p.stat().st_mtime)
+    if not bundles:
+        return "SM_FAIL 没有接口包"
+    b = json.loads(bundles[-1].read_text(encoding="utf-8"))
+    data = lambda k: ((b.get(k) or {}).get("data") if isinstance(b.get(k), dict) else None) or {}
+    reg = data("registerDetail").get("registerInfoDTO") or {}
+    scan = data("scanDetail")
+    case = str(reg.get("rgtno") or scan.get("rgtno") or "").strip()
+    applicant, insured = str(reg.get("rgtantname") or "").strip(), str(scan.get("customername") or "").strip()
+    relation = relation_of(reg.get("rgtantsex"), scan.get("customersex"))
+    if not (case and applicant and insured and relation):
+        return "SM_FAIL 接口包缺立案号/申请人/出险人/性别"
+    if applicant == insured:
+        return "SM_SKIP 申请人是本人"
+    ns = argparse.Namespace(case=case, insured=insured, applicant=applicant, relation=relation, reason=DEFAULT_REASON,
+                            date=day or date.today().isoformat(), title="调查报告", sign_from=sign_from, out=str(d))
+    run(ns)
+    return "SM_OK=%s" % (d / ("情况说明-%s.jpg" % case))
+
+
 def selftest():
     import tempfile
     from PIL import Image, ImageDraw
@@ -167,6 +225,20 @@ def selftest():
             checks.append(("关系为空要报错", False))
         except ValueError:
             checks.append(("关系为空要报错", True))
+        # 223：关系按性别拼；--from-case 只在孙辈待核时出
+        checks.append(("性别拼关系", [relation_of(*x) for x in (("1", "2"), ("1", "1"), ("2", "2"), ("2", "1"), ("", "1"))] == ["父女", "父子", "母女", "母子", ""]))
+        import json
+        cd = Path(tmp) / "案件"
+        cd.mkdir()
+        (cd / "对比结果.json").write_text(json.dumps({"材料": [{"编号": "C-材料-关系", "状态": "通过", "说明": "已见：户口本 2 页"}]}, ensure_ascii=False), encoding="utf-8")
+        checks.append(("不缺就不出", from_case(cd, None) == "SM_SKIP 不需要情况说明"))
+        (cd / "对比结果.json").write_text(json.dumps({"材料": [{"编号": "C-材料-关系", "状态": "待核", "说明": "户口本上被保人是孙辈，要出生证明"}]}, ensure_ascii=False), encoding="utf-8")
+        (cd / "接口包-X.json").write_text(json.dumps({"registerDetail": {"code": "0", "data": {"registerInfoDTO": {"rgtno": "LA0000000000000001", "rgtantname": "张大明", "rgtantsex": "1"}}},
+                                                      "scanDetail": {"code": "0", "data": {"customername": "张小红", "customersex": "2"}}}, ensure_ascii=False), encoding="utf-8")
+        line = from_case(cd, str(blob), "2026-12-13")
+        checks.append(("孙辈缺证明就出一张（父女）", line.startswith("SM_OK=") and (cd / "情况说明-LA0000000000000001.jpg").is_file()))
+        (cd / "已传情况说明.json").write_text("{}", encoding="utf-8")
+        checks.append(("传过就不再出", from_case(cd, None) == "SM_SKIP 已传过"))
     passed = 0
     for name, ok in checks:
         print(("  ✓ " if ok else "  ✗ ") + name)
@@ -192,9 +264,17 @@ def main(argv=None):
     p.add_argument("--sign-from", dest="sign_from", help="本机样板（.doc/.docx）或签名图片")
     p.add_argument("--out", default=".")
     p.add_argument("--selftest", action="store_true")
+    p.add_argument("--from-case", dest="from_case", help="223：案件目录；按对比结果和接口包自动判断要不要、自动填")
     a = p.parse_args(argv)
     if a.selftest:
         return selftest()
+    if a.from_case:
+        try:
+            line = from_case(a.from_case, a.sign_from)
+        except Exception as exc:
+            line = "SM_FAIL %s" % exc
+        print(line)
+        return 0 if line.startswith(("SM_OK", "SM_SKIP")) else 1
     if not a.case:
         p.error("需要 --case")
     try:
