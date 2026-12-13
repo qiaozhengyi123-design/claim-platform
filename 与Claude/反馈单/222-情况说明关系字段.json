@@ -1,0 +1,50 @@
+{
+  "任务号": "222-情况说明关系字段",
+  "执行方": "DSH（桌面会话）",
+  "执行时间": "2026-12-13 17:15~17:55",
+  "结论": "关系字段摸清了：**申请人 = registerInfoDTO.rgtantname/rgtantsex（1=男、2=女）；出险人 = scanDetail.customername/customersex（1=男、2=女）**（registerInfoDTO.assigneename/assigneesex 是同一个被保人）。接口里有现成的关系码 `assigneebnfrelation2`：**51=父亲、52=母亲**（只表示申请人跟被保人的关系，不含孩子性别）；要拼「父子/母子/父女/母女」还得配上被保人性别。没有现成的中文字符串关系字段。",
+  "T1_找的案子": {
+    "尾号": "0547（出险人 男、6 岁、申请人 女 → 母子）、0543（出险人 男、6 岁、申请人 男 → 父子）、0684（出险人 女、9 岁、申请人 女 → 母女）、0681（出险人 男、9 岁、申请人 男 → 父子）",
+    "共同点": "都是未成年被保人、申请人不是本人"
+  },
+  "T2_字段对照表": {
+    "申请人": {
+      "姓名": "registerInfoDTO.rgtantname（0547 例：朱*、0543：李*、0684：张*、0681：赵*）",
+      "性别": "registerInfoDTO.rgtantsex（1=男、2=女）",
+      "证件号": "registerInfoDTO.rgtidno（第17位：0547 偶、0543 奇、0684 偶、0681 奇）",
+      "生日": "registerInfoDTO.rgtbirthday"
+    },
+    "出险人": {
+      "姓名": "scanDetail.customername（0547：高*、0543：李*、0684：郭*、0681：赵*）",
+      "性别": "scanDetail.customersex（1=男、2=女）",
+      "证件号": "scanDetail.customeridno（第17位：0547 奇、0543 奇、0684 偶、0681 奇）",
+      "生日": "scanDetail.custbirthday"
+    },
+    "被保人副本": "registerInfoDTO.assigneename / assigneesex / assigneeidno / assigneebirthdate（和 scanDetail 的 customer* 是同一人）",
+    "现成关系字段": {
+      "relation": "99.5（四件都一样，像是「申请人与被保人关系」大类码）",
+      "relation1": "2=父、5=母（0543/0681=2 男申请人；0547/0684=5 女申请人）",
+      "relation2": "22=父、52=母（同上，另一套码）",
+      "assigneebnfrelation": "5（四件都是 5）",
+      "assigneebnfrelation1": "5（四件都是 5）",
+      "assigneebnfrelation2": "**51=父亲（0543/0681）；52=母亲（0547/0684）**——这个是「申请人跟被保人的关系」，不含孩子性别",
+      "recirela/recirela1/recirela2": "空（收件人关系，这四件没填）"
+    },
+    "结论": "要拼用户要的「父子/母子/父女/母女」：①按用户规则用两个性别推（rgtantsex + customersex）；②或者用 assigneebnfrelation2（51 父/52 母）配 customersex（1 男/2 女）——两者等价"
+  },
+  "T3_签名样板": {
+    "样板路径": [
+      "C:\\Users\\qzy\\Desktop\\情况说明-没有出生证明.doc（68608 字节，2026-12-11 16:14，0684 用的就是这个）",
+      "C:\\Users\\qzy\\Desktop\\情况说明.docx（15452 字节，2026-12-11 16:14）",
+      "C:\\Users\\qzy\\Desktop\\九要素情况说明.doc（69632 字节，2026-12-10 10:19）"
+    ],
+    "签名是谁": "**申请人**——样板是以前某件案子的情况说明（说明人/被保险人（或申请人）那两行），签名图是从样板里抠的，不是用户本人手签；0684 那次图里的签名是申请人（母亲）的名字",
+    "用法": "情况说明生成.py 的 --sign-from 接 .doc/.docx 或签名图片，extract_signature 从样板抠签名"
+  },
+  "给主脑": [
+    "①情况说明生成时填「关系」：直接用 scanDetail.customersex + registerInfoDTO.rgtantsex 按用户规则拼（男+女=父女、男+男=父子、女+女=母女、女+男=母子）；或读 assigneebnfrelation2（51/52）+ customersex",
+    "②申请人/出险人名字：rgtantname / customername；性别：rgtantsex / customersex",
+    "③签名用 --sign-from 传 C:\\Users\\qzy\\Desktop\\情况说明-没有出生证明.doc（用户以前用的样板）"
+  ],
+  "红线": "全程只读（只翻了本机已经采过的接口包和桌面样板文件）；姓名只写姓、证件号只写第17位奇偶、尾号只写后 4 位；没写工号/电话/地址/key；没提交 私有\\ 和样板。"
+}
