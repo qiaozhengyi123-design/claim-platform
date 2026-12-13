@@ -764,6 +764,7 @@ def analyze_docs(pages):
     has_total_list = False
     causes = []
     diagnoses = []   # 233
+    evidence, evidence_known = set(), False   # 237
     grandchild = False
     rabies = False
     for p in pages:
@@ -788,6 +789,9 @@ def analyze_docs(pages):
             causes.append(p["事故经过"])
         if p.get("诊断"):
             diagnoses.append((t, _cmp_text(p["诊断"])))
+        if isinstance(p.get("证据"), list):   # 237：新认的图才有这个字段（老数据没有就不按证据卡）
+            evidence_known = True
+            evidence.update(str(x) for x in p["证据"])
         grandchild = grandchild or bool(p.get("孙辈"))
         rabies = rabies or bool(p.get("狂犬"))
         m = re.search(r"第\s*(\d+)\s*页.*?共\s*(\d+)\s*页", _cmp_text(p.get("页码")))
@@ -813,7 +817,7 @@ def analyze_docs(pages):
     no_record = sorted({names[0] for names in invoice_hospitals
                         if not any(same_hospital(h, r) for h in names for r in record_hospitals)})
     return {"类型计数": types, "模糊页": unclear, "模糊类型": unclear_types, "本地能读页": ocr_rescued, "缺页": gaps, "有发票无病历": no_record,
-            "有总清单": has_total_list, "页数": len(pages), "事故经过": causes, "孙辈": grandchild,
+            "有总清单": has_total_list, "页数": len(pages), "事故经过": causes, "孙辈": grandchild, "证据": sorted(evidence) if evidence_known else None,
             # 234：用户——有出院记录就以出院记录为准（95% 跟诊断证明/病案首页一样）；没有再看诊断证明、病案首页、入院记录
             "诊断": [d for k in ("出院小结", "诊断证明", "病案首页", "入院记录", "住院病历", "门诊病历") for t, d in diagnoses if t == k][:1],
             "诊断来源": next((k for k in ("出院小结", "诊断证明", "病案首页", "入院记录", "住院病历", "门诊病历") if any(t == k for t, _ in diagnoses)), ""),
@@ -838,31 +842,23 @@ def only_hospital_pending(waits, gaps):
     return bool(waits) and not gaps and all(r.get("编号") == "C-医院-1" for r in waits)
 
 
-# 233：重疾按病种要材料（用户 12-13：先出一版再优化）。病种名照重疾条款附表（行业规范前 25 种里常见的）；
-# 诊断写法 → 病种；要的材料：癌症要病理报告，其他要检查报告（心电图/心肌酶、CT/MRI 等都算检查报告）。
-# 出院小结/病案首页可代替「疾病诊断证明书」，保险合同不用进影像（用户 12-13）。
-CRITICAL_ILLNESS = [
-    ("恶性肿瘤", ("恶性肿瘤", "癌", "肉瘤", "白血病", "淋巴瘤", "骨髓瘤", "恶性"), "病理报告"),
-    ("急性心肌梗塞", ("心肌梗死", "心肌梗塞", "心梗"), "检查报告"),
-    ("脑中风后遗症", ("脑梗死", "脑梗塞", "脑出血", "脑卒中", "脑中风", "蛛网膜下腔出血"), "检查报告"),
-    ("冠状动脉搭桥术", ("搭桥", "冠状动脉旁路"), "检查报告"),
-    ("终末期肾病", ("尿毒症", "终末期肾", "肾衰竭", "肾功能衰竭"), "检查报告"),
-    ("重大器官移植术或造血干细胞移植术", ("移植",), "检查报告"),
-    ("良性脑肿瘤", ("脑膜瘤", "垂体瘤", "听神经瘤", "良性脑肿瘤"), "检查报告"),
-    ("急性或亚急性重症肝炎", ("重症肝炎", "肝衰竭"), "检查报告"),
-    ("重症急性胰腺炎", ("坏死性胰腺炎", "重症胰腺炎", "重症急性胰腺炎"), "检查报告"),
-    ("心脏瓣膜手术", ("瓣膜置换", "瓣膜修复", "瓣膜手术"), "检查报告"),
-    ("主动脉手术", ("主动脉夹层", "主动脉瘤", "主动脉手术"), "检查报告"),
-]
+# 233/237：重疾按病种要的影像证据——表在 规则\重疾证据.json（用户 12-13：条款不写心梗要看心肌酶、病历叫法和条款不一样，
+# 要把条款转成图里该有的东西）。出院小结/病案首页可代替诊断证明书，保险合同不用进影像。
+try:
+    CRITICAL = json.loads(rule_file("重疾证据.json").read_text(encoding="utf-8"))
+except Exception:
+    CRITICAL = {"病种": [], "证据关键词": {}}
 
 
 def critical_kind(diagnoses):
-    """诊断文字 → (病种, 要的材料)；对不上返回 (None, None)。"""
+    """诊断文字 → 病种条目（重疾证据.json 里的一项）；对不上返回 None。"""
     text = " ".join(str(d or "") for d in diagnoses or [])
-    for name, words, need in CRITICAL_ILLNESS:
-        if any(w in text for w in words) and not (name == "恶性肿瘤" and "良性" in text and "恶性" not in text):
-            return name, need
-    return None, None
+    for item in CRITICAL.get("病种") or []:
+        if any(w in text for w in item.get("病历写法") or []):
+            if item["名称"] == "恶性肿瘤" and "良性" in text and "恶性" not in text:
+                continue
+            return item
+    return None
 
 
 def _is_simple(rules):
@@ -983,6 +979,16 @@ def compare(payload):
     else:
         add("B-覆盖", "保单层/理赔层", "两层是否都有数据", "通过",
             "保单 %d 条、事件 %d 条，两层都有数据" % (len(policy_rows), len(event_rows)))
+
+    # 237：初审只允许一个事件（用户 12-13，0693：上传理赔时加了事件一/二/三，初审要把影像都归到事件一、删掉理赔层事件二三）
+    ev_cats = sorted({int(m.group(1)) for g in ((payload.get("影像") or {}).get("分类明细") or []) if isinstance(g, dict)
+                      for m in [re.match(r"事件(\d+)", _cmp_text(g.get("分类") or g.get("名称")))] if m})
+    n_events = max(len(event_rows), max(ev_cats or [0]))
+    if n_events > 1:
+        add("C-事件-单一", "理赔层", "初审只能有一个事件", "命中",
+            "有 %d 个事件（理赔层 %d 条%s）：初审不允许多个事件，要把影像都归到事件一，再删掉理赔层的事件二%s" % (
+                n_events, len(event_rows), "，影像分到了事件 %s" % "、".join(map(str, ev_cats)) if ev_cats else "",
+                "到事件%d" % n_events if n_events > 2 else ""))
 
     # ---- 四、必填字段 ----
     required = config.get("必填字段") or {}
@@ -1813,23 +1819,33 @@ def compare(payload):
         if not seen("出院小结", "入院记录", "病案首页", "住院病历", "诊断证明"):
             need_parts.append("出入院记录或诊断证明")
         dx = [d for d in docs.get("诊断") or [] if d]
-        kind, need = critical_kind(dx)
-        if not kind and not dx and seen("病理报告"):   # 235：读到了诊断就按诊断（0542 良性肿瘤别当癌）
-            kind, need = "恶性肿瘤（没读到诊断，按有病理报告算）", "病理报告"
+        item = critical_kind(dx)
+        if not item and not dx and seen("病理报告"):   # 235：读到了诊断就按诊断（0542 良性肿瘤别当癌）
+            item = dict(next((x for x in CRITICAL.get("病种") or [] if x["名称"] == "恶性肿瘤"), {"要的证据": [["病理报告"]]}),
+                        名称="恶性肿瘤（没读到诊断，按有病理报告算）")
         src = docs.get("诊断来源") or ""
         dx_text = "%s诊断「%s」" % ({"出院小结": "出院记录", "": ""}.get(src, src), dx[0]) if dx else "出院记录/诊断证明/病案首页里都没读到诊断"
-        if kind and not seen(need) and not (need == "检查报告" and seen("病理报告")):
-            need_parts.append(need)
+        have = docs.get("证据")
+        if item:
+            groups = item.get("要的证据") or []
+            if have is None:   # 老数据没认证据：病理按单据类型看，其他只要有检查报告
+                lack = [] if (seen("病理报告") if ["病理报告"] in groups else (seen("检查报告") or seen("病理报告"))) else (
+                    ["病理报告"] if ["病理报告"] in groups else ["检查报告"])
+            else:
+                lack = ["/".join(g) for g in groups if not any(k in have or (k == "病理报告" and seen("病理报告")) for k in g)]
+            if lack:
+                need_parts.append("、".join(lack) + "（图里没找到）")
+        tip = ("；提醒：" + item["提醒"]) if item and item.get("提醒") else ""
+        shown = seen_text(seen("出院小结", "入院记录", "病案首页", "住院病历", "诊断证明", "病理报告", "检查报告"))
         if need_parts:
             put("C-材料-重疾", "重疾资料", "待核", "申请了重疾，%s%s：缺 %s%s" % (
-                dx_text, "→ 条款病种「%s」" % kind if kind else "", "、".join(need_parts),
-                "（病理报告常夹在检查报告里，人工翻一下）" if "病理报告" in need_parts else ""))
-        elif not kind:
-            put("C-材料-重疾", "重疾资料", "待核", "申请了重疾，%s，对不上常见重疾病种，人工对照条款附表看是哪一种、要什么材料；已见：%s" % (
-                dx_text, seen_text(seen("出院小结", "入院记录", "病案首页", "住院病历", "诊断证明", "病理报告", "检查报告"))))
+                dx_text, "→ 病种「%s」" % item["名称"] if item else "", "、".join(need_parts), tip))
+        elif not item:
+            put("C-材料-重疾", "重疾资料", "待核", "申请了重疾，%s，对不上常见重疾病种，人工对照条款附表看是哪一种、要什么材料；已见：%s" % (dx_text, shown))
         else:
-            put("C-材料-重疾", "重疾资料", "通过", "%s → 条款病种「%s」，要%s：已见 %s" % (
-                dx_text, kind, need, seen_text(seen("出院小结", "入院记录", "病案首页", "住院病历", "诊断证明", "病理报告", "检查报告"))))
+            got = "、".join(k for g in item.get("要的证据") or [] for k in g)
+            put("C-材料-重疾", "重疾资料", "通过", "%s → 病种「%s」，要 %s：%s%s" % (
+                dx_text, item["名称"], got, "图里都看到了" if have is not None else "已见 " + shown, tip))
 
     # 6. 银行卡
     if image_has("银行卡", "存折") or seen("银行卡"):

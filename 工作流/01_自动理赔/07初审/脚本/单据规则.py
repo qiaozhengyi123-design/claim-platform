@@ -377,6 +377,25 @@ def accident_cause(text):
     return ""
 
 
+def _load_evidence():
+    import json
+    from pathlib import Path
+    here = Path(__file__).resolve().parent
+    for f in (here / "重疾证据.json", here.parent / "规则" / "重疾证据.json"):
+        if f.is_file():
+            return json.loads(f.read_text(encoding="utf-8")).get("证据关键词") or {}
+    return {}
+
+
+EVIDENCE = _load_evidence()
+
+
+def evidence(text):
+    """237：这页上有哪些重疾证据（心电图、肌钙蛋白、头颅CT…，表在 规则\重疾证据.json）。"""
+    s = _flat(text).upper()
+    return sorted(k for k, words in EVIDENCE.items() if any(w.upper() in s for w in words))
+
+
 # 234：病案首页「出院诊断」后面常跟表头（疾病编码、入院病情、治愈好转情况）、费用栏（病理诊断费）——这些不是诊断
 _DX_JUNK = re.compile(r"编码|编号|缩码|代码|ICD|费|意见|好转|治愈|情况|入院病情|^[:：]|[:：]$|^[\d\s.:：()（）]+$|^[A-Za-z]\d{2}(\.\d+)?\s*$")   # 235：ICD 编码（D12.600）也不是诊断
 
@@ -430,6 +449,7 @@ def selftest():
         ("234：病案首页表头/费用栏不当诊断，取后面真正的诊断", diagnosis("出院诊断 疾病编码\n类：(5)病理诊断费：0.00\n出院诊断：急性出血坏死性胰腺炎") == "急性出血坏死性胰腺炎"),
         ("234：诊断证明「意见：」不当诊断", diagnosis("诊断意见：") == ""),
         ("235：ICD 编码不当诊断", diagnosis("出院诊断 D12.600") == ""),
+        ("237：化验单认出肌钙蛋白、心电图", evidence("心电图诊断：窦性心律 ST段抬高\n高敏肌钙蛋白I hs-cTnI 2.3") == ["心电图", "肌钙蛋白/心肌酶"]),
         ("发票：错字标签也能抠金额", invoice_amounts(invoice) == {"现金支付": 300.0, "个人账户支付": 0.0, "统筹支付": 700.0, "自费": 0.0, "按比例自付": 120.5}),
         ("发票：号码、小写合计、医院", invoice_fields(invoice).get("发票号码") == "0012345678" and invoice_fields(invoice).get("金额合计") == 1000.0 and invoice_fields(invoice).get("医院") == "某县人民医院"),
         ("标题扫糊的发票靠字段认", classify(no_title) == "发票"),

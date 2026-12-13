@@ -220,6 +220,7 @@ def page_record(index, cat, lines, score, layout=None):
         dx = 单据规则.diagnosis(text)
         if dx:
             rec["诊断"] = dx   # 233：重疾按病种查材料
+    rec["证据"] = 单据规则.evidence(text)   # 237：重疾按病种查证据
     if kind == "户口本":
         rec["孙辈"] = 单据规则.grandchild_on_hukou(text)
     elif "户主" in text and 单据规则.grandchild_on_hukou(text):
