@@ -1,0 +1,33 @@
+{
+  "任务号": "208",
+  "下发方": "Claude",
+  "执行方": "DSH",
+  "目标": "207 拿到了上传协议骨架：界面进程自己用 WebClient.SendMessage 发三步 XML（UploadPrepared → UploadFiles(multipart, fieldname=Page) → UploadIndex），认证靠 XML 的 head.param（LV_UploadBatch.HeadParam）+ WebUri 里的机构/工号/ClientId 等。还差三样就能写脚本绕开 EasyScan 直接传：①ServerUri 和 HeadParam 从哪来；②XML 长什么样、怎么发（根节点、Content-Type、是请求体还是表单字段）；③那个 key 怎么来。主脑判断：多半是浏览器点「单证扫描」时内网先生成一个 key（easyScan/<uuid>），EasyScan 启动后用 openEasyScanContainer?key=… 换回一份配置（里面有 ServerUri、HeadParam、用户机构）——如果是这样，脚本自己在 ego 里拿 key、换配置，就不用 EasyScan 界面了。",
+  "先做": "git pull --rebase。反编译文本只放 私有\\；这单不上传影像、不改 EasyScan 设置、不写它的库；不发飞书、不往台账写。",
+  "步骤": [
+    {
+      "编号": "T1",
+      "名称": "配置从哪来",
+      "做法": "在反编译结果（EasyScan.Main / LiveRunner / EasyKit.*）里搜 ServerUri、HeadParam、openEasyScanContainer、JsSettings、UserCode、ManageCom 的赋值处：启动时谁去请求 openEasyScanContainer、返回的 XML/JSON 解析成哪些字段、哪个字段给了 App.ServerUri 和 HeadParam。LiveRunner.exe 没反编译的话先反编译它（它是 runner:// 的入口，参数解析在它那）。",
+      "产出": "key → 配置 → ServerUri/HeadParam 的链路"
+    },
+    {
+      "编号": "T2",
+      "名称": "XML 怎么发",
+      "做法": "反编译 WebClient（EasyKit.ServiceModel 里那个）SendMessage、WebXmlPacket、WebXmlEncoder、WebXml 序列化相关：①请求的 Content-Type、XML 放在请求体还是某个表单字段（字段名）；②三个消息的 XML 根节点、head/body 结构、各节点名（ToWXUploadPrepared/ToWXUploadIndex/ToWXUploadFiles 拼出来的样子，用占位值写一份完整样例）；③multipart 里除 Page 文件外还有哪些字段；④有没有压缩/加密/签名（GZip、Base64、MD5、DES 之类调用）。",
+      "产出": "三条消息的样例结构"
+    },
+    {
+      "编号": "T3",
+      "名称": "key 怎么来",
+      "做法": "ego 固定 taskSpace 打开一件初审详细页，开着网络记录点一次「单证扫描」（ego 里打不开 EasyScan 没关系）：看点击后浏览器发了哪个请求拿到 key（地址路径、方法、参数名、返回字段名）；再在 ego 页面里 fetch 一次 /easyscan/openEasyScanContainer?key=<刚拿到的>（只 GET），看返回的结构（字段/节点名，值打码；是不是就有 ServerUri/HeadParam/机构/工号）。",
+      "产出": "拿 key 的请求 + 换配置的返回结构"
+    },
+    {
+      "编号": "T4",
+      "名称": "写结果并推",
+      "做法": "写 与Claude\\反馈单\\208-EasyScan配置与报文.json：三问结论 + 三条消息的占位样例（值一律用 XXX/示例，不写真实 key/token/账号/立案号/域名）；当前状态.md 加一行；commit + push；确认没提交 私有\\。",
+      "产出": "反馈单 208"
+    }
+  ]
+}
