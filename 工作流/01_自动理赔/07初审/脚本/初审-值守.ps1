@@ -58,6 +58,7 @@ $env:CLAIM_PLATFORM_ROOT = $Root      # 采集脚本按这个找网页插件的�
 try {
     $simpleArg = @(); if ($c.autoSimple -ne $false) { $simpleArg = @('-SetSimple') }   # 071：默认开；不要了在 数据\自动初审.json 写 "autoSimple": false
     if ($c.autoDedupe -ne $false) { $simpleArg += @('-Dedupe') }   # 197：内网删重复影像（用户 12-12 授权），默认开；不要了写 "autoDedupe": false
+    if ($c.autoFixOcc -ne $false) { $simpleArg += @('-FixOcc') }   # 228：理赔层职业改成保单层的（用户 12-13 授权），默认开；不要了写 "autoFixOcc": false
     if ($c.autoStatement -ne $false) { $simpleArg += @('-Statement') }   # 223：孙辈缺出生证明自动生成并传情况说明（用户 12-12/13 授权），默认开；不要了写 "autoStatement": false
     $out = & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $Base '07初审-一键.ps1') -ListOnly -All -MaxCases $max -NoAlert @simpleArg 2>&1 | Out-String
     $runFile = (($out -split "`r?`n") | Where-Object { $_ -match '^RUN_FILE=' } | Select-Object -Last 1) -replace '^RUN_FILE=', ''

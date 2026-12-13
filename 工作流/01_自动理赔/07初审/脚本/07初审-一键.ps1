@@ -18,6 +18,7 @@ param(
     [switch]$Api,
     [switch]$Cloud,
     [switch]$Dedupe,
+    [switch]$FixOcc,        # 228：理赔层职业对不上、保单层代码在现行表 → 内网把理赔层职业改成保单层的（修改+保存不提交）。用户 2026-12-13 授权
     [switch]$Statement,     # 223：孙辈缺出生证明 → 自动生成情况说明（关系按理赔层申请人/出险人性别）并传内网补充资料类。用户 2026-12-12/13 授权
     [string]$SignFrom = 'C:\Users\qzy\Desktop\情况说明-没有出生证明.doc',   # 用户本人签名的样板        # 197：影像识别找出的重复页（完全一样的图/同号发票），在内网「影像查询及修改」删掉，每组留第一张。用户 2026-12-12 授权
     [switch]$SetSimple,     # 071：初审判成简易、页面还是普通 → 点简易案件圆点、修改、保存（不提交）。用户 2026-12-04 授权
@@ -38,6 +39,7 @@ $ImgMjs = Join-Path $Base '07初审-采集影像.mjs'
 $BackMjs = Join-Path $Base '07初审-回列表.mjs'
 $SimpleMjs = Join-Path $Base '07初审-设简易案件.mjs'
 $DedupMjs = Join-Path $Base '07初审-删重复影像.mjs'
+$OccMjs = Join-Path $Base '07初审-改职业.mjs'
 $StmtPy = Join-Path $Base '情况说明生成.py'
 $StmtMjs = Join-Path $Base '07初审-传情况说明.mjs'
 $ApiMjs = Join-Path $Base '接口拉取_只读.mjs'
@@ -331,6 +333,29 @@ function Do-Case([string]$no) {
                 if (-not $line) { $line = 'SIMPLE_FAIL 没输出（exit=' + $os.code + '）' }
                 $rec.steps += [ordered]@{ step = 'set_simple'; ok = [bool]($line -match '^SIMPLE_(OK|SKIP|PROBE)'); msg = $line }
                 Say ('案件类型：' + $line)
+            }
+        }
+        if ($cmp.ok -and -not $CompareOnly -and $FixOcc -and -not (Test-Path -LiteralPath (Join-Path $dir '已改职业.json'))) {
+            # 228：对比结果 C-职业-1 给了「改职业」→ 两处职业框都改成被保人保单层职业
+            $code = ''
+            try {
+                $res = Get-Content -LiteralPath (Join-Path $dir '对比结果.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+                $occ = @($res.'规则' | Where-Object { $_.'编号' -eq 'C-职业-1' })[0]
+                $fx = @($occ.'改职业' | Where-Object { $_.'谁' -eq '被保人' })[0]
+                if ($fx) { $code = [string]$fx.'代码' }
+            } catch { }
+            if ($code) {
+                [IO.File]::WriteAllText((Join-Path $Base '_请求-改职业.json'), (@{ case_no = $no; code = $code; mode = 'apply' } | ConvertTo-Json), (New-Object System.Text.UTF8Encoding($false)))
+                Prog ('改理赔层职业 ' + $code)
+                $oo = Ego $OccMjs 420
+                $oline = @(($oo.text -split "`n") | Where-Object { $_ -match '^OCC_' } | Select-Object -Last 1)[0]
+                if (-not $oline) { $oline = 'OCC_FAIL 没输出（exit=' + $oo.code + '）' }
+                if ($oline -match '^OCC_(OK|SKIP)') {
+                    [IO.File]::WriteAllText((Join-Path $dir '已改职业.json'), (@{ at = (Get-Date).ToString('o'); code = $code } | ConvertTo-Json), (New-Object System.Text.UTF8Encoding($false)))
+                    $null = Do-Compare $no
+                }
+                $rec.steps += [ordered]@{ step = 'fix_occ'; ok = [bool]($oline -match '^OCC_(OK|SKIP)'); msg = $oline }
+                Say ('改职业：' + $oline)
             }
         }
         if ($cmp.ok -and -not $CompareOnly -and $Statement) {
