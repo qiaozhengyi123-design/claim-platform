@@ -1,0 +1,44 @@
+{
+  "任务号": "210-EasyScan字段与常量",
+  "执行方": "DSH（桌面会话）",
+  "执行时间": "2026-12-13 17:00~17:10",
+  "结论": "两块都拿到了：①**multipart 里放 XML 的字段名 = `IndexXML`**（常量 4856 解出来）；②三条消息和返回类的完整字段、Xml 名、值来源都列好了。主脑可以写脚本了。",
+  "T1_字段名与常量表": {
+    "XML字段名": "**IndexXML**（multipart.AddField(\"IndexXML\", xml)）",
+    "常量表（32 位 PowerShell 反射调用 Ovij5Qs1PD 解出）": {
+      "4846": "utf",
+      "4856": "IndexXML（XML form 字段名）",
+      "4876": "SendMessage: xml=（日志前缀）",
+      "4838": "=;（KeyValueHelper 分隔符）"
+    },
+    "解法": "C:\\Windows\\SysWOW64\\WindowsPowerShell\\v1.0\\powershell.exe 加载 EasyKit.Services.dll（Load(byte[])），找类型 cHqn4a3CuZ0jCu7lnP.fmFZKP1I2hkEVshnWi，反射调静态 Ovij5Qs1PD(int)；没卡静态构造/校验"
+  },
+  "T2_报文全字段": {
+    "XML结构": "<data><head name=\"...\" version=\"...\"><action/><param/><systemid/><sessionid/><managecom/><usercode/><channel/><netaccess/><language/></head><body>...</body></data>",
+    "head": "name/version 是 XmlAttribute；action/param/systemid/sessionid/managecom/usercode/channel/netaccess/language 是 XmlElement（AttachWebHead 按 WebXmlUri 填 managecom/usercode/channel/language/netaccess）",
+    "WebGroup": "caseno（XmlAttribute，立案号）+ doc（XmlElement，List<WebDoc>）",
+    "WebDoc": "字段：docid/uniqueid/doccode/busstype/subtype/doctype/pagecount/boxno/printcode/scandate/createdate/updatedate/scanuser/managecom/scancom/scanorder/datasource/caseno/docversion/permission/prop1-3/extradata/docremark（XmlAttribute）+ props（XmlElement，List<WebDocProp>）+ pages（XmlElement，List<WebPage>）",
+    "WebPage": "XmlAttribute：pageid/docid/uniqueid/pagecode(int)/boxno/pageurl/pagename/pagesuffix/pagefile/pagetext/pageflag/filekey/filepath/scancom/scanuser/scandate/createdate/updatedate/prop1-3；XmlElement：markxml/marktag/markarea/content/remark",
+    "WebFile": "fieldname（=Page）/sourcepath（本地文件）/filename（页名+扩展名）",
+    "WebFileURL": "pageurl/filepath（都是 XmlAttribute）——UploadPrepared 返回的 fileurl",
+    "WebResult": "<result code=\"...\"><message>...</message></result>（code 是 XmlAttribute）",
+    "WBodyUploadPreparedResult": "fileurl（XmlElement，WebFileURL）",
+    "值来源（从 WebXmlEncoder/UploadPacker）": {
+      "uniqueid": "Guid（WebUploadBatch/WebDoc/WebPage 各自的 UniqueId，Common.GetUniqueKey）",
+      "pagecode": "序号（PageCode，int）",
+      "pagename": "页名（PageName）",
+      "pagesuffix": "扩展名（PageSuffix，来自文件扩展名）",
+      "filekey": "FileKey（上传后填）",
+      "filepath/pageurl": "上传后填（WebPageTransfer.SaveState 写回 LV_DocPage）",
+      "caseno": "立案号（Data.CaseNo，GroupNo）",
+      "doccode/busstype/subtype/doctype": "单证配置（DocCode/BussType LP2/SubType CA00206/DocType）",
+      "managecom/usercode/channel/language/netaccess": "WebXmlUri（来自 openEasyScanContainer 的 activex）"
+    }
+  },
+  "给主脑": {
+    "可以直接写脚本了": "POST ServerUri（/easyscan/init?token=JWT），multipart/form-data，字段 IndexXML=XML，文件字段 Page；三步 UploadPrepared（拿 fileurl）→ UploadFiles（fileurl.pageurl）→ UploadIndex",
+    "还要注意": "XML 里字段值大部分有默认值/可空，最小集应该是：caseno + doccode + busstype + subtype + pages（pagename/pagesuffix）；其余可能服务器自己补",
+    "建议": "先写一个最小 UploadPrepared（只带 caseno + 一个 doc + 一个 page）试，看返回 fileurl 是否成功，再补全字段"
+  },
+  "红线": "只在本机跑了 dll 的字符串解密（没联网）；反编译结果只在 私有\\（没提交）；没上传、没改设置、没写库；反馈不写真实 token/key/工号/立案号/域名。"
+}
