@@ -1,0 +1,38 @@
+{
+  "任务号": "214-EasyScan编码器样例",
+  "执行方": "DSH（桌面会话）",
+  "执行时间": "2026-12-13 21:05~21:50",
+  "结论": "编码器找到了（EasyKit.Protocol.dll 里 XsPart + XmlEncoder + Compatible._1008/_1009/_1010 + WXConsts），**结构事实拿到了**：action 码是字符串 \"1008\"/\"1009\"/\"1010\"（WXConsts 常量，不是 \"UploadPrepared\"），head.name 用 WXConsts._getHeadName(Code)，请求根节点名是常量（5030，**很可能就是 IndexXML**，和 213 服务器返回的包装一致）。但**三份样例没拼出来**：这些常量是字符串加密的（UserString 表里只有 28 个串，其余全动态解密），而解密的静态构造函数有反调试（while(true) 校验），32 位反射一加载就卡死（120 秒超时），和 206/210 遇到的一样。",
+  "T1_编码器位置": {
+    "dll": "EasyKit.Protocol.dll（ProtocolCodecs/XsPart/Include_Request/Include_Response 都在这里）",
+    "类": [
+      "EasyKit.Compatible.Include_Request —— 根节点名 = 常量(5030)；head.name = WXConsts._getHeadName(Code)、head.action = Code、head.version = param.Version",
+      "EasyKit.Compatible._1009_uploadprepared（: Include_Request）—— Code=常量(8898)、RootElement.Class=常量(8910)、AddBody → Part.AddUploadPrepared",
+      "EasyKit.Compatible._1008_uploadfiles / _1010_uploadIndex —— 同理",
+      "EasyKit.Mapping.XmlEncoder —— ToString(XsDocument) 真正拼 XML（rootElement.Name + 子元素 + 属性）",
+      "EasyKit.WebXml.WXConsts —— action 码：_1008_uploadfiles=\"1008\"、_1009_uploadprepared=\"1009\"、_1010_uploadIndex=\"1010\"（还有 0000/0001/0002/0003/0004/1001/1002/1003/1004/1005…）"
+    ]
+  },
+  "T2_拼样例失败": {
+    "原因": "EasyKit.Protocol.dll 的字符串是动态加密的（UserString 表只有 28 个串，所有常量都走 wq74ZmDnL(int) 解密）",
+    "卡点": "解密类 HIqNmi47ta6wQLwpfy 的静态构造函数带反调试校验（while(true) 死循环），32 位 PowerShell 加载/调用就卡死（120s 超时，和 206/210 一样）",
+    "试过": "dnfile 读 UserString 表（28 个串，没有 IndexXML/head 模板）；32 位反射调 wq74ZmDnL(5030/8898/8910/…) 卡死"
+  },
+  "T2_已确认的结构事实": {
+    "请求根节点": "常量 5030（**极可能就是 IndexXML**——213 服务器返回就是 <IndexXML><data>…</data></IndexXML>，而且我们的 <data> 请求被回「报文格式有误」）",
+    "head.name": "WXConsts._getHeadName(Code)——不是 \"UploadPrepared\"",
+    "head.action": "Code，即 \"1009\"（准备）/\"1008\"（传文件）/\"1010\"（索引）",
+    "请求表单字段": "IndexXML（210 已解出，4856 => IndexXML）",
+    "外层包装": "rootElement.Name 常量 5030——如果它是 IndexXML，那请求应该是 <IndexXML>…（213 试过外层包 <IndexXML> 但里面还是 <data>，失败了，可能真正格式是根就是 IndexXML、直接挂 head/body）"
+  },
+  "给主脑的判断": {
+    "下一步": [
+      "①真正要的请求大概率是：`<IndexXML><head name=\"…\" version=\"…\"><action>1009</action>…</head><body>…</body></IndexXML>`（根=IndexXML，**没有 <data> 这层**）——213 试的是 <IndexXML><data>…</data></IndexXML>，多了一层 data",
+      "②head.name 用 WXConsts._getHeadName(Code) 的返回值——不知道具体字符串，可以先试空/试 \"1009\"/试 \"uploadprepared\"",
+      "③要拿到编码器原样输出，只能绕开反调试：用 dnSpy 手动单步，或者把 HIqNmi47ta6wQLwpfy 的静态构造函数干掉（改字节码）后反射调用",
+      "④或者：用 EasyScan 自己跑一次上传（用户点几下），在 LiveRunner 里 hook 编码函数把字符串打出来"
+    ],
+    "已排除": "head=UploadPrepared + <data>、head=1009 + <data>、head=1009 + <IndexXML><data>——三种都 -500"
+  },
+  "红线": "只在本机读 dll/反编译（没联网、没发请求）；没改 EasyScan、没写库；反馈里没有真实 token/key/工号/立案号/域名（样例值都是 TEST 级别）。"
+}
