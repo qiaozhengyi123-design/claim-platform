@@ -1176,10 +1176,13 @@ def compare(payload):
                 fallback_date=case_date, claim_type=inputs.get("claim_type", ""),
                 policy_used=inputs.get("policy_used", ""), family=family)
             # 190：理赔类型 疾病+医疗 都勾了 → 医疗那类没找到时，重大疾病险种盖住也算（用户批 0675：附加额外给付重大疾病）
-            if not outcome.get("通过") and family != "重疾" and "疾病" in [str(x).strip() for x in (inputs.get("claim_checked") or [])]:
+            # 226：出险原因是疾病、没有住院医疗 → 也找「重大疾病」字样的险种（用户 12-13：疾病就是重疾；0672/0690/0692）
+            if not outcome.get("通过") and family != "重疾" and (family == "疾病" or "疾病" in [str(x).strip() for x in (inputs.get("claim_checked") or [])]):
                 alt = check_medical_policy(inputs["policies"], inputs["accident_date"], family="重疾")
                 if alt.get("通过"):
                     outcome, family = alt, "重疾"
+                elif outcome.get("问题"):
+                    outcome["问题"] = [outcome["问题"][0].replace("类险种", "类险种，也没有盖住出险日期的「重大疾病」类", 1)] + outcome["问题"][1:]
             if outcome.get("通过"):
                 if outcome.get("按立案日期"):
                     detail = ("出险日期 %s 不在原期间；按案件立案日期 %s 核对，"
