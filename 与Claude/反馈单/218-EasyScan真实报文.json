@@ -1,0 +1,31 @@
+{
+  "任务号": "218-EasyScan真实报文",
+  "执行方": "DSH（桌面会话）",
+  "执行时间": "2026-12-13 15:39~16:30",
+  "结论": "用户帮传了一次 0684 情况说明，**抓到了真实报文**（记录代理记到 1009 和 1008；1010 因为 bin 文件在传完文件后被截断没抓到，但 LiveServer 日志显示 15:42:45「上载成功」）。真实格式和我们猜的**差很多**：head name=**EASYSCAN**、version=**3.3.3**、sessionid **每请求一个 32 位 hex**（不是登录会话）、pages 里的元素名是 **page**（小写，不是 WebPage）、日期带毫秒、1008 的 URL 是 **/easyscan/uploads**、文件 part 的 Content-Type 是 **application/octet-stream**、表单里 IndexXML 的 Content-Disposition 值后面带一个分号。",
+  "T1_准备": "原代理值存到 私有\\抓包\\代理原值.txt（ProxyEnable=0/ProxyServer=127.0.0.1:7900/Override 含 *.minshenglife.com）；记录代理 --upstream 127.0.0.1:7900 --only minshenglife 起在 8080；系统代理临时指过去、去掉 minshenglife 例外；EasyScan 进程先关",
+  "T2_用户": "用户回「传好了」（EasyScan 15:41 启动，15:42:38 ImportCompleted，15:42:43 发出 1009，15:42:45 上载成功）",
+  "T3_真实报文（打码）": {
+    "①1009 UploadPrepared": "POST /easyscan/init?token=TOKEN HTTP/1.1\nContent-Type: multipart/form-data; boundary=-----------------------7d4285126106b0\nHost: XXX\nContent-Length: 1388\nExpect: 100-continue\nProxy-Connection: Keep-Alive\n\n-------------------------7d4285126106b0\nContent-Disposition: form-data; name=\"IndexXML\";\n\n<?xml version=\"1.0\" encoding=\"utf-8\"?><data><head name=\"EASYSCAN\" version=\"3.3.3\"><action>1009</action><sessionid>UUID32</sessionid><channel>1</channel><param /><managecom>864103</managecom><usercode>USER</usercode><netaccess /><language>zh-CHS</language><systemid /></head><body><uploadbatch uniqueid=\"UUID32\"><group caseno=\"LA0000000000000000TEST\"><doc doccode=\"LA0000000000000000TEST\" caseno=\"LA0000000000000000TEST\" busstype=\"LP2\" subtype=\"CA00206\" pagecount=\"1\" scanuser=\"USER\" scancom=\"864103\" managecom=\"864103\" scandate=\"2026-12-13 15:42:30\" uniqueid=\"UUID32\" createdate=\"2026-12-13 15:42:30.170\" updatedate=\"2026-12-13 15:42:42.749\" boxno=\"\" docversion=\"0\" printcode=\"\" scanorder=\"1\" docsource=\"\" permission=\"\" extradata=\"\" prop1=\"\" prop2=\"\" prop3=\"\"><props /><pages><page uniqueid=\"UUID32\" pagecode=\"1\" pageurl=\"\" filepath=\"\" pagename=\"UUID32\" pagesuffix=\".jpg\" scanuser=\"USER\" scandate=\"2026-12-13 15:42:38\" pageflag=\"0\" format=\"\" pagefile=\"UUID32.jpg\" pagetext=\"\" filekey=\"\" boxno=\"\"><markxml /><content /><remark /></page></pages></doc></group></uploadbatch></body></data>\n-------------------------7d4285126106b0--",
+    "②1008 UploadFiles": "POST /easyscan/uploads HTTP/1.1（代理记的请求行是绝对 URI：POST http://XXX/easyscan/uploads）\nContent-Type: multipart/form-data; boundary=-----------------------7d4285126106b0\nHost: XXX\nContent-Length: 164436\nExpect: 100-continue\n\n-------------------------7d4285126106b0\nContent-Disposition: form-data; name=\"IndexXML\";\n\n<?xml version=\"1.0\" encoding=\"utf-8\"?><data><head name=\"EASYSCAN\" version=\"3.3.3\"><action>1008</action><sessionid>UUID32</sessionid><channel>1</channel><param /><managecom>864103</managecom><usercode>USER</usercode><netaccess /><language>zh-CHS</language><systemid /></head><body><files filepath=\"/2026/Easyscan/864103/2026/12/13/\"><file filename=\"UUID32.jpg\" /></files></body></data>\n-------------------------7d4285126106b0\nContent-Disposition: form-data; name=\"Page\";filename=\"UUID32.jpg\"\nContent-Type: application/octet-stream\n\n<二进制 jpg>\n-------------------------7d4285126106b0--",
+    "③1010 UploadIndex": "没抓到（bin 在传完文件二进制后被截断；但 LiveServer 日志「上载成功」说明它发过）。按前面结构推断应该也是 POST /easyscan/init?token=TOKEN，head action=1010，body 同 1009（但 page 的 pageurl/filepath/filekey 会带上第一次返回的值）"
+  },
+  "T3_和我们之前猜的差异（重要）": {
+    "head": "name=**EASYSCAN**（不是 UploadPrepared）、version=**3.3.3**（不是 1.0）；元素顺序：action → sessionid → channel → param → managecom → usercode → netaccess → language → systemid；空的用自闭合 `<param />` `<netaccess />` `<systemid />`",
+    "sessionid": "**每请求一个 32 位 hex（GUID 去横线）**，1009 和 1008 的值不同——不是登录会话，是请求级；必须非空",
+    "pages元素名": "**`<page>`（小写）**，不是 `<WebPage>`；`<props />` 自闭合",
+    "page字段": "pageurl/filepath/pagename/pagesuffix/scanuser/scandate/pageflag/format/pagefile/pagetext/filekey/boxno 全是 **属性**；另有子元素 `<markxml /><content /><remark />`",
+    "日期": "createdate/updatedate 带毫秒（`2026-12-13 15:42:30.170`），scandate 不带",
+    "1008_URL": "**/easyscan/uploads**（不是 /easyscan/init）；不是第一步返回的 pageurl（第一步返回里我们没看到 pageurl 被用）",
+    "1008_body": "`<files filepath=\"/2026/Easyscan/864103/2026/12/13/\"><file filename=\"UUID32.jpg\" /></files>`",
+    "multipart": "①IndexXML 的 Content-Disposition 值后面**多一个分号**：`name=\"IndexXML\";`；②文件 part 是 `name=\"Page\";filename=\"...\"`（filename 前没空格）、Content-Type 是 **application/octet-stream**；③有 `Expect: 100-continue`",
+    "pagename": "真实值是一个 32 位 hex（不是中文页名）；pagefile 也是 32 位 hex + .jpg"
+  },
+  "T4_恢复": "系统代理已按 代理原值.txt 恢复（ProxyEnable=0、ProxyServer=127.0.0.1:7900、Override 含 *.minshenglife.com）；记录代理已关；内网页面能正常打开（当前掉登录了，重新登录即可）",
+  "T5_给主脑": [
+    "①照上面的 1009/1008 抄就能通（第一步 1009 的 sessionid 每请求重新生成 32 位 hex）",
+    "②1010 没抓到：建议下次抓时先把文件换成小图（或让记录代理不写二进制大文件），确保 1010 不被截断；或者按 1009 的结构推断（action=1010 + page 的 pageurl/filepath/filekey 填第一步返回）",
+    "③抓包文件在 私有\\抓包\\（0049-core.minshenglife.com.bin + 218-真实报文.txt），没提交"
+  ],
+  "红线": "只对 0684 这一件；系统代理已恢复；报文里 token→TOKEN、工号→USER、立案号→LA0000000000000000TEST、uuid→UUID32、域名→XXX；没提交 私有\\ 和 .bin。"
+}
