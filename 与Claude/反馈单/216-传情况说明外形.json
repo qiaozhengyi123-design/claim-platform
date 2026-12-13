@@ -1,0 +1,35 @@
+{
+  "任务号": "216-传情况说明外形",
+  "执行方": "DSH（桌面会话）",
+  "执行时间": "2026-12-13 23:00~23:35",
+  "结论": "matrix 15 种外形**全 -500**。两种 message：①1-10 行（root=data / root=IndexXML）都是「EasyScanAdapterAction--影像跳转失败！:报文格式有误或头部信息不完整」；②11-15 行（root=IndexXML+data）是「??????!」（服务器返回的中文乱码，**不是没响应**）。但 11-15 行的请求**本身是非法 XML**——脚本把 `<?xml version...?>` 声明放进了 `<IndexXML>` 标签里面（`<IndexXML><?xml ...?><data>...`），所以服务器报的是解析错，**这 5 个不算有效外形测试**，要修脚本（声明必须在最外层，不能包在 IndexXML 里）。",
+  "T1_UP_MATRIX_15行": [
+    "1. root=data name=code action=code → HTTP 200 code=-500 EasyScanAdapterAction--影像跳转失败！ :报文格式有误或头部信息不完整",
+    "2. root=data name=step action=step → HTTP 200 code=-500 同上",
+    "3. root=data name=step action=code → HTTP 200 code=-500 同上",
+    "4. root=data name=lower action=code → HTTP 200 code=-500 同上",
+    "5. root=data name=空 action=code → HTTP 200 code=-500 同上",
+    "6. root=IndexXML name=code action=code → HTTP 200 code=-500 同上",
+    "7. root=IndexXML name=step action=step → HTTP 200 code=-500 同上",
+    "8. root=IndexXML name=step action=code → HTTP 200 code=-500 同上",
+    "9. root=IndexXML name=lower action=code → HTTP 200 code=-500 同上",
+    "10. root=IndexXML name=空 action=code → HTTP 200 code=-500 同上",
+    "11. root=IndexXML+data name=code action=code → HTTP 200 code=-500 ??????!",
+    "12. root=IndexXML+data name=step action=step → HTTP 200 code=-500 ??????!",
+    "13. root=IndexXML+data name=step action=code → HTTP 200 code=-500 ??????!",
+    "14. root=IndexXML+data name=lower action=code → HTTP 200 code=-500 ??????!",
+    "15. root=IndexXML+data name=空 action=code → HTTP 200 code=-500 ??????!"
+  ],
+  "T3_分歧点": {
+    "11-15行为什么不同": "请求是 `<IndexXML><?xml version=\"1.0\" encoding=\"UTF-8\"?><data>…</data></IndexXML>`——**XML 声明在根元素内部**，非法 XML；服务器报「??????!」（解析/编码错误）。所以这 5 行不是有效外形，说明不了问题",
+    "正确的两种外形（1-10行）": "服务器都回「报文格式有误或头部信息不完整」——即 **data 和 IndexXML 两种根都被认作格式不对**",
+    "请求样例（行1，值打码）": "`<?xml version=\"1.0\" encoding=\"UTF-8\"?><data><head name=\"1009\" version=\"1.0\"><action>1009</action><param></param><systemid></systemid><sessionid></sessionid><managecom>864103</managecom><usercode>XXX</usercode><channel>1</channel><netaccess></netaccess><language>zh-CHS</language></head><body><uploadbatch uniqueid=\"UUID\"><group caseno=\"LA0000000000000000TEST\"><doc uniqueid=\"UUID\" doccode=\"LA0000000000000000TEST\" busstype=\"LP2\" subtype=\"CA00206\" pagecount=\"1\" scanuser=\"XXX\" managecom=\"864103\" scancom=\"864103\" caseno=\"LA0000000000000000TEST\" scandate=\"…\" createdate=\"…\" updatedate=\"…\"><pages><WebPage uniqueid=\"UUID\" pagecode=\"1\" pagename=\"情况说明-TEST\" pagesuffix=\".jpg\" … /></pages></doc></group></uploadbatch></body></data>`",
+    "返回原文（行1）": "`<IndexXML><?xml version=\"1.0\" encoding=\"UTF-8\"?><data><head></head><result code=\"-500\"><message>EasyScanAdapterAction--影像跳转失败！\\n:报文格式有误或头部信息不完整</message></result><body></body></data></IndexXML>`"
+  },
+  "给主脑": {
+    "①脚本要修": "matrix 的 IndexXML+data 外形把 XML 声明放进了根元素里（非法），要改成 `<IndexXML><data>…</data></IndexXML>` 且声明在 IndexXML 外面，再重试这 5 个",
+    "②真正的怀疑": "1-10 行两种根都被判「格式有误或头部信息不完整」——更像 **head 里缺必需字段**（param/HeadParam 空、sessionid 空），而不是根节点名不对；EasyScan 的 head.param 来自 LV_UploadBatch.HeadParam（我们没拿到它生成逻辑）",
+    "③下一步建议": "a) 修 matrix 后重试 11-15；b) 试 head 里 param 填点东西（比如 token 或空对象）；c) 还是回到「让 EasyScan 真传一次 + 记录代理抓请求」最直接"
+  },
+  "红线": "只对 0684 发 UploadPrepared（没传图、没登记）；没改 EasyScan、没写库；反馈里没有 token/key/工号/立案号/域名（值全打码/占位）。"
+}
