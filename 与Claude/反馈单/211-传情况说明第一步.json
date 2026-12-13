@@ -1,0 +1,31 @@
+{
+  "任务号": "211-传情况说明第一步",
+  "执行方": "DSH（桌面会话）",
+  "执行时间": "2026-12-13 17:15~18:10",
+  "结论": "T1 卡在「单证扫描」位置：它在**列表页左侧菜单**（理赔处理 → 单证扫描），**初审详情页没有**，脚本在详情页上找所以报「页面上没找到」；没硬改，报文也没发（T3 没跑）。T2 对了 XML 结构，发现一处明确差异：**WebDoc.pages/props 是 [XmlArray] 包装**（`<pages><WebPage …/></pages>`），脚本写成了 `<pages …/>` 叶子。",
+  "T1_probe卡点": {
+    "现象": "UP_FAIL 页面上没找到「单证扫描」",
+    "原因": "「单证扫描」在 left menu（理赔处理 → 单证扫描），只存在于列表页（firstApprove / home）；初审详情页（firstApproveDetail）没有左侧菜单，也没有这个按钮",
+    "验证": "在 firstApprove 页面点「理赔处理」后，菜单里能找到「单证扫描」（HAS=True）；在 0684 详情页找不到",
+    "链接形式": "window.open（runner:// 链接），不是 a 标签（之前 208 抓过：window.open 收到 runner://...openEasyScanContainer?key=easyScan/<uuid>!;）",
+    "建议": "脚本改成：先 goto 列表页 → 展开「理赔处理」菜单 → 点「单证扫描」→ 截 window.open 的 runner 链接；不要依赖详情页"
+  },
+  "T2_XML差异": {
+    "正确的结构（反编译）": "<data><head name=\"…\" version=\"…\"><action/>…</head><body><uploadbatch uniqueid=\"…\"><group caseno=\"…\"><doc …><pages><WebPage …/></pages><props><WebDocProp …/></props></doc></group></uploadbatch></body></data>",
+    "脚本写的": "<doc …><pages uniqueid=\"…\" pagecode=\"1\" … /></doc>（pages 是叶子，带属性）",
+    "差异": "**WebDoc.pages 是 [XmlArray(\"pages\")] → 外层 <pages> 包装、内层每项是 <WebPage>（默认类型名，没有 XmlArrayItem 改名）**；props 同理 [XmlArray(\"props\")] → <props><WebDocProp …/></props>",
+    "对上的部分": "根 data ✓；head name/version 属性 + action/param/systemid/sessionid/managecom/usercode/channel/netaccess/language ✓；uploadbatch.uniqueid 是 XmlAttribute ✓；group 是 XmlElement（List，每项 <group>）✓；doc 的字段都是 XmlAttribute ✓；WebPage 的字段也都是 XmlAttribute ✓",
+    "日期格式": "脚本用 yyyy-MM-dd HH:mm:ss（now()），反编译里 ScanDate/ModifyDate 是 Common.FormatDateTime2(DateTime.Now)，格式一致（没看到反例）"
+  },
+  "T2_后两步结构": {
+    "UploadFiles": "WXUploadFiles（WebMsg，根 data）→ body.files（WBodyFiles）→ WebFiles：filepath（string）+ file（WebFilePack，List<WebFile>）。WebFile：fieldname=Page / sourcepath（本地路径）/ filename（页名+扩展名），在 multipart 里是独立的文件 part（不是 XML 字段）；XML 字段 IndexXML 里 body 是 <files filepath=\"…\">…</files>（file 是 List，元素名 file）",
+    "UploadIndex": "WXUploadIndex（WebMsg，根 data）→ body.uploadbatch，结构和 UploadPrepared 完全一样（ToWXUploadIndex 和 ToWXUploadPrepared 代码一模一样）"
+  },
+  "T3_没跑": "T1 卡住 + T2 有差异，没发 UploadPrepared（按任务「T2 没差异才 prepare」）",
+  "给主脑": [
+    "①脚本的单证扫描查找改成「先回列表页、展开理赔处理、点单证扫描」",
+    "②XML 的 pages/props 改成 XmlArray 包装：<pages><WebPage …/></pages>、<props><WebDocProp …/></props>",
+    "③改完可以先跑 probe（确认拿到配置），再 prepare 看返回 code/message"
+  ],
+  "红线": "没发任何上传消息（probe 都没到换配置那步）；没改 EasyScan、没写它的库；反馈不写 token/key/工号/立案号/域名。"
+}
