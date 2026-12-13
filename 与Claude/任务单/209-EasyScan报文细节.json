@@ -1,0 +1,33 @@
+{
+  "任务号": "209",
+  "下发方": "Claude",
+  "执行方": "DSH",
+  "目标": "208 很关键：ego 里点一次「单证扫描」就能拿 key → openEasyScanContainer 换到 ServerUri（/easyscan/init?token=JWT）、机构、工号，绕开 EasyScan 可行。只差最后一块：WebXmlContext / WebClient.SendMessage 的实现（HTTP 方法、Content-Type、XML 根节点和 head/body 写法、请求体是裸 XML 还是表单字段），以及 /easyscan/init?token= 这一步做什么。另：反馈里又写了工号原值，主脑已改成 XXX——工号也是账号，公开仓库一律不写。",
+  "先做": "git pull --rebase。反编译文本只放 私有\\；不上传、不改设置、不写库；不发飞书、不往台账写。",
+  "步骤": [
+    {
+      "编号": "T1",
+      "名称": "找 WebXmlContext 在哪",
+      "做法": "在 C:\\easyscanSinosoft\\EasyScan 5.0\\ 下所有 .dll/.exe（含子目录）里搜字符串 WebXmlContext、SendMessage、WebXml（findstr /m /s 或 Select-String），列出命中的文件；找到就用 207 的办法反编译那个文件里 WebXml 相关全部类型。",
+      "产出": "在哪个文件"
+    },
+    {
+      "编号": "T2",
+      "名称": "请求怎么发",
+      "做法": "从 SendMessage 跟到真正发 HTTP 的地方：①三条消息各发到哪（ServerUri 原样？加路径/参数？占位写）；②HTTP 方法、Content-Type、编码；③XML 根节点名、head 子节点（param 之外有没有消息名/时间/签名）、body 怎么包；④请求体是裸 XML 还是 form 字段（字段名）；⑤返回 XML 的根节点和 result/code/message 位置；⑥UploadFiles 的 multipart 里除了 Page 文件还有哪些字段（XML 消息本身放哪个字段）。用占位值写出三条完整请求样例（含请求头）。",
+      "产出": "三条请求的占位样例"
+    },
+    {
+      "编号": "T3",
+      "名称": "init 做什么",
+      "做法": "EasyScan 拿到 ServerUri 后第一个请求（init?token=…）是 GET 还是 POST、返回什么结构、返回里有没有后面要用的 session/cookie/上传地址/HeadParam。只看代码，不真发。",
+      "产出": "init 的作用和返回结构"
+    },
+    {
+      "编号": "T4",
+      "名称": "写结果并推",
+      "做法": "写 与Claude\\反馈单\\209-EasyScan报文细节.json（值一律占位；工号、token、key、域名都不写）；当前状态.md 加一行；commit + push；确认没提交 私有\\。",
+      "产出": "反馈单 209"
+    }
+  ]
+}

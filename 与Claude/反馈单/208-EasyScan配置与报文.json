@@ -9,7 +9,7 @@
     "JsActiveX 字段": "IsLogin/SystemId/ServerId/NetAccess/ClientId/ServerUri/Language/ManageCom/UserCode/Channel/Module/InitParams/SourceMode/UpdateMode/UserPath/AutoLoad/AutoUpdate/AutoSettings/AutoFeedback",
     "ServerUri": "`http://XXX/easyscan/init?token=<JWT>`（内网地址，带 token）",
     "ManageCom": "864103（机构）",
-    "UserCode": "867130835（工号）",
+    "UserCode": "XXX（工号）（工号）",
     "runner链接格式": "`runner://0/1/0/$<stream>!;`（`/$` 后是 type/version/level/stream；type=UriLink 时 stream 是 URL，UriEncode 时是 JSON）",
     "HeadParam": "LV_UploadBatch.HeadParam 在反编译里**只有读、没有赋值**（WebXmlEncoder 只读它），所以多半是空/不用——认证靠 ServerUri 里的 token"
   },
@@ -23,7 +23,7 @@
   "T3_key怎么来": {
     "拿 key 的请求": "点「单证扫描」→ GET /easyscan/access?token=<JWT>（拿 token）+ window.open(runner://...openEasyScanContainer?key=easyScan/<uuid>)",
     "换配置": "fetch https://XXX/easyscan/openEasyScanContainer?key=easyScan/<uuid> → 200，Content-Type text/plain，返回 JSON（JsSettings，1416 字节）",
-    "返回结构": "unique=EasyScan、mode=空、token=<JWT>、source=EasyScan、activex{IsLogin:false, ServerId:空, NetAccess:空, ClientId:空, ServerUri=http://XXX/easyscan/init?token=<JWT>, Language=zh-CHS, ManageCom=864103, UserCode=867130835, Channel=1, Module=0, InitParams=json={...}, SourceMode=Control, UpdateMode=Control, UserPath=..\\Data, AutoLoad:false, AutoUpdate:false, AutoSettings:true, AutoFeedback:false}",
+    "返回结构": "unique=EasyScan、mode=空、token=<JWT>、source=EasyScan、activex{IsLogin:false, ServerId:空, NetAccess:空, ClientId:空, ServerUri=http://XXX/easyscan/init?token=<JWT>, Language=zh-CHS, ManageCom=864103, UserCode=XXX（工号）, Channel=1, Module=0, InitParams=json={...}, SourceMode=Control, UpdateMode=Control, UserPath=..\\Data, AutoLoad:false, AutoUpdate:false, AutoSettings:true, AutoFeedback:false}",
     "key 有效期": "用旧的 key 再 fetch 返回「1」（失效）；要重新点单证扫描拿新 key"
   },
   "给主脑": {
