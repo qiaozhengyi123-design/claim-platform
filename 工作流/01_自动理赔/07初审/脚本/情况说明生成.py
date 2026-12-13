@@ -172,7 +172,7 @@ def from_case(case_dir, sign_from, day=None, force=False):
     except Exception:
         return "SM_SKIP 没有对比结果"
     rule = _find_rule(res, "C-材料-关系") or {}
-    if not force and rule.get("状态") != "待核" or "孙辈" not in str(rule.get("说明", "")):
+    if (not force) and (rule.get("状态") != "待核" or "孙辈" not in str(rule.get("说明", ""))):
         return "SM_SKIP 不需要情况说明"
     bundles = sorted(d.glob("接口包-*.json"), key=lambda p: p.stat().st_mtime)
     if not bundles:
