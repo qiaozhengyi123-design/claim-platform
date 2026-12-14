@@ -1920,7 +1920,7 @@ def compare(payload):
         cards_unread = int(hp.get("登记卡没读出") or 0)
         unsure_hukou = ""
         on_hukou = (ins_id in (hp.get("证件号") or []) or ins_birth in (hp.get("出生日期") or [])
-                    or any(len(r) == len(ins_id) == 18 and sum(x != y for x, y in zip(r, ins_id)) <= 2 for r in (hp.get("号码串") or [])))
+                    or any(len(ins_id) == 18 and 14 <= len(r) <= 18 and sum(x != y for x, y in zip(r, ins_id)) <= (2 if len(r) == 18 else 1) for r in (hp.get("号码串") or [])))
         if hp.get("读过") and (hp.get("证件号") or hp.get("出生日期") or hp.get("号码串")) and (ins_id or ins_birth) and not on_hukou:
             people = max(len(hp.get("证件号") or []), len(hp.get("号码串") or []), len(hp.get("出生日期") or []))
             if cards_unread:
