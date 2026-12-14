@@ -236,6 +236,7 @@ def page_record(index, cat, lines, score, layout=None):
     if kind == "户口本":
         rec["孙辈"] = 单据规则.grandchild_on_hukou(text)
         rec["户口本证件号"], rec["户口本出生日期"] = 单据规则.hukou_people(text)   # 259：关系证明看户口本上有没有被保人
+        rec["户口本登记卡"], rec["户口本号码串"] = 单据规则.hukou_card(text), 单据规则.id_runs(text)   # 260：登记卡页没读出人就不下「不同户」
     if kind == "出生证明":
         rec["出生证明出生日期"] = 单据规则.hukou_people(text)[1]   # 259：出生证明是不是被保人的
     elif "户主" in text and 单据规则.grandchild_on_hukou(text):

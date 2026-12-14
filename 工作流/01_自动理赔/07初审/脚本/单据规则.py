@@ -440,9 +440,26 @@ def hukou_people(text):
     """259：户口本这页上登记的人——身份证号（过校验的）和出生日期。关系证明要看户口本上到底有没有被保人，不能只数页数。"""
     flat = _flat(text)
     ids = sorted({m.upper() for m in re.findall(r"(?<!\d)\d{17}[\dXx](?![\dXx])", flat) if _id_ok(m)})
-    births = sorted({"%s-%02d-%02d" % (y, int(m), int(d)) for y, m, d in re.findall(r"出生(?:日期|时间)?[:：]?(\d{4})年(\d{1,2})月(\d{1,2})日", flat)})
+    # 260：出生日期也认 2016.01.01 / 2016-1-1 / 20160101（只认「出生」后面紧跟的，别把登记日期当成）
+    births = sorted({"%s-%02d-%02d" % (y, int(m), int(d)) for y, m, d in re.findall(r"出生(?:日期|时间)?[:：]?(\d{4})[年.\-/]?(\d{1,2})[月.\-/]?(\d{1,2})日?", flat)
+                     if 1 <= int(m) <= 12 and 1 <= int(d) <= 31})
     births = sorted(set(births) | {"%s-%s-%s" % (i[6:10], i[10:12], i[12:14]) for i in ids})
     return ids, births
+
+
+def hukou_card(text):
+    """260：这页是不是户口本里登记人的那种页（常住人口登记卡）——封面、户主页、注意事项页本来就没有人，不算「没读出来」。"""
+    return bool(re.search(r"常住人口登记卡|与户主关系|公民身份(?:证件)?号码", _flat(text)))
+
+
+def id_runs(text):
+    """260：页上所有像身份证号的 18 位串（不过校验）——OCR 常错一两位，校验不过，但跟被保人号码比还能认出来。"""
+    return sorted({m.upper() for m in re.findall(r"(?<!\d)\d{17}[\dXx](?![\dXx])", _flat(text))})
+
+
+def near_id(a, b, most=2):
+    """260：两个 18 位号码最多差 most 位就算同一个（OCR 认错一两位）。"""
+    return len(a) == len(b) == 18 and sum(x != y for x, y in zip(a.upper(), b.upper())) <= most
 
 
 def grandchild_on_hukou(text):
@@ -471,6 +488,9 @@ def selftest():
     no_title = "某某\n现金支付：50.00\n个人账户支付：0\n医保统筹基金支付：80.00"
     settle = "门诊费用结算单\n先行自付：12.00\n个人支付总额：300.00"
     checks = [
+        ("260：户口本出生日期写成 2016.01.01 / 20160101 也认", hukou_people("出生日期2016.01.01")[1] == ["2016-01-01"] and hukou_people("出生 20160101")[1] == ["2016-01-01"] and hukou_people("登记日期 2020.05.05")[1] == []),
+        ("260：登记卡页认得出，户主页不算", hukou_card("常住人口登记卡 姓名") and not hukou_card("居民户口簿 户别 户主姓名 住址")),
+        ("260：号码差两位算同一个，差三位不算", near_id("11010520160101123X", "11010520160101128X") and near_id("11010520160101123X", "11010520160701128X") and not near_id("11010520160101123X", "11010520170701128X")),
         ("259：户口本页读出人（号码过校验、出生日期）", hukou_people("常住人口登记卡 姓名 某某 出生日期 2016年1月1日 公民身份号码 11010520160101123X")[1] == ["2016-01-01"]),
         ("259：处方笺（正文、标题）", classify("某某医院 处方笺 费别 自费 处方编号 123 Rp 狂犬疫苗") == "处方笺" and title_type(["某某医院处方笺"]) == "处方笺"),
         ("255：心电图打印页（只有心电图+刻度）认成检查报告", classify("用药\n往病史\n2026年11月30日\n10mmV\n70 bpm\n心电图") == "检查报告"),

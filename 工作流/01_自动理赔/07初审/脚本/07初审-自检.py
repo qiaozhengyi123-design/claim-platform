@@ -80,6 +80,18 @@ for f in sorted(glob.glob(os.path.join(BASE, "*.mjs"))):
         if "offsetParent" in code:
             problems.append("%s 第 %d 行按 offsetParent 判可见（弹框是 fixed 定位，永远判成看不见），改用 内网弹框.mjs 或 getComputedStyle" % (os.path.basename(f), i))
 
+# 261：运行目录的脚本/规则表跟仓库不一样 = 改了没生效（DSH 260 查出运行目录一直是旧版，「同步」是空操作）
+REPO = r"C:\Users\qzy\Desktop\智能体平台总工作区\工作区\理赔助手\自动理赔平台\工作流\01_自动理赔\07初审\脚本"
+if os.path.isdir(REPO) and os.path.normcase(os.path.abspath(REPO)) != os.path.normcase(BASE):
+    import hashlib
+    h = lambda f: hashlib.md5(open(f, "rb").read()).hexdigest()
+    srcs = [f for f in glob.glob(os.path.join(REPO, "*")) if f.endswith((".py", ".mjs", ".ps1"))]
+    srcs += glob.glob(os.path.join(os.path.dirname(REPO), "规则", "*.json"))
+    stale = [os.path.basename(f) for f in srcs
+             if not os.path.exists(os.path.join(BASE, os.path.basename(f))) or h(f) != h(os.path.join(BASE, os.path.basename(f)))]
+    if stale:
+        problems.append("运行目录有 %d 个文件跟仓库不一样（改了没生效）：%s" % (len(stale), "、".join(sorted(stale)[:8])))
+
 summary = {
     "案件数": len(cases_out),
     "已采集": sum(1 for c in cases_out if c.get("collected")),

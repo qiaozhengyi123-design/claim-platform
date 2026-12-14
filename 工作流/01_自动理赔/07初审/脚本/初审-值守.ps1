@@ -58,8 +58,11 @@ $env:CLAIM_PLATFORM_ROOT = $Root      # 采集脚本按这个找网页插件的�
 # 255：每轮开跑前把仓库里的脚本和规则表同步到运行目录（DSH 255 查出运行目录脚本一直是旧的，改了不生效）——内容不一样才拷
 try {
     $synced = 0
-    $srcs = @(Get-ChildItem -LiteralPath $Here -File | Where-Object { $_.Extension -in '.py', '.mjs', '.ps1' -and $_.Name -ne '初审-值守.ps1' })
-    $rules = Join-Path (Split-Path $Here -Parent) '规则'
+    # 261：计划任务要是跑的是运行目录里那份值守，$Here 就是运行目录，「同步」成了自己拷自己（DSH 260 查出运行目录一直是旧脚本）→ 这时从仓库拷
+    $Repo = 'C:\Users\qzy\Desktop\智能体平台总工作区\工作区\理赔助手\自动理赔平台\工作流\01_自动理赔\07初审\脚本'
+    $Src = if ((Test-Path -LiteralPath (Join-Path $Here '07初审-一键.ps1')) -and ((Resolve-Path -LiteralPath $Here).Path -ne (Resolve-Path -LiteralPath $Base).Path)) { $Here } else { $Repo }
+    $srcs = @(Get-ChildItem -LiteralPath $Src -File | Where-Object { $_.Extension -in '.py', '.mjs', '.ps1' })
+    $rules = Join-Path (Split-Path $Src -Parent) '规则'
     if (Test-Path $rules) { $srcs += @(Get-ChildItem -LiteralPath $rules -File -Filter '*.json') }
     foreach ($f in $srcs) {
         $dst = Join-Path $Base $f.Name
@@ -67,7 +70,8 @@ try {
             Copy-Item -LiteralPath $f.FullName -Destination $dst -Force; $synced++
         }
     }
-    if ($synced) { Add-Content $LocalLog "$(Get-Date -Format s) 同步脚本/规则表到运行目录 $synced 个" -Encoding UTF8 }
+    if ($synced) { Add-Content $LocalLog "$(Get-Date -Format s) 同步脚本/规则表到运行目录 $synced 个（从 $Src）" -Encoding UTF8 }
+    if (-not $srcs.Count) { Add-Content $LocalLog "$(Get-Date -Format s) 同步脚本：源目录 $Src 一个文件都没有，没同步" -Encoding UTF8 }
 } catch { Add-Content $LocalLog "$(Get-Date -Format s) 同步脚本失败：$($_.Exception.Message)" -Encoding UTF8 }
 try {
     $simpleArg = @(); if ($c.autoSimple -ne $false) { $simpleArg = @('-SetSimple') }   # 071：默认开；不要了在 数据\自动初审.json 写 "autoSimple": false

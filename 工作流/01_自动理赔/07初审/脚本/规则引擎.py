@@ -773,6 +773,7 @@ def analyze_docs(pages):
     diagnoses = []   # 233
     evidence, evidence_known = set(), False   # 237
     hukou_ids, hukou_births, hukou_read = set(), set(), False   # 259
+    hukou_runs, hukou_cards_unread = set(), 0   # 260：没过校验的号码串（跟被保人比）、登记卡页一个人都没读出的页数
     birthcert_births, birthcert_read = set(), False
     grandchild = False
     rabies = False
@@ -809,6 +810,9 @@ def analyze_docs(pages):
             hukou_read = True
             hukou_ids.update(p.get("户口本证件号") or [])
             hukou_births.update(p.get("户口本出生日期") or [])
+            hukou_runs.update(p.get("户口本号码串") or [])
+            if p.get("户口本登记卡") and not (p.get("户口本证件号") or p.get("户口本出生日期") or p.get("户口本号码串")):
+                hukou_cards_unread += 1
         rabies = rabies or bool(p.get("狂犬"))
         m = re.search(r"第\s*(\d+)\s*页.*?共\s*(\d+)\s*页", _cmp_text(p.get("页码")))
         if t in NO_PAGE_CHECK:
@@ -834,7 +838,8 @@ def analyze_docs(pages):
                         if not any(same_hospital(h, r) for h in names for r in record_hospitals)})
     return {"类型计数": types, "模糊页": unclear, "模糊类型": unclear_types, "本地能读页": ocr_rescued, "缺页": gaps, "有发票无病历": no_record,
             "有总清单": has_total_list, "页数": len(pages), "事故经过": causes, "孙辈": grandchild,
-            "户口本人": {"读过": hukou_read, "证件号": sorted(hukou_ids), "出生日期": sorted(hukou_births)},
+            "户口本人": {"读过": hukou_read, "证件号": sorted(hukou_ids), "出生日期": sorted(hukou_births),
+                     "号码串": sorted(hukou_runs), "登记卡没读出": hukou_cards_unread},
             "出生证明": {"读过": birthcert_read, "出生日期": sorted(birthcert_births)}, "证据": sorted(evidence) if evidence_known else None,
             # 234：用户——有出院记录就以出院记录为准（95% 跟诊断证明/病案首页一样）；没有再看诊断证明、病案首页、入院记录
             "诊断": [d for k in ("出院小结", "诊断证明", "病案首页", "入院记录", "住院病历", "门诊病历") for t, d in diagnoses if t == k][:1],
@@ -1910,9 +1915,18 @@ def compare(payload):
         ins_id = re.sub(r"\s", "", _cmp_text(customer_view.get("证件号码"))).upper()
         ins_birth = ("%s-%s-%s" % (ins_id[6:10], ins_id[10:12], ins_id[12:14])) if len(ins_id) == 18 else ""
         absent_from_hukou = ""
-        if hp.get("读过") and (hp.get("证件号") or hp.get("出生日期")) and (ins_id or ins_birth):
-            if ins_id not in (hp.get("证件号") or []) and ins_birth not in (hp.get("出生日期") or []):
-                absent_from_hukou = "户口本上读到 %d 个人，没有被保人的号码和出生日期" % max(len(hp.get("证件号") or []), len(hp.get("出生日期") or []))
+        # 260：「不同户」会触发自动传情况说明（内网写），只在把握够的时候下：号码差一两位（OCR 认错）也算在；
+        # 户口本里有登记卡页一个人都没读出来，被保人可能就在那页上 → 不下不同户，交人工
+        cards_unread = int(hp.get("登记卡没读出") or 0)
+        unsure_hukou = ""
+        on_hukou = (ins_id in (hp.get("证件号") or []) or ins_birth in (hp.get("出生日期") or [])
+                    or any(len(r) == len(ins_id) == 18 and sum(x != y for x, y in zip(r, ins_id)) <= 2 for r in (hp.get("号码串") or [])))
+        if hp.get("读过") and (hp.get("证件号") or hp.get("出生日期") or hp.get("号码串")) and (ins_id or ins_birth) and not on_hukou:
+            people = max(len(hp.get("证件号") or []), len(hp.get("号码串") or []), len(hp.get("出生日期") or []))
+            if cards_unread:
+                unsure_hukou = "户口本读到 %d 个人，没有被保人；但还有 %d 页登记卡一个人都没读出来，被保人可能在那几页，人工看" % (people, cards_unread)
+            else:
+                absent_from_hukou = "户口本上读到 %d 个人，没有被保人的号码和出生日期" % people
         birth = bool(seen("出生证明")) or image_has("出生")
         bc = docs.get("出生证明") or {}
         if birth and bc.get("读过") and bc.get("出生日期") and ins_birth and ins_birth not in bc["出生日期"]:
@@ -1934,7 +1948,9 @@ def compare(payload):
             put("C-材料-关系", "关系证明", "待核", "户口本上没有被保人（%s；不同户），户口本证明不了申请人和孩子的关系：要出生证明，没有就用情况说明" % absent_from_hukou)
         elif hukou_pages and absent_from_hukou:
             put("C-材料-关系", "关系证明", "通过", "被保人不在户口本上（不同户），已附%s" % ("出生证明" if birth else "情况说明" + ("（值守自动生成并上传）" if payload.get("已传情况说明") else "")))
-        elif hukou_pages and hp.get("读过") and not (hp.get("证件号") or hp.get("出生日期")):
+        elif hukou_pages and unsure_hukou:
+            put("C-材料-关系", "关系证明", "待核", unsure_hukou)
+        elif hukou_pages and hp.get("读过") and not (hp.get("证件号") or hp.get("出生日期") or hp.get("号码串")):
             put("C-材料-关系", "关系证明", "待核", "户口本 %d 页，但一个人的号码/出生日期都没读出来，看不出被保人在不在上面，人工看" % hukou_pages)
         elif hukou_pages >= 2:
             put("C-材料-关系", "关系证明", "通过", "已见：户口本 %d 页%s" % (hukou_pages, "，被保人在户口本上" if hp.get("读过") else ""))
