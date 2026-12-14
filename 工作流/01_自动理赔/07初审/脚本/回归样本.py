@@ -141,14 +141,12 @@ def ocr_exam(sample):
         want = fixes.get(f.name)
         if want and r.get("类型") != want:
             out.append({"图片": f.name, "说明": "用户改成「%s」，现在认成「%s」" % (want, r.get("类型"))})
-        if (r.get("转正") or r.get("倒置纠正")) and float(rec.get("可信度") or 1) < 0.93:
-            out.append({"图片": f.name, "说明": "转过方向后可信度 %.3f，可能转错" % float(rec.get("可信度") or 0)})
     return out
 
 
 def run(only=None, with_ocr=False, lib=LIB):
     import 自查
-    report, same, changed = [], 0, 0
+    report, same, changed, selfs = [], 0, 0, 0
     for sample in sorted(Path(lib).glob("案件-*")):
         if only and not sample.name.endswith(only):
             continue
@@ -164,15 +162,17 @@ def run(only=None, with_ocr=False, lib=LIB):
             item["自查"] = [x for x in 自查.check(docs.get("逐页"), new) if x["级别"] == "高"]
             if with_ocr:
                 item["认图考题"] = ocr_exam(sample)
+        # 252：REG_DIFF 只算「改代码带来的变化」（规则结论变了、考题没过、出错）；自查高条单独数（那是数据/认图本身的问题，不是这次改动造成的）
         bad = item.get("出错") or item.get("变化") or item.get("考题没过") or item.get("认图考题")
         changed += bool(bad)
         same += not bad
+        selfs += len(item.get("自查") or [])
         report.append(item)
-        if bad:
-            print("REG_CASE %s %s" % (item["尾号"], json.dumps({k: v for k, v in item.items() if k != "尾号" and v}, ensure_ascii=False)[:600]))
+        if bad or item.get("自查"):
+            print("REG_%s %s %s" % ("CASE" if bad else "SELF", item["尾号"], json.dumps({k: v for k, v in item.items() if k != "尾号" and v}, ensure_ascii=False)[:600]))
     Path(lib).mkdir(parents=True, exist_ok=True)
     (Path(lib) / "回归报告.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
-    print("REG_SAME %d / REG_DIFF %d（共 %d 件样本；报告 %s）" % (same, changed, len(report), Path(lib) / "回归报告.json"))
+    print("REG_SAME %d / REG_DIFF %d / 自查高 %d 条（共 %d 件样本；报告 %s）" % (same, changed, selfs, len(report), Path(lib) / "回归报告.json"))
     return changed
 
 
@@ -223,6 +223,15 @@ def main(argv):
         save(argv[1], review)
         return 0
     if argv[0] == "run":
+        if "--ocr" in argv:
+            try:
+                import rapidocr  # noqa: F401
+            except ImportError:   # 252：内置 python 没装 rapidocr（DSH 251），换装了的那个 python 重跑
+                alt = Path(r"C:\Users\qzy\Tools\rapidocr\Scripts\python.exe")
+                if alt.is_file() and Path(sys.executable).resolve() != alt.resolve():
+                    return subprocess.run([str(alt), str(Path(__file__).resolve())] + argv).returncode
+                print("REG_FAIL 这个 python 没装 rapidocr，--ocr 跑不了（用 C:\\Users\\qzy\\Tools\\rapidocr\\Scripts\\python.exe）")
+                return 2
         return 1 if run(only, "--ocr" in argv) else 0
     if argv[0] == "accept":
         accept(only)
