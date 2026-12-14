@@ -55,6 +55,20 @@ try {
 } catch {}
 $started = (Get-Date).ToUniversalTime().ToString('o')
 $env:CLAIM_PLATFORM_ROOT = $Root      # 采集脚本按这个找网页插件的取值函数
+# 255：每轮开跑前把仓库里的脚本和规则表同步到运行目录（DSH 255 查出运行目录脚本一直是旧的，改了不生效）——内容不一样才拷
+try {
+    $synced = 0
+    $srcs = @(Get-ChildItem -LiteralPath $Here -File | Where-Object { $_.Extension -in '.py', '.mjs', '.ps1' -and $_.Name -ne '初审-值守.ps1' })
+    $rules = Join-Path (Split-Path $Here -Parent) '规则'
+    if (Test-Path $rules) { $srcs += @(Get-ChildItem -LiteralPath $rules -File -Filter '*.json') }
+    foreach ($f in $srcs) {
+        $dst = Join-Path $Base $f.Name
+        if (-not (Test-Path -LiteralPath $dst) -or (Get-FileHash -LiteralPath $dst).Hash -ne (Get-FileHash -LiteralPath $f.FullName).Hash) {
+            Copy-Item -LiteralPath $f.FullName -Destination $dst -Force; $synced++
+        }
+    }
+    if ($synced) { Add-Content $LocalLog "$(Get-Date -Format s) 同步脚本/规则表到运行目录 $synced 个" -Encoding UTF8 }
+} catch { Add-Content $LocalLog "$(Get-Date -Format s) 同步脚本失败：$($_.Exception.Message)" -Encoding UTF8 }
 try {
     $simpleArg = @(); if ($c.autoSimple -ne $false) { $simpleArg = @('-SetSimple') }   # 071：默认开；不要了在 数据\自动初审.json 写 "autoSimple": false
     if ($c.autoDedupe -ne $false) { $simpleArg += @('-Dedupe') }   # 197：内网删重复影像（用户 12-12 授权），默认开；不要了写 "autoDedupe": false
