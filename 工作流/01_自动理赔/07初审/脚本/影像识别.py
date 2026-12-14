@@ -126,6 +126,32 @@ def ocr_page(engine, data, side=None, rotate=None):
     return lines, (sum(scores) / len(scores) if scores else 0.0)
 
 
+def hukou_full_res(engine, index, cat, data, rec, turned=None):
+    """263/264：户口本登记卡页一个号码都没读出来 → 按摆正的方向用原图重认，读出号码就用（标「原图重认」）。
+    登记卡上身份证号那行字小，缩图常丢（0721 身份证明-02：缩图一个号码没读出，原图能读出前 14 位、就是被保人）。
+    认身份证明类、单据类、--redo 三条路都走这里（264：原来只加在单据那条路上，身份证明类那两条路没走到，改了没生效）。"""
+    r0 = rec["识别"]
+    if not (r0.get("类型") == "户口本" and r0.get("户口本登记卡") and not (r0.get("户口本号码串") or r0.get("户口本证件号"))):
+        return rec
+    try:
+        l2, s2, y2 = ocr_layout(engine, data, 4000, rotate=turned)
+        r2 = page_record(index, cat, l2, s2, y2)
+        if r2["识别"].get("户口本号码串") or r2["识别"].get("户口本证件号"):
+            r2["识别"]["原图重认"] = True
+            return r2
+    except Exception:
+        pass
+    return rec
+
+
+def id_page(engine, index, data, cat="身份证明类"):
+    """264：身份证明类一页：认字 → 单据记录（户口本登记卡没读出号码就原图重认）。下载认图（run_id）和 --redo 共用这一个，别再各写一份。
+    返回（文字行, 可信度, 单据记录）。"""
+    lines, score = ocr_page(engine, data)
+    rec = hukou_full_res(engine, index, cat, data, page_record(index, cat, lines, score))
+    return lines, score, rec
+
+
 FLIP_SIDE = 960   # 181：判正反只看个大概，缩小点省时间
 TURN_PLUS_180 = {None: 1, 0: 2, 2: 0, 1: None}
 
@@ -421,18 +447,7 @@ def doc_page(engine, index, cat, data):
         if best:
             flipped = flipped and best[5] == turned   # 换了方向，原来的「倒置纠正」就不算了
             _, rec, lines, score, lay, turned = best
-    r0 = rec["识别"]
-    if r0.get("类型") == "户口本" and r0.get("户口本登记卡") and not (r0.get("户口本号码串") or r0.get("户口本证件号")):
-        # 263：登记卡页的身份证号那行字小，1024 缩图常丢（0721 身份证明-02：缩图一个号码都没读出，原图能读出前 14 位、就是被保人）
-        # → 按摆正的方向用原图重认，读出号码就用
-        try:
-            l2, s2, y2 = ocr_layout(engine, data, 4000, rotate=turned)
-            r2 = page_record(index, cat, l2, s2, y2)
-            if r2["识别"].get("户口本号码串") or r2["识别"].get("户口本证件号"):
-                rec, lines, score, lay = r2, l2, s2, y2
-                rec["识别"]["原图重认"] = True
-        except Exception:
-            pass
+    rec = hukou_full_res(engine, index, cat, data, rec, turned)
     if flipped:
         rec["识别"]["倒置纠正"] = True
     if turned is not None:
@@ -761,11 +776,10 @@ def run_id(engine, bundle, out_dir, host, case_no, known_name):
         name = "身份证明-%02d.jpg" % index
         (img_dir / name).write_bytes(data)
         MANIFEST.append({"图片": name, "类别": ID_CATEGORY, "url": url, "md5": hashlib.md5(data).hexdigest()})
-        lines, score = ocr_page(engine, data)
+        lines, score, rec = id_page(engine, index, data)
         kind = 单据规则.classify("\n".join(lines))
         MANIFEST[-1].update(内容键=content_key("\n".join(lines), kind), 清晰分=clear_score(score, len(lines)))   # 245
         if kind in ("户口本", "出生证明", "情况说明"):
-            rec = page_record(index, "身份证明类", lines, score)
             rec["图片"] = name
             extra.append(rec)
             continue
@@ -819,7 +833,17 @@ def _hukou_redo_demo():
         r = doc_page(None, 2, "身份证明类", b"x")["识别"]
     finally:
         ocr_layout, upside_down = keep
-    return r.get("户口本号码串") == ["11010520160101"] and r.get("原图重认") is True and sides == [DOC_SIDE, 4000]
+    ok_doc = r.get("户口本号码串") == ["11010520160101"] and r.get("原图重认") is True and sides == [DOC_SIDE, 4000]
+    # 264：身份证明类（下载认图、--redo）走 id_page，也要原图重认
+    global ocr_page
+    keep2 = ocr_page
+    ocr_page = lambda engine, data, side=None, rotate=None: (["常住人口登记卡", "姓名 某某", "公民身份号码"], 0.95)
+    ocr_layout = fake
+    try:
+        _, _, r2 = id_page(None, 2, b"x")
+    finally:
+        ocr_page, (ocr_layout, upside_down) = keep2, keep
+    return ok_doc and r2["识别"].get("户口本号码串") == ["11010520160101"] and r2["识别"].get("原图重认") is True and r2["类别"] == "身份证明类"
 
 
 def selftest():
@@ -830,7 +854,7 @@ def selftest():
         {"subTypeName": "事件1-费用类", "otherInfos": [{"urlInfos": [{"url": "/c"}]}]}]}}}
     urls = id_image_urls(bundle, "https://core.example")
     checks = [
-        ("263：户口本登记卡页缩图没读出号码 → 原图重认", _hukou_redo_demo()),
+        ("263/264：户口本登记卡页缩图没读出号码 → 原图重认（单据、身份证明两条路都走）", _hukou_redo_demo()),
         ("版面：上方中间那行是标题", layout_of(["某县人民医院", "住院病案首页", "姓名", "性别"], [[[300, 20], [500, 20], [500, 50], [300, 50]], [[320, 60], [480, 60], [480, 90], [320, 90]], [[50, 300], [100, 300], [100, 320], [50, 320]], [[150, 300], [200, 300], [200, 320], [150, 320]]], 800, 1100)["标题"] == ["某县人民医院", "住院病案首页"]),
         ("版面：竖排多=图横着", layout_of(["门诊收费票据", "现金支付"], [[[10, 10], [40, 10], [40, 300], [10, 300]], [[60, 10], [90, 10], [90, 200], [60, 200]]], 800, 1100)["竖排"] == 1.0),
         ("续页：病案首页下一张认不出→病案首页续页；认出别的具体类型的不接", _link_demo() == ["病案首页", "病案首页", "检查报告", "发票", "费用清单", "门诊病历"]),
@@ -1013,8 +1037,7 @@ def redo_docs(case_dir):
             continue
         data = img.read_bytes()
         if str(p.get("类别", "")).startswith("身份证明"):
-            lines, score = ocr_page(engine, data)
-            rec = page_record(p.get("序号"), p.get("类别"), lines, score)
+            _, _, rec = id_page(engine, p.get("序号"), data, p.get("类别"))
         else:
             rec = doc_page(engine, p.get("序号"), p.get("类别") or "", data)
             save_upright(img, data, rec)
