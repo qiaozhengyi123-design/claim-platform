@@ -71,6 +71,15 @@ for d in CASES:
         problems.append(case_no + " 隐私嫌疑：" + "；".join(item["privacy"]))
     cases_out.append(item)
 
+# 260：内网脚本里按 offsetParent 判元素可见——弹框/下拉是 fixed 定位，offsetParent 永远是 null，判了就永远找不到（196 修过一处，设简易/改职业没跟着改，保存后的确认框没人点）
+for f in sorted(glob.glob(os.path.join(BASE, "*.mjs"))):
+    for i, line in enumerate(open(f, encoding="utf-8-sig"), 1):
+        code = line.split("//")[0]
+        if code.lstrip().startswith(("*", "/*")):
+            continue
+        if "offsetParent" in code:
+            problems.append("%s 第 %d 行按 offsetParent 判可见（弹框是 fixed 定位，永远判成看不见），改用 内网弹框.mjs 或 getComputedStyle" % (os.path.basename(f), i))
+
 summary = {
     "案件数": len(cases_out),
     "已采集": sum(1 for c in cases_out if c.get("collected")),

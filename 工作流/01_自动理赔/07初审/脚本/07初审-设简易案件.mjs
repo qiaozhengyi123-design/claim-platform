@@ -10,6 +10,7 @@
  * 输出最后一行：SIMPLE_PROBE <json> / SIMPLE_OK / SIMPLE_SKIP <原因> / SIMPLE_FAIL <原因>
  */
 import { readFile } from "node:fs/promises";
+import { confirmDialogs } from "./内网弹框.mjs";
 
 const BASE = "C:/Users/qzy/Desktop/智能体平台总工作区/保单层与理赔层信息对比";
 let req = {};
@@ -94,26 +95,17 @@ async function main() {
     return "";
   }, { text, neverSrc: NEVER.source });
 
-  // 弹窗：带「提交/删除」的点取消，其余点确定
-  const handleDialog = () => page.evaluate((neverSrc) => {
-    const t = (e) => ((e && (e.innerText || e.textContent)) || "").replace(/\s+/g, " ").trim();
-    const never = new RegExp(neverSrc);
-    const box = [...document.querySelectorAll(".el-message-box__wrapper, .el-dialog__wrapper")].find((w) => w.style.display !== "none" && w.offsetParent !== null);
-    if (!box) return "";
-    const btns = [...box.querySelectorAll("button")];
-    const pick = (re) => btns.find((x) => re.test(t(x)));
-    if (never.test(t(box))) { const c = pick(/取消|关闭|否/); if (c) c.click(); return "STOP:" + t(box).slice(0, 60); }
-    const ok = pick(/^(确定|确认|是)$/);
-    if (ok) ok.click();
-    return ok ? "OK" : "";
-  }, NEVER.source);
+  // 弹窗统一走 内网弹框.mjs（260：老写法按 offsetParent 判可见，fixed 弹框永远找不到，保存后的确认框没人点）
+  const seen = [];
   const step = async (text) => {
     const r = await click(text);
     if (r) return r;
     if (!(await waitIdle())) return "点「" + text + "」后页面转了 3 分钟还没停";
-    const d = await handleDialog();
-    if (d.startsWith("STOP:")) return "点「" + text + "」后弹窗带提交/删除，已点取消：" + d.slice(5);
-    if (d === "OK" && !(await waitIdle())) return "点「" + text + "」确认后页面转了 3 分钟还没停";
+    const d = await confirmDialogs(page, NEVER);
+    seen.push(...d.seen);
+    if (d.stop) return "点「" + text + "」后弹窗带提交/删除，已点取消：" + d.stop;
+    if (d.stuck) return "点「" + text + "」后弹窗没有确定按钮：" + d.stuck;
+    if (d.seen.length && !(await waitIdle())) return "点「" + text + "」确认后页面转了 3 分钟还没停";
     return "";
   };
 
@@ -141,7 +133,7 @@ async function main() {
     await page.waitForTimeout(1000);
   }
   const ok = after && after.radios.some((r) => r.text === "简易案件" && r.checked);
-  return (ok ? "SIMPLE_OK 刷新后核对过" : "SIMPLE_FAIL 刷新后页面不是简易案件（保存没生效）") + (msg ? " 提示：" + msg.slice(0, 80) : "");
+  return (ok ? "SIMPLE_OK 刷新后核对过" : "SIMPLE_FAIL 刷新后页面不是简易案件（保存没生效）") + (msg ? " 提示：" + msg.slice(0, 80) : "") + (seen.length ? " 弹框：" + seen.join(" / ") : "");
 }
 
 let out = "";

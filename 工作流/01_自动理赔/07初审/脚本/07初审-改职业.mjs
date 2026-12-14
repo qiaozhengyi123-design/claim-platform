@@ -11,6 +11,7 @@
  * 输出最后一行：OCC_PROBE <json> / OCC_OK / OCC_SKIP <原因> / OCC_FAIL <原因>
  */
 import { readFile } from "node:fs/promises";
+import { confirmDialogs } from "./内网弹框.mjs";
 
 const BASE = "C:/Users/qzy/Desktop/智能体平台总工作区/保单层与理赔层信息对比";
 let req = {};
@@ -83,7 +84,7 @@ async function main() {
     await page.waitForTimeout(400);
     const r = await page.evaluate((code) => {
       const t = (e) => ((e && (e.innerText || e.textContent)) || "").replace(/\s+/g, " ").trim();
-      const dd = [...document.querySelectorAll(".el-select-dropdown")].find((d) => d.style.display !== "none" && d.offsetParent !== null);
+      const dd = [...document.querySelectorAll(".el-select-dropdown")].find((d) => { const cs = getComputedStyle(d); return cs.display !== "none" && cs.visibility !== "hidden" && d.getClientRects().length > 0; });
       if (!dd) return "下拉没打开";
       const it = [...dd.querySelectorAll(".el-select-dropdown__item")].find((x) => t(x).startsWith(code + "--"));
       if (!it) { document.body.click(); return "下拉里没有 " + code; }
@@ -106,29 +107,17 @@ async function main() {
     b.click();
     return "";
   }, { text, neverSrc: NEVER.source });
-  // 弹窗：带「提交/删除」的点取消，其余点确定（用户：保存后有时弹确认）
-  const handleDialog = () => page.evaluate((neverSrc) => {
-    const t = (e) => ((e && (e.innerText || e.textContent)) || "").replace(/\s+/g, " ").trim();
-    const box = [...document.querySelectorAll(".el-message-box__wrapper, .el-dialog__wrapper")].find((w) => w.style.display !== "none" && w.offsetParent !== null);
-    if (!box) return "";
-    const btns = [...box.querySelectorAll("button")];
-    const pick = (re) => btns.find((x) => re.test(t(x)));
-    if (new RegExp(neverSrc).test(t(box))) { const c = pick(/取消|关闭|否/); if (c) c.click(); return "STOP:" + t(box).slice(0, 60); }
-    const ok = pick(/^(确定|确认|是)$/);
-    if (ok) ok.click();
-    return ok ? "OK:" + t(box).slice(0, 40) : "";
-  }, NEVER.source);
+  // 弹窗统一走 内网弹框.mjs（260：老写法按 offsetParent 判可见，fixed 弹框永远找不到，保存后的确认框没人点）
   const seen = [];
   const step = async (text) => {
     const r = await click(text);
     if (r) return r;
     if (!(await waitIdle())) return "点「" + text + "」后页面转了 3 分钟还没停";
-    for (let k = 0; k < 3; k++) {   // 弹框可能晚一点出来
-      const d = await handleDialog();
-      if (d.startsWith("STOP:")) return "点「" + text + "」后弹窗带提交/删除，已点取消：" + d.slice(5);
-      if (d.startsWith("OK:")) { seen.push(d.slice(3)); if (!(await waitIdle())) return "点「" + text + "」确认后页面转了 3 分钟还没停"; continue; }
-      await page.waitForTimeout(400);
-    }
+    const d = await confirmDialogs(page, NEVER);
+    seen.push(...d.seen);
+    if (d.stop) return "点「" + text + "」后弹窗带提交/删除，已点取消：" + d.stop;
+    if (d.stuck) return "点「" + text + "」后弹窗没有确定按钮：" + d.stuck;
+    if (d.seen.length && !(await waitIdle())) return "点「" + text + "」确认后页面转了 3 分钟还没停";
     return "";
   };
   // ② 修改 ③ 保存
