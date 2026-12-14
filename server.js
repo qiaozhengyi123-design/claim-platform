@@ -9576,27 +9576,37 @@ function labelImages(images) {
     }
     return null;
   };
-  let cur = null;   // 当前这份清单挂在哪（续页沿用）
-  const perKey = {};
+  // 先把清单页分成一份份（续页接在前一页后面），再按整份的合计金额对发票——合计常印在最后一页（0688：第3页才有合计）
+  const docs = [];
+  let open = null;
   for (const im of images) {
-    if (im.type === '发票') { cur = null; continue; }
+    if (im.type === '发票') { open = null; continue; }
     if (im.type !== '费用清单') {
-      cur = null;
+      open = null;
       count[im.type] = (count[im.type] || 0) + 1;
       im.label = im.type + count[im.type];
       continue;
     }
     const rec = im._rec || {};
     const m = /第(\d+)页/.exec(String(rec.页码 || ''));
-    const cont = cur && ((m && Number(m[1]) >= 2) || rec.续页);
-    if (!cont) {
-      const totals = (rec.清单合计 || []).map(Number).filter((x) => x > 0);
-      const hit = totals.length ? byAmount(totals) : null;
-      const before = [...invs].reverse().find((v) => v.at < im.n) || invs[0];
-      cur = hit ? nameOf(hit) : (before ? String(before.no) : '');
+    if (open && ((m && Number(m[1]) >= 2) || rec.续页)) open.push(im);
+    else { open = [im]; docs.push(open); }
+  }
+  const perKey = {};
+  for (const doc of docs) {
+    const totals = doc.flatMap((im) => ((im._rec || {}).清单合计 || []).map(Number).filter((x) => x > 0));
+    const hit = totals.length ? byAmount(totals) : null;
+    const before = [...invs].reverse().find((v) => v.at < doc[0].n) || invs[0];
+    const cur = hit ? nameOf(hit) : (before ? String(before.no) : '');
+    // 249：多页清单按页上印的页码标（用户批 0688：第1页、第3页在、缺第2页 → 标 1-1、1-3，看得出缺 1-2）；只有 1 页或没印页码的按顺序往下数
+    const used = (perKey[cur] = perKey[cur] || new Set());
+    for (const im of doc) {
+      const mk = /第(\d+)页\D*共(\d+)页/.exec(String((im._rec || {}).页码 || ''));
+      let k = mk && Number(mk[2]) >= 2 && !used.has(Number(mk[1])) ? Number(mk[1]) : 0;
+      if (!k) { k = 1; while (used.has(k)) k++; }
+      used.add(k);
+      im.label = cur ? '费用清单' + cur + '-' + k : '费用清单' + k;
     }
-    perKey[cur] = (perKey[cur] || 0) + 1;
-    im.label = cur ? '费用清单' + cur + '-' + perKey[cur] : '费用清单' + perKey[cur];
   }
   return images;
 }
