@@ -1,5 +1,5 @@
 ﻿# 138：叫醒主脑——在 Claude 桌面应用当前对话的输入框里写一句话，再点发送按钮（都走 Windows 无障碍接口，不模拟按键：16:00 实测按键传不进 Claude 窗口）
-# 找不到窗口/输入框、锁屏、窗口没到前面：一律不打字，只输出原因（relay 记日志）；你 2 分钟内动过键盘鼠标：输出 BUSY，relay 下一分钟再试
+# 找不到窗口/输入框、锁屏、窗口没到前面：一律不打字，只输出原因（relay 记日志）；你 20 秒内动过键盘鼠标：输出 BUSY，relay 下一分钟再试
 # 输出：SENT / NOT_SENT / NOT_TYPED / NO_SEND_BTN / DRAFT / AI_BUSY / BUSY / LOCKED / NO_WINDOW / NO_INPUT / ERR
 param([string]$Text = '看下git有没有反馈', [switch]$Probe)   # -Probe：只列出找到的窗口和输入框，不动窗口、不打字
 $ErrorActionPreference = 'Stop'
@@ -46,7 +46,7 @@ public static class ZW {
         exit 0
     }
     if (Get-Process LogonUI -ErrorAction SilentlyContinue) { 'LOCKED'; exit 3 }
-    if ([ZW]::IdleMs() -lt 120000) { 'BUSY'; exit 4 }
+    if ([ZW]::IdleMs() -lt 20000) { 'BUSY'; exit 4 }   # 262：写字、点发送都走无障碍接口不抢前台，输入框有草稿另有 DRAFT 拦着，2 分钟改 20 秒
     $p = Get-Process claude -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne [IntPtr]::Zero } | Select-Object -First 1
     if (-not $p) { 'NO_WINDOW'; exit 2 }
     $h = $p.MainWindowHandle

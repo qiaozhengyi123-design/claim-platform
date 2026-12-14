@@ -27,7 +27,9 @@ try {
 
     # 138：DSH 推了新反馈单（与Claude/反馈单/、与Claude/问题-*），就用「模拟真人操作」叫醒主脑：
     #      wake-claude.ps1 把 Claude 桌面应用调到前面，在输入框粘贴一句话并回车（主脑那个对话要开着）
-    # 10 分钟内最多叫一次；你正在用电脑（2 分钟内动过键盘鼠标）就等下一分钟；没叫成功下次再试；第一次运行只记下当前提交
+    # 262 改（用户嫌延迟高）：叫成功后不再冷却 10 分钟——有新反馈下一分钟就叫；
+    # 没叫成：一时的（你在动电脑、主脑在回复、输入框有草稿/没找到、没发出去）下一分钟再试，锁屏/窗口没开才等 5 分钟；同一个原因只记一次日志
+    # 第一次运行只记下当前提交
     # 测试：在本目录放一个 wake-test.flag，下一分钟发一句测试话
     function Wake-Zhunao([string]$text) {
         $o = (& powershell -NoProfile -ExecutionPolicy Bypass -STA -File (Join-Path $PSScriptRoot 'wake-claude.ps1') -Text $text 2>&1 | Out-String).Trim()
@@ -53,14 +55,17 @@ try {
         $s = $null; try { $s = Get-Content $st -Raw -Encoding UTF8 | ConvertFrom-Json } catch {}
         if (-not $s -or -not $s.seen) { @{ seen = $head; firedAt = '' } | ConvertTo-Json | Set-Content $st -Encoding UTF8; return }
         if ($s.seen -eq $head) { return }
-        if ($s.firedAt -and ((Get-Date) - [datetime]$s.firedAt).TotalMinutes -lt 10) { return }
+        if ($s.retryAt -and (Get-Date) -lt [datetime]$s.retryAt) { return }
         $names = G -c core.quotepath=false log --author='Local Agent' --name-only --pretty=format: ($s.seen + '..' + $head)
         $hits = @($names -split "`r?`n" | ForEach-Object { $_.Trim() } | Where-Object { $_ -match '^与Claude/(反馈单/|问题-)' } | Sort-Object -Unique)
         if (-not $hits.Count) { @{ seen = $head; firedAt = [string]$s.firedAt } | ConvertTo-Json | Set-Content $st -Encoding UTF8; return }
+        if ($s.firedAt -and ((Get-Date) - [datetime]$s.firedAt).TotalSeconds -lt 50) { return }   # 刚叫过（同一分钟里别叫两次）
         $o = Wake-Zhunao ('看下git有没有反馈（relay 自动发：DSH 新反馈 ' + (($hits | ForEach-Object { Split-Path $_ -Leaf }) -join '、') + '）')
-        if ($o -match 'BUSY') { return }   # 你在用电脑，下一分钟再看
-        if ($o -match '^SENT') { @{ seen = $head; firedAt = (Get-Date -Format s) } | ConvertTo-Json | Set-Content $st -Encoding UTF8; L ('已叫醒主脑：' + ($hits -join '；')) }
-        else { @{ seen = $s.seen; firedAt = (Get-Date -Format s) } | ConvertTo-Json | Set-Content $st -Encoding UTF8; L ('叫醒主脑没成（10 分钟后再试）：' + $o) }
+        if ($o -match '^SENT') { @{ seen = $head; firedAt = (Get-Date -Format s) } | ConvertTo-Json | Set-Content $st -Encoding UTF8; L ('已叫醒主脑：' + ($hits -join '；')); return }
+        $why = ($o -split '\s')[0]
+        $wait = if ($why -match '^(LOCKED|NO_WINDOW)$') { 5 } else { 1 }
+        if ($why -ne [string]$s.lastFail) { L ('叫醒主脑没成（' + $wait + ' 分钟后再试）：' + $o) }
+        @{ seen = $s.seen; firedAt = [string]$s.firedAt; retryAt = (Get-Date).AddMinutes($wait).AddSeconds(-10).ToString('s'); lastFail = $why } | ConvertTo-Json | Set-Content $st -Encoding UTF8
     }
     $dirty = G status --porcelain
     if (Test-Path $marker) {
