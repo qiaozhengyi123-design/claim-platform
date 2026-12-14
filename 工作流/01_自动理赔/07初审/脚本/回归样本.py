@@ -9,7 +9,7 @@
 用法：
   python 回归样本.py save <案件目录> [--review 批注.json]   存一件（每周清空前平台自动调；也可手动补）
   python 回归样本.py run [--ocr] [--only 尾号]                全部样本重算对比，和基线比，出 回归报告.json
-  python 回归样本.py accept [--only 尾号]                     确认这次变化是对的 → 把新结果定为基线
+  python 回归样本.py accept [--ocr] [--only 尾号]             确认这次变化是对的 → 把新结果定为基线（--ocr 连考题页的认图快照一起更新）
   python 回归样本.py --selftest
 输出最后一行：REG_SAME n / REG_DIFF m（m>0 要逐条看 回归报告.json：变好写进反馈，变坏就改代码）
 """
@@ -141,6 +141,11 @@ def ocr_exam(sample):
         want = fixes.get(f.name)
         if want and r.get("类型") != want:
             out.append({"图片": f.name, "说明": "用户改成「%s」，现在认成「%s」" % (want, r.get("类型"))})
+        # 253：存下的单据识别是快照，认图改了不会自己体现——考题页重认后跟快照比，类型/金额/方向变了都列出来（变好变坏由人判）
+        o = (old.get(f.name) or {}).get("识别") or {}
+        for k in ("类型", "金额合计", "转正方向", "倒置纠正", "页码"):
+            if o.get(k) != r.get(k) and not (k == "类型" and want and r.get(k) == want):
+                out.append({"图片": f.name, "说明": "%s：快照「%s」→ 现在「%s」" % (k, o.get(k), r.get(k))})
     return out
 
 
@@ -176,11 +181,32 @@ def run(only=None, with_ocr=False, lib=LIB):
     return changed
 
 
-def accept(only=None, lib=LIB):
+def refresh_snapshot(sample):
+    """253：accept --ocr——考题页重认的结果写回样本里的单据识别快照，以后就跟新认图比。"""
+    snap = _latest(sample, "单据识别-*.json")
+    data = _load(snap) if snap else None
+    if not data or not (sample / "影像").is_dir():
+        return 0
+    import 影像识别
+    from rapidocr import RapidOCR
+    engine, n = RapidOCR(), 0
+    for p in data.get("逐页") or []:
+        f = sample / "影像" / str(p.get("图片") or "")
+        if p.get("图片") and f.is_file():
+            rec = 影像识别.doc_page(engine, p.get("序号"), p.get("类别") or "", f.read_bytes())
+            p["识别"], p["可信度"] = rec.get("识别"), rec.get("可信度")
+            n += 1
+    snap.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    return n
+
+
+def accept(only=None, lib=LIB, with_ocr=False):
     n = 0
     for sample in sorted(Path(lib).glob("案件-*")):
         if only and not sample.name.endswith(only):
             continue
+        if with_ocr:
+            refresh_snapshot(sample)
         with tempfile.TemporaryDirectory() as tmp:
             new, err = rebuild(sample, Path(tmp))
         if not err:
@@ -222,7 +248,7 @@ def main(argv):
         review = argv[argv.index("--review") + 1] if "--review" in argv else None
         save(argv[1], review)
         return 0
-    if argv[0] == "run":
+    if argv[0] in ("run", "accept"):
         if "--ocr" in argv:
             try:
                 import rapidocr  # noqa: F401
@@ -232,10 +258,10 @@ def main(argv):
                     return subprocess.run([str(alt), str(Path(__file__).resolve())] + argv).returncode
                 print("REG_FAIL 这个 python 没装 rapidocr，--ocr 跑不了（用 C:\\Users\\qzy\\Tools\\rapidocr\\Scripts\\python.exe）")
                 return 2
+        if argv[0] == "accept":
+            accept(only, with_ocr="--ocr" in argv)
+            return 0
         return 1 if run(only, "--ocr" in argv) else 0
-    if argv[0] == "accept":
-        accept(only)
-        return 0
     print(__doc__)
     return 2
 
