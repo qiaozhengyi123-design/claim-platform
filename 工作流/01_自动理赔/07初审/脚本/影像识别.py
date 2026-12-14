@@ -523,6 +523,8 @@ def run_docs(engine, bundle, out_dir, host, case_no, extra_pages=()):
             MANIFEST.append({"图片": "单据-%02d.jpg" % index, "类别": cat, "url": url, "md5": hashlib.md5(data).hexdigest()})
             rec = doc_page(engine, index, cat, data)
             save_upright(img_dir / ("单据-%02d.jpg" % index), data, rec)
+            r0 = rec.get("识别") or {}
+            MANIFEST[-1].update(内容键=content_key("", r0.get("类型"), r0), 清晰分=clear_score(rec.get("可信度"), 0))   # 245
             pages.append(rec)
         except Exception as exc:
             pages.append({"序号": index, "类别": cat, "错误": str(exc)[:200]})
@@ -586,30 +588,79 @@ def is_front(lines):
 MANIFEST = []   # 194：这次下载的每张图（图片名/影像类别/下载地址/md5），找重复页、在内网删重复页用
 
 
+def content_key(text, kind, rec=None):
+    """245：同一张东西重拍/重扫（图不一样、md5 不同）也要认成重复（用户 12-14：身份证、户口本、发票、费用清单重复的一律删）。
+    返回「这是哪张东西」的键：身份证人像面按号码、国徽面按有效期限、户口本按页上号码/户号、清单按页码+合计；认不准返回空（不删）。"""
+    flat = re.sub(r"\s+", "", str(text or ""))
+    rec = rec or {}
+    if kind == "户口本":
+        m = ID_RE.search(flat)
+        if m:
+            return "户口本|" + m.group(0).upper()
+        m = re.search(r"户号[:：]?(\d{6,})", flat)
+        return ("户口本首页|" + m.group(1)) if m else ""
+    if kind == "出生证明":
+        m = re.search(r"[A-Z]\d{9}", flat)
+        return ("出生证明|" + m.group(0)) if m else ""
+    if kind == "费用清单":
+        totals = rec.get("清单合计") or []
+        marker = str(rec.get("页码") or "")
+        return ("费用清单|%s|%s" % (marker, ",".join("%.2f" % float(x) for x in sorted(totals)))) if totals else ""
+    if kind == "身份证" or (kind in ("", None, "未识别") and ("签发机关" in flat or "公民身份号码" in flat)):
+        m = ID_RE.search(flat)
+        if m and ("姓名" in flat or "住址" in flat or "公民身份" in flat or "出生" in flat):
+            return "身份证人像面|" + m.group(0).upper()
+        if "签发机关" in flat or "有效期" in flat:
+            dates = re.findall(r"(\d{4})[.\-/年]?(\d{2})[.\-/月]?(\d{2})", flat)
+            if dates:
+                return "身份证国徽面|" + "|".join("".join(d) for d in dates[:2])
+    return ""
+
+
+def clear_score(score, n_lines):
+    """245：几张一样的留哪张——平均可信度高、认出的字多的那张更清楚（用户 12-14：能判断哪张清晰就留哪张）。"""
+    return round(float(score or 0) + min(int(n_lines or 0), 200) / 2000.0, 4)
+
+
 def find_duplicates(manifest, pages):
-    """194：重复页（用户 12-12：完全一样的图 + 同号发票都在内网自动删，每组留第一张）。
-    ① md5 一样 = 同一张图传了几次；② 发票号码一样（金额也一样或认不出金额）= 同一张发票传了几次。"""
-    dup, first_md5, first_inv = [], {}, {}
+    """194：重复页（用户 12-12：完全一样的图 + 同号发票都在内网自动删）。
+    ① md5 一样 = 同一张图传了几次（留第一张）；② 发票号码一样（金额也一样或认不出金额）= 同一张发票传了几次；
+    ③ 245：同一张身份证/户口本页/出生证明/费用清单重拍重扫（内容键一样）——用户 12-14 授权；②③ 每组留最清楚的那张。"""
+    dup, first_md5 = [], {}
     by_name = {m["图片"]: m for m in manifest}
     for m in manifest:
         keep = first_md5.setdefault(m["md5"], m)
         if keep is not m:
             dup.append(dict(m, 同于=keep["图片"], 同于url=keep.get("url", ""), 依据="完全一样的图"))
     done = {d["图片"] for d in dup}
+    score = {m["图片"]: float(m.get("清晰分") or 0) for m in manifest}
     for p in pages:
+        if p.get("图片") in by_name and not by_name[p["图片"]].get("清晰分"):
+            score[p["图片"]] = clear_score(p.get("可信度"), 0)
+    groups = {}
+    for p in pages:   # ② 同号发票
         r = p.get("识别") or {}
         no = str(r.get("发票号码") or "").strip()
         if r.get("类型") != "发票" or len(no) < 6 or p.get("图片") in done or p.get("图片") not in by_name:
             continue
+        g = groups.setdefault("发票|" + no, [])
         amt = r.get("金额合计")
-        keep = first_inv.get(no)
-        if keep is None:
-            first_inv[no] = (p, amt)
-            continue
-        if amt and keep[1] and abs(float(amt) - float(keep[1])) > 0.01:
+        if g and amt and g[0][1] and abs(float(amt) - float(g[0][1])) > 0.01:
             continue   # 同号不同金额：不当重复（可能认错号），不删
-        m = by_name[p["图片"]]
-        dup.append(dict(m, 同于=keep[0]["图片"], 同于url=by_name[keep[0]["图片"]].get("url", ""), 依据="同号发票（尾号%s）" % no[-4:]))
+        g.append((p["图片"], amt, "同号发票（尾号%s）" % no[-4:]))
+    for m in manifest:   # ③ 内容一样
+        key = m.get("内容键")
+        if key and m["图片"] not in done:
+            groups.setdefault(key, []).append((m["图片"], None, "同一张%s重拍/重扫" % key.split("|")[0]))
+    for g in groups.values():
+        names = list(dict.fromkeys(x[0] for x in g))
+        if len(names) < 2:
+            continue
+        keep = max(names, key=lambda n: (score.get(n, 0), -names.index(n)))
+        for n in names:
+            if n != keep and n not in done:
+                done.add(n)
+                dup.append(dict(by_name[n], 同于=keep, 同于url=by_name[keep].get("url", ""), 依据=g[0][2] + "（留最清楚的 %s）" % keep))
     return dup
 
 
@@ -673,6 +724,7 @@ def run_id(engine, bundle, out_dir, host, case_no, known_name):
         MANIFEST.append({"图片": name, "类别": ID_CATEGORY, "url": url, "md5": hashlib.md5(data).hexdigest()})
         lines, score = ocr_page(engine, data)
         kind = 单据规则.classify("\n".join(lines))
+        MANIFEST[-1].update(内容键=content_key("\n".join(lines), kind), 清晰分=clear_score(score, len(lines)))   # 245
         if kind in ("户口本", "出生证明", "情况说明"):
             rec = page_record(index, "身份证明类", lines, score)
             rec["图片"] = name
@@ -741,6 +793,11 @@ def selftest():
         ("住址跨行拼接", f.get("住址") == "河南省洛阳市偃师区某村1号"),
         ("身份证号校验通过才收", f.get("身份证号") == "110101199001010015" and "身份证号" not in parse_id_card(["110101199001010018"])),
         ("校验码 X 大写", id_checksum_ok("11010519491231002x")),
+        ("245 内容键：人像面按号码、国徽面按期限、户口本页按号码", content_key("姓名 某某 公民身份号码 410322201601013518", "身份证") == "身份证人像面|410322201601013518"
+         and content_key("签发机关 某县公安局 有效期限 2016.01.01-2026.01.01", "身份证") == "身份证国徽面|20160101|20260101"
+         and content_key("常住人口登记卡 公民身份号码 410322201601013518", "户口本") == "户口本|410322201601013518"),
+        ("245 同一张身份证拍三次 → 留最清楚的，删两张", [d["图片"] for d in find_duplicates(
+            [{"图片": "身份证明-0%d.jpg" % i, "md5": str(i), "url": "u%d" % i, "内容键": "身份证人像面|X", "清晰分": sc} for i, sc in ((3, .9), (5, .97), (9, .8))], [])] == ["身份证明-03.jpg", "身份证明-09.jpg"]),
         ("正面判定", is_front(lines) and not is_front(["中华人民共和国", "居民身份证", "签发机关"])),
         ("只取身份证明类、补全地址", urls == ["https://core.example/download/api/v1/download/file?objectKey=a", "https://x/b"]),
         ("缺字段不臆造", parse_id_card(["性别女"]) == {"性别": "女"}),
@@ -907,7 +964,21 @@ def redo_docs(case_dir):
         redone += 1
     link_continuations(pages)
     cats = {p.get("图片"): p.get("类别", "") for p in pages}
-    write_manifest(out, pages, [dict(m, 类别=m["类别"] or cats.get(m["图片"], "")) for m in local_manifest(out)])
+    items = [dict(m, 类别=m["类别"] or cats.get(m["图片"], "")) for m in local_manifest(out)]
+    by_page = {p.get("图片"): p for p in pages}
+    for m in items:   # 245：重认时也算内容键/清晰分——单据页用刚认的结果，身份证照（不在逐页里）补认一遍
+        p = by_page.get(m["图片"])
+        if p and "识别" in p:
+            r0 = p["识别"]
+            m.update(内容键=content_key("", r0.get("类型"), r0), 清晰分=clear_score(p.get("可信度"), 0))
+        elif m["图片"].startswith("身份证明"):
+            try:
+                lines, score = ocr_page(engine, (out / "影像" / m["图片"]).read_bytes())
+                text = "\n".join(lines)
+                m.update(内容键=content_key(text, 单据规则.classify(text)), 清晰分=clear_score(score, len(lines)))
+            except Exception:
+                pass
+    write_manifest(out, pages, items)
     (out / ("单据识别-%s.json" % case_no)).write_text(json.dumps({
         "模型": "本地 RapidOCR + 单据规则（--redo 用本机图片重认）", "识别时间": datetime.now().isoformat(timespec="seconds"),
         "张数": len(pages), "用时秒": round(time.time() - started), "逐页": pages}, ensure_ascii=False, indent=2), encoding="utf-8")

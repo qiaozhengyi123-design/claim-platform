@@ -119,25 +119,80 @@ async function main() {
   const groups = {};
   for (const d of dupList) (groups[d.类别 || "?"] ||= []).push(d);
   const report = [];
+  // 245：影像列表一页只显示 10 行，超过 10 张要翻页（用户 12-14：发票第 14 张在第二页第四个，行上不会标 14）——
+  // 每类先翻遍所有页读出全部行（全局行号 =（页-1）×每页行数 + 页内行号），删的时候从最后一页往前删，前面页的行号就不会变。
+  const clickCat = (pg, cat) => pg.evaluate((cat) => {
+    const t = (e) => ((e && (e.innerText || e.textContent)) || "").replace(/\s+/g, " ").trim();
+    const vis = (e) => { const r = e.getBoundingClientRect(); return !!(e.offsetWidth || e.offsetHeight || r.width || r.height); };
+    // 194 补：本地类别是「身份证明」，内网表格叫「身份证明类」
+    const cells = [...document.querySelectorAll(".el-table__body td .cell, .el-table__body td")].filter(vis);
+    const cell = cells.find((e) => t(e) === cat) || cells.find((e) => t(e) === cat + "类") || cells.find((e) => t(e).startsWith(cat) && t(e).length <= cat.length + 2);
+    if (!cell) return false;
+    cell.click();
+    return true;
+  }, cat);
+  // 列表那张表的分页条：当前第几页、一共几页
+  const pager = (pg) => pg.evaluate(() => {
+    const t = (e) => ((e && (e.innerText || e.textContent)) || "").replace(/\s+/g, " ").trim();
+    const vis = (e) => { const r = e.getBoundingClientRect(); return !!(e.offsetWidth || e.offsetHeight || r.width || r.height); };
+    const tb = [...document.querySelectorAll(".el-table")].filter(vis).find((x) => /文件HTTP路径|影像ID|下载/.test([...x.querySelectorAll(".el-table__header th")].map(t).join(" ")));
+    if (!tb) return { cur: 1, max: 1 };
+    let box = tb.parentElement, pgn = null;
+    for (let k = 0; k < 6 && box && !pgn; k++, box = box.parentElement) pgn = [...box.querySelectorAll(".el-pagination")].find(vis);
+    if (!pgn) return { cur: 1, max: 1 };
+    const nums = [...pgn.querySelectorAll(".el-pager li.number")].map((li) => Number(t(li))).filter((n) => n > 0);
+    const act = pgn.querySelector(".el-pager li.active, .el-pager li.is-active");
+    const total = (t(pgn).match(/共\s*(\d+)\s*条/) || [])[1];
+    return { cur: act ? Number(t(act)) : 1, max: Math.max(1, ...nums), total: total ? Number(total) : null };
+  });
+  const gotoPage = async (pg, n) => {
+    for (let k = 0; k < 30; k++) {
+      const pi = await pager(pg);
+      if (pi.cur === n) return true;
+      await pg.evaluate(({ n, dir }) => {
+        const t = (e) => ((e && (e.innerText || e.textContent)) || "").replace(/\s+/g, " ").trim();
+        const vis = (e) => { const r = e.getBoundingClientRect(); return !!(e.offsetWidth || e.offsetHeight || r.width || r.height); };
+        const tb = [...document.querySelectorAll(".el-table")].filter(vis).find((x) => /文件HTTP路径|影像ID|下载/.test([...x.querySelectorAll(".el-table__header th")].map(t).join(" ")));
+        let box = tb && tb.parentElement, pgn = null;
+        for (let k = 0; k < 6 && box && !pgn; k++, box = box.parentElement) pgn = [...box.querySelectorAll(".el-pagination")].find(vis);
+        if (!pgn) return;
+        const li = [...pgn.querySelectorAll(".el-pager li.number")].find((x) => Number(t(x)) === n);
+        if (li) { li.click(); return; }
+        const btn = pgn.querySelector(dir > 0 ? ".btn-next" : ".btn-prev");
+        if (btn && !btn.disabled) btn.click();
+      }, { n, dir: n > pi.cur ? 1 : -1 });
+      await waitIdle(pg);
+      await pg.waitForTimeout(300);
+    }
+    return (await pager(pg)).cur === n;
+  };
+  const readAll = async (pg) => {
+    let first = null;
+    for (let i = 0; i < 10 && !first; i++) { first = await readRows(pg); if (!first) await pg.waitForTimeout(500); }
+    if (!first) return null;
+    const pi = await pager(pg);
+    if (pi.max <= 1) return { headers: first.headers, size: first.rows.length, pages: 1, rows: first.rows.map((r) => ({ ...r, p: 1, g: r.i })) };
+    if (!(await gotoPage(pg, 1))) return null;
+    const all = [];
+    let size = 0;
+    for (let n = 1; n <= pi.max; n++) {
+      if (n > 1 && !(await gotoPage(pg, n))) return null;
+      const r = await readRows(pg);
+      if (!r) return null;
+      if (n === 1) size = r.rows.length;
+      for (const row of r.rows) all.push({ ...row, p: n, g: (n - 1) * size + row.i });
+    }
+    return { headers: first.headers, size, pages: pi.max, total: pi.total, rows: all };
+  };
+
   for (const [cat, list] of Object.entries(groups)) {
     // ② 点表格里这一类（影像名称那格）
-    const hit = await img.evaluate((cat) => {
-      const t = (e) => ((e && (e.innerText || e.textContent)) || "").replace(/\s+/g, " ").trim();
-      const vis = (e) => { const r = e.getBoundingClientRect(); return !!(e.offsetWidth || e.offsetHeight || r.width || r.height); };
-      // 194 补：本地类别是「身份证明」，内网表格叫「身份证明类」
-      const cells = [...document.querySelectorAll(".el-table__body td .cell, .el-table__body td")].filter(vis);
-      const cell = cells.find((e) => t(e) === cat) || cells.find((e) => t(e) === cat + "类") || cells.find((e) => t(e).startsWith(cat) && t(e).length <= cat.length + 2);
-      if (!cell) return false;
-      cell.click();
-      return true;
-    }, cat);
-    if (!hit) { report.push({ 类别: cat, 结果: "表格里没找到这一类" }); continue; }
+    if (!(await clickCat(img, cat))) { report.push({ 类别: cat, 结果: "表格里没找到这一类" }); continue; }
     await waitIdle(img);
-    let got = null;
-    for (let i = 0; i < 10 && !got; i++) { got = await readRows(img); if (!got) await img.waitForTimeout(500); }
-    if (!got) { report.push({ 类别: cat, 结果: "点了没出「影像信息修改」页列表" }); continue; }
-    // 194 补：同一张图传两次时两行的下载地址（objectKey）一模一样（DSH 194 实测），按地址分不出删/留——
-    // 同一地址的行按列表顺序：第一行留，后面的行删；地址不一样的（同号发票等）按地址各找各的行
+    const got = await readAll(img);
+    if (!got) { report.push({ 类别: cat, 结果: "点了没出「影像信息修改」页列表（或翻页没翻过去）" }); continue; }
+    if (got.total && got.total !== got.rows.length) { report.push({ 类别: cat, 结果: "翻页读到 " + got.rows.length + " 行，分页条写共 " + got.total + " 条，对不上，不删" }); continue; }
+    // 194 补：同一张图传两次时两行的下载地址（objectKey）一模一样——同一地址的行按列表顺序第一行留、后面的删
     const rowsOf = (u) => got.rows.filter((r) => hasKey(r.text, u));
     const used = new Set();
     const del = [];
@@ -146,70 +201,79 @@ async function main() {
       const keepRows = rowsOf(d.同于url);
       if (!keepRows.length) { keepMissing.push(d.同于); continue; }
       const keepRow = keepRows[0];
-      const cand = rowsOf(d.url).filter((r) => r.i !== keepRow.i && !used.has(r.i));
-      if (cand.length) { used.add(cand[0].i); del.push({ d, row: cand[0] }); }
+      used.add(keepRow.g);
+      const cand = rowsOf(d.url).filter((r) => r.g !== keepRow.g && !used.has(r.g));
+      if (cand.length) { used.add(cand[0].g); del.push({ d, row: cand[0] }); }
     }
-    const item = { 类别: cat, 共几行: got.rows.length, 表头: got.headers, 要删: del.map((x) => x.d.图片 + "（行" + (x.row.i + 1) + "，" + x.d.依据 + "）"), 列表里找不到的: list.filter((d) => !del.some((x) => x.d === d)).map((d) => d.图片) };
+    const where = (r) => (got.pages > 1 ? "第" + r.p + "页第" + (r.i + 1) + "行" : "行" + (r.i + 1));
+    const item = { 类别: cat, 共几行: got.rows.length, 共几页: got.pages, 表头: got.headers, 要删: del.map((x) => x.d.图片 + "（" + where(x.row) + "，" + x.d.依据 + "）"), 列表里找不到的: list.filter((d) => !del.some((x) => x.d === d)).map((d) => d.图片) };
     if (keepMissing.length) { report.push(Object.assign(item, { 结果: "要留的那张在列表里找不到：" + keepMissing.join("、") + "，这类不删" })); continue; }
     if (!del.length) { report.push(Object.assign(item, { 结果: "要删的都不在列表里" })); continue; }
     if (del.length >= got.rows.length) { report.push(Object.assign(item, { 结果: "要删的行 = 全部行，不删" })); continue; }
     if (MODE === "probe") { report.push(Object.assign(item, { 结果: "只看，没勾没删" })); continue; }
 
-    // ③ 勾上要删的行
-    const idx = del.map((x) => x.row.i);
-    await img.evaluate((idx) => {
-      const t = (e) => ((e && (e.innerText || e.textContent)) || "").replace(/\s+/g, " ").trim();
-      const vis = (e) => { const r = e.getBoundingClientRect(); return !!(e.offsetWidth || e.offsetHeight || r.width || r.height); };
-      const tb = [...document.querySelectorAll(".el-table")].filter(vis).find((x) => /文件HTTP路径|影像ID|下载/.test([...x.querySelectorAll(".el-table__header th")].map(t).join(" ")));
-      const rows = [...tb.querySelectorAll(".el-table__body tbody tr")];
-      for (const i of idx) { const cb = rows[i] && rows[i].querySelector(".el-checkbox__inner, .el-checkbox__original, input[type=checkbox]"); if (cb) cb.click(); }
-    }, idx);
-    await img.waitForTimeout(300);
-    const now = await readRows(img);
-    const checked = now.rows.filter((r) => r.checked).map((r) => r.i).sort();
-    if (JSON.stringify(checked) !== JSON.stringify([...idx].sort())) { report.push(Object.assign(item, { 结果: "勾上的行跟要删的对不上（勾了 " + checked.map((i) => i + 1).join(",") + "），没删" })); continue; }
-    // ④ 删除选中页 → 是
-    const e4 = await clickButton(img, "删除选中页");
-    if (e4) { report.push(Object.assign(item, { 结果: e4 })); continue; }
-    let dlg = "没弹确认框";
-    for (let i = 0; i < 6 && dlg === "没弹确认框"; i++) {
-      await img.waitForTimeout(500);
-      dlg = await img.evaluate(() => {
-      const t = (e) => ((e && (e.innerText || e.textContent)) || "").replace(/\s+/g, " ").trim();
-      // 196 补：弹窗是 fixed 定位，offsetParent 永远是 null，按计算样式判可见
-      const shown = (w) => { const cs = getComputedStyle(w); return cs.display !== "none" && cs.visibility !== "hidden"; };
-      const box = [...document.querySelectorAll(".el-message-box__wrapper, .el-dialog__wrapper")].find(shown);
-      if (!box) return "没弹确认框";
-      if (!/删除选中页/.test(t(box))) { const c = [...box.querySelectorAll("button")].find((x) => /否|取消/.test(t(x))); if (c) c.click(); return "确认框不是删选中页：" + t(box).slice(0, 40); }
-      const yes = [...box.querySelectorAll("button")].find((x) => /^是$|^确定$/.test(t(x)));
-      if (!yes) return "确认框里没有「是」";
-      yes.click();
-      return "";
-      });
-    }
-    if (dlg) { report.push(Object.assign(item, { 结果: dlg })); continue; }
-    await waitIdle(img);
-    const msg = await img.evaluate(() => [...document.querySelectorAll(".el-message")].map((e) => (e.innerText || "").trim()).filter(Boolean).join(" | "));
-    // 196 补：删完列表会刷新/收起，重新点一下这一类再读（最多等 10 秒）
-    let after = null;
-    for (let i = 0; i < 10 && !after; i++) {
-      await img.waitForTimeout(1000);
-      await img.evaluate((cat) => {
+    // ③ 从最后一页往前：翻到那页 → 核对行地址 → 勾上 → 删除选中页 → 是
+    const pagesToDo = [...new Set(del.map((x) => x.row.p))].sort((x, y) => y - x);
+    let fail = "";
+    let msg = "";
+    for (const P of pagesToDo) {
+      if (P > 1 || got.pages > 1) {
+        if (!(await clickCat(img, cat))) { fail = "删前重点类别没点到"; break; }
+        await waitIdle(img);
+        if (!(await gotoPage(img, P))) { fail = "翻不到第 " + P + " 页"; break; }
+      }
+      const here = await readRows(img);
+      const mine = del.filter((x) => x.row.p === P);
+      const idx = mine.map((x) => x.row.i);
+      if (!here || mine.some((x) => !here.rows[x.row.i] || !hasKey(here.rows[x.row.i].text, x.d.url))) { fail = "第 " + P + " 页的行跟读的时候对不上，没删"; break; }
+      await img.evaluate((idx) => {
         const t = (e) => ((e && (e.innerText || e.textContent)) || "").replace(/\s+/g, " ").trim();
         const vis = (e) => { const r = e.getBoundingClientRect(); return !!(e.offsetWidth || e.offsetHeight || r.width || r.height); };
-        const cells = [...document.querySelectorAll(".el-table__body td .cell, .el-table__body td")].filter(vis);
-        const cell = cells.find((e) => t(e) === cat) || cells.find((e) => t(e) === cat + "类") || cells.find((e) => t(e).startsWith(cat) && t(e).length <= cat.length + 2);
-        if (cell) cell.click();
-      }, cat);
+        const tb = [...document.querySelectorAll(".el-table")].filter(vis).find((x) => /文件HTTP路径|影像ID|下载/.test([...x.querySelectorAll(".el-table__header th")].map(t).join(" ")));
+        const rows = [...tb.querySelectorAll(".el-table__body tbody tr")];
+        for (const i of idx) { const cb = rows[i] && rows[i].querySelector(".el-checkbox__inner, .el-checkbox__original, input[type=checkbox]"); if (cb) cb.click(); }
+      }, idx);
+      await img.waitForTimeout(300);
+      const now = await readRows(img);
+      const checked = now.rows.filter((r) => r.checked).map((r) => r.i).sort();
+      if (JSON.stringify(checked) !== JSON.stringify([...idx].sort())) { fail = "第 " + P + " 页勾上的行跟要删的对不上（勾了 " + checked.map((i) => i + 1).join(",") + "），没删"; break; }
+      const e4 = await clickButton(img, "删除选中页");
+      if (e4) { fail = e4; break; }
+      let dlg = "没弹确认框";
+      for (let i = 0; i < 6 && dlg === "没弹确认框"; i++) {
+        await img.waitForTimeout(500);
+        dlg = await img.evaluate(() => {
+          const t = (e) => ((e && (e.innerText || e.textContent)) || "").replace(/\s+/g, " ").trim();
+          // 196 补：弹窗是 fixed 定位，offsetParent 永远是 null，按计算样式判可见
+          const shown = (w) => { const cs = getComputedStyle(w); return cs.display !== "none" && cs.visibility !== "hidden"; };
+          const box = [...document.querySelectorAll(".el-message-box__wrapper, .el-dialog__wrapper")].find(shown);
+          if (!box) return "没弹确认框";
+          if (!/删除选中页/.test(t(box))) { const c = [...box.querySelectorAll("button")].find((x) => /否|取消/.test(t(x))); if (c) c.click(); return "确认框不是删选中页：" + t(box).slice(0, 40); }
+          const yes = [...box.querySelectorAll("button")].find((x) => /^是$|^确定$/.test(t(x)));
+          if (!yes) return "确认框里没有「是」";
+          yes.click();
+          return "";
+        });
+      }
+      if (dlg) { fail = dlg; break; }
       await waitIdle(img);
-      const r = await readRows(img);
-      if (r && r.rows.length !== got.rows.length) after = r;
-      else if (r && i >= 4) after = r;
+      msg += await img.evaluate(() => [...document.querySelectorAll(".el-message")].map((e) => (e.innerText || "").trim()).filter(Boolean).join(" | "));
+      await img.waitForTimeout(1000);
     }
-    // 删完核对：总行数少了要删的那几行，要留的地址每个都还在
-    const gone = after && after.rows.length === got.rows.length - del.length;
+    // 196 补：删完列表会刷新/收起，重新点一下这一类再翻遍读一次核对
+    let after = null;
+    for (let i = 0; i < 5 && !after; i++) {
+      await img.waitForTimeout(1000);
+      await clickCat(img, cat);
+      await waitIdle(img);
+      after = await readAll(img);
+    }
+    const n = del.length;
+    const gone = after && after.rows.length === got.rows.length - n;
     const kept = after ? list.every((d) => after.rows.some((r) => hasKey(r.text, d.同于url))) : false;
-    report.push(Object.assign(item, { 结果: gone && kept ? "已删" : (after ? "删完行数 " + after.rows.length + "（删前 " + got.rows.length + "）、留的都在=" + kept : "读不到列表"), 提示: msg.slice(0, 80), 删后几行: after ? after.rows.length : null }));
+    const res = fail ? fail + (after ? "（现在共 " + after.rows.length + " 行，删前 " + got.rows.length + "）" : "")
+      : gone && kept ? "已删" : (after ? "删完行数 " + after.rows.length + "（删前 " + got.rows.length + "）、留的都在=" + kept : "读不到列表");
+    report.push(Object.assign(item, { 结果: res, 提示: msg.slice(0, 80), 删后几行: after ? after.rows.length : null }));
   }
   const tag = MODE === "probe" ? "DEL_PROBE" : (report.every((r) => r.结果 === "已删") ? "DEL_OK" : "DEL_FAIL");
   return tag + " " + JSON.stringify(report);
