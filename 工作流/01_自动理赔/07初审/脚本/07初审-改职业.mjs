@@ -137,7 +137,14 @@ async function main() {
   const e3 = await step("保存");
   if (e3) return "OCC_FAIL 已点修改，" + e3;
   const msg = await page.evaluate(() => [...document.querySelectorAll(".el-message")].map((e) => (e.innerText || "").trim()).filter(Boolean).join(" | "));
-  const after = (await scan()).filter((b) => b.hasSelect && b.required);
+  // 259：下拉框是自己选的，保存没成功它也显示新值——刷新页面重新读，服务器真存了才算
+  await page.reload({ timeout: 90000 }).catch(() => {});
+  await waitIdle();
+  let after = [];
+  for (let i = 0; i < 20 && !after.length; i++) {
+    after = (await scan()).filter((b) => b.hasSelect && b.required);
+    if (!after.length) await page.waitForTimeout(1000);
+  }
   const ok = after.length && after.every((b) => String(b.value).startsWith(CODE + "--"));
   const saved = /保存成功/.test(msg) || !/失败|错误|请选择/.test(msg);
   return (ok && saved ? "OCC_OK" : "OCC_FAIL 保存后职业不对或报错") + (msg ? " 提示：" + msg.slice(0, 80) : "") + (seen.length ? " 弹框：" + seen.join(" / ") : "");

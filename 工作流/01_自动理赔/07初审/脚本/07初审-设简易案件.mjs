@@ -131,9 +131,17 @@ async function main() {
   const e3 = await step("保存");
   if (e3) return "SIMPLE_FAIL 已点修改，" + e3;
   const msg = await page.evaluate(() => [...document.querySelectorAll(".el-message")].map((e) => (e.innerText || "").trim()).filter(Boolean).join(" | "));
-  const after = await scan();
-  const ok = after.radios.some((r) => r.text === "简易案件" && r.checked);
-  return (ok ? "SIMPLE_OK" : "SIMPLE_FAIL 保存后页面不是简易案件") + (msg ? " 提示：" + msg.slice(0, 80) : "");
+  // 259：圆点是自己点上的，保存没成功它也是勾着的（用户批 0721：报了 SIMPLE_OK 其实没改）——刷新页面重新读一遍，服务器那边真存了才算
+  await page.reload({ timeout: 90000 }).catch(() => {});
+  await waitIdle();
+  let after = null;
+  for (let i = 0; i < 20; i++) {
+    after = await scan();
+    if (after.radios.length) break;
+    await page.waitForTimeout(1000);
+  }
+  const ok = after && after.radios.some((r) => r.text === "简易案件" && r.checked);
+  return (ok ? "SIMPLE_OK 刷新后核对过" : "SIMPLE_FAIL 刷新后页面不是简易案件（保存没生效）") + (msg ? " 提示：" + msg.slice(0, 80) : "");
 }
 
 let out = "";

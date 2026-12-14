@@ -227,16 +227,31 @@ async function main() {
     const pagesToDo = [...new Set(del.map((x) => x.row.p))].sort((x, y) => y - x);
     let fail = "";
     let msg = "";
+    const skipped = [];
     for (const P of pagesToDo) {
       if (P > 1 || got.pages > 1) {
         if (!(await clickCat(img, cat))) { fail = "删前重点类别没点到"; break; }
         await waitIdle(img);
         if (!(await gotoPage(img, P))) { fail = "翻不到第 " + P + " 页"; break; }
       }
-      const here = await readRows(img);
+      // 259：按图片地址在这一页重新找行，不靠第一次读到的行号（0721：第 2 页第 1 行对不上，整类都没删）；
+      // 表格刷新慢就多读几次；找不到的那一张跳过，别的照删
       const mine = del.filter((x) => x.row.p === P);
-      const idx = mine.map((x) => x.row.i);
-      if (!here || mine.some((x) => !here.rows[x.row.i] || !hasKey(here.rows[x.row.i].text, x.d.url))) { fail = "第 " + P + " 页的行跟读的时候对不上，没删"; break; }
+      let here = null, idx = [], lost = [];
+      for (let k = 0; k < 6; k++) {
+        here = await readRows(img);
+        idx = []; lost = [];
+        for (const x of mine) {
+          const rows = here ? here.rows.filter((r) => hasKey(r.text, x.d.url)).map((r) => r.i) : [];
+          const sameKey = keyOf(x.d.url) === keyOf(x.d.同于url);
+          const at = rows.includes(x.row.i) ? x.row.i : (rows.length === 1 && !sameKey ? rows[0] : -1);
+          if (at >= 0 && !idx.includes(at)) idx.push(at); else lost.push(x.d.图片);
+        }
+        if (!lost.length) break;
+        await img.waitForTimeout(800);
+      }
+      if (lost.length) skipped.push(...lost);
+      if (!idx.length) continue;
       await img.evaluate((idx) => {
         const t = (e) => ((e && (e.innerText || e.textContent)) || "").replace(/\s+/g, " ").trim();
         const vis = (e) => { const r = e.getBoundingClientRect(); return !!(e.offsetWidth || e.offsetHeight || r.width || r.height); };
@@ -247,7 +262,17 @@ async function main() {
       await img.waitForTimeout(300);
       const now = await readRows(img);
       const checked = now.rows.filter((r) => r.checked).map((r) => r.i).sort();
-      if (JSON.stringify(checked) !== JSON.stringify([...idx].sort())) { fail = "第 " + P + " 页勾上的行跟要删的对不上（勾了 " + checked.map((i) => i + 1).join(",") + "），没删"; break; }
+      if (JSON.stringify(checked) !== JSON.stringify([...idx].sort())) {
+        // 勾错了就把勾去掉，这一页不删，接着处理别的页
+        await img.evaluate((idx) => {
+          const t = (e) => ((e && (e.innerText || e.textContent)) || "").replace(/\s+/g, " ").trim();
+          const vis = (e) => { const r = e.getBoundingClientRect(); return !!(e.offsetWidth || e.offsetHeight || r.width || r.height); };
+          const tb = [...document.querySelectorAll(".el-table")].filter(vis).find((x) => /文件HTTP路径|影像ID|下载/.test([...x.querySelectorAll(".el-table__header th")].map(t).join(" ")));
+          for (const tr of [...tb.querySelectorAll(".el-table__body tbody tr")]) { const c = tr.querySelector(".el-checkbox.is-checked .el-checkbox__inner"); if (c) c.click(); }
+        }, idx);
+        skipped.push(...mine.map((x) => x.d.图片));
+        continue;
+      }
       const e4 = await clickButton(img, "删除选中页");
       if (e4) { fail = e4; break; }
       let dlg = "没弹确认框";
@@ -279,14 +304,14 @@ async function main() {
       await waitIdle(img);
       after = await readAll(img);
     }
-    const n = del.length;
+    const n = del.length - new Set(skipped).size;
     const gone = after && after.rows.length === got.rows.length - n;
     const kept = after ? list.every((d) => after.rows.some((r) => hasKey(r.text, d.同于url))) : false;
     const res = fail ? fail + (after ? "（现在共 " + after.rows.length + " 行，删前 " + got.rows.length + "）" : "")
-      : gone && kept ? "已删" : (after ? "删完行数 " + after.rows.length + "（删前 " + got.rows.length + "）、留的都在=" + kept : "读不到列表");
+      : gone && kept ? (skipped.length ? "删了 " + n + " 张，跳过 " + skipped.join("、") + "（行没找准）" : "已删") : (after ? "删完行数 " + after.rows.length + "（删前 " + got.rows.length + "，应删 " + n + "）、留的都在=" + kept : "读不到列表");
     report.push(Object.assign(item, { 结果: res, 提示: msg.slice(0, 80), 删后几行: after ? after.rows.length : null }));
   }
-  const tag = MODE === "probe" ? "DEL_PROBE" : (report.every((r) => r.结果 === "已删") ? "DEL_OK" : "DEL_FAIL");
+  const tag = MODE === "probe" ? "DEL_PROBE" : (report.every((r) => r.结果 === "已删") ? "DEL_OK" : report.some((r) => /^已删|^删了/.test(r.结果)) ? "DEL_PART" : "DEL_FAIL");
   return tag + " " + JSON.stringify(report);
 }
 

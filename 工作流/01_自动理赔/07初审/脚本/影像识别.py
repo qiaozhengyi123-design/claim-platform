@@ -235,6 +235,9 @@ def page_record(index, cat, lines, score, layout=None):
     rec["证据"] = 单据规则.evidence(text)   # 237：重疾按病种查证据
     if kind == "户口本":
         rec["孙辈"] = 单据规则.grandchild_on_hukou(text)
+        rec["户口本证件号"], rec["户口本出生日期"] = 单据规则.hukou_people(text)   # 259：关系证明看户口本上有没有被保人
+    if kind == "出生证明":
+        rec["出生证明出生日期"] = 单据规则.hukou_people(text)[1]   # 259：出生证明是不是被保人的
     elif "户主" in text and 单据规则.grandchild_on_hukou(text):
         rec["孙辈"] = True   # 102：户口本被保人页常没标题、认成未识别再接成户口本续页，原来就漏了孙辈标记（12-03 批注 0543/0547 孙子辈却判通过）
     if 单据规则.rabies(text):

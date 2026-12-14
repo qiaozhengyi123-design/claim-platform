@@ -172,7 +172,8 @@ def from_case(case_dir, sign_from, day=None, force=False):
     except Exception:
         return "SM_SKIP 没有对比结果"
     rule = _find_rule(res, "C-材料-关系") or {}
-    if (not force) and (rule.get("状态") != "待核" or "孙辈" not in str(rule.get("说明", ""))):
+    # 259：孙辈、不同户（户口本上没有被保人）都证明不了父母子女关系，都要出情况说明（用户批 0721）
+    if (not force) and (rule.get("状态") != "待核" or not any(k in str(rule.get("说明", "")) for k in ("孙辈", "不同户"))):
         return "SM_SKIP 不需要情况说明"
     bundles = sorted(d.glob("接口包-*.json"), key=lambda p: p.stat().st_mtime)
     if not bundles:

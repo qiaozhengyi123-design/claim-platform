@@ -195,6 +195,18 @@ function Pull-Bundle([string]$no) {
     return [pscustomobject]@{ ok = $true; api = $api; note = '' }
 }
 
+# 259：内网写操作做完要回读核对——数接口包里「补充资料」类有几张图（情况说明传完要多一张才算真传上了）
+function Count-Supp([string]$no) {
+    try {
+        $b = Get-Content -LiteralPath (Join-Path $Base ('原始\案件-' + $no + '\接口包-' + $no + '.json')) -Raw -Encoding UTF8 | ConvertFrom-Json
+        $n = 0
+        foreach ($it in @($b.images.data.subInfo)) {
+            if ([string]$it.subTypeName -match '补充') { foreach ($o in @($it.otherInfos)) { $n += @($o.urlInfos).Count } }
+        }
+        return $n
+    } catch { return -1 }
+}
+
 function Do-ImageAI([string]$no, $pre = $null) {
     $dir = Join-Path $Base ('原始\案件-' + $no)
     $bundle = Join-Path $dir ('接口包-' + $no + '.json')
@@ -372,11 +384,19 @@ function Do-Case([string]$no) {
             $sline = $sline.Trim()
             if ($sline -match '^SM_OK=(.+)$') {
                 $jpg = $Matches[1].Trim()
+                $suppBefore = Count-Supp $no
                 [IO.File]::WriteAllText((Join-Path $Base '_请求-传情况说明.json'), (@{ case_no = $no; mode = 'full'; file = $jpg } | ConvertTo-Json), (New-Object System.Text.UTF8Encoding($false)))
                 Prog '传情况说明'
                 $ou = Ego $StmtMjs 420
                 $uline = @(($ou.text -split "`n") | Where-Object { $_ -match '^UP_' } | Select-Object -Last 1)[0]
                 if (-not $uline) { $uline = 'UP_FAIL 没输出（exit=' + $ou.code + '）' }
+                if ($uline -match '^UP_OK') {
+                    # 259：服务器说成功不算数——重拉接口包，补充资料类要真多出图才算传上了
+                    $null = Pull-Bundle $no
+                    $suppAfter = Count-Supp $no
+                    if ($suppBefore -ge 0 -and $suppAfter -le $suppBefore) { $uline = ('UP_FAIL 服务器回成功但案件影像里补充资料没多（前 ' + $suppBefore + ' 张、后 ' + $suppAfter + ' 张）') }
+                    else { $uline = $uline + ('（回读核对：补充资料 ' + $suppBefore + '→' + $suppAfter + ' 张）') }
+                }
                 if ($uline -match '^UP_OK') {
                     # 标记：以后不再传；重跑对比时 C-材料-关系 认作已附情况说明
                     [IO.File]::WriteAllText((Join-Path $dir '已传情况说明.json'), (@{ at = (Get-Date).ToString('o'); file = (Split-Path $jpg -Leaf) } | ConvertTo-Json), (New-Object System.Text.UTF8Encoding($false)))
