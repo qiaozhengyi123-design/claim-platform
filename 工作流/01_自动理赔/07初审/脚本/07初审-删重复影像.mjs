@@ -54,6 +54,17 @@ async function main() {
     const hit = tabs.find((x) => String(x.url).includes("firstApproveDetail") && homeText(x.url).includes(WANT));
     if (hit) { task = t; page = hit.label ? t.page(hit.label) : await t.adopt(hit.page); break; }
   }
+  // 246：probe 之后页面会停在影像页（DSH 245）——没有详细页但有这件的影像页，就直接用影像页
+  let onImage = false;
+  if (!page) {
+    for (const s of await listTaskSpaces()) {
+      if (s.id === 0 || s.ownership !== "agent" || ["autopay-zlqr", "fin-bot"].includes(String(s.name || ""))) continue;
+      let t = null, tabs = [];
+      try { t = await taskSpace(s.id); tabs = await t.tabs(); } catch { continue; }
+      const hit = tabs.find((x) => String(x.url).includes("imageQueryAndModification") && homeText(x.url).includes(WANT));
+      if (hit) { task = t; page = hit.label ? t.page(hit.label) : await t.adopt(hit.page); onImage = true; break; }
+    }
+  }
   if (!page) return "DEL_FAIL 找不到这件的初审详细页（" + WANT + "）";
 
   const busy = (pg) => pg.evaluate(() => {
@@ -83,7 +94,7 @@ async function main() {
   // ① 打开「影像查询及修改」（可能在本页跳转，也可能开新标签）
   let img = page;
   const before = (await task.tabs()).map((x) => x.page || x.label);
-  const e1 = await clickButton(page, "影像查询及修改");
+  const e1 = onImage ? "" : await clickButton(page, "影像查询及修改");
   if (e1) return "DEL_FAIL " + e1;
   await waitIdle(page);
   for (let i = 0; i < 20; i++) {
