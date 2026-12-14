@@ -402,15 +402,21 @@ def doc_page(engine, index, cat, data):
     except Exception:
         pass
     rec = page_record(index, cat, lines, score, lay)
-    if rec["识别"].get("类型") in ("未识别", "空白页") and len(lines) < 20 and turned is None:
-        # 254：字很少的页（心电图波形页）横着时竖排框也少，前面的转正没触发 → 认不出类型（回归抓到 0688 单据-32 从检查报告退成未识别）；
-        # 三个方向各认一次，转过来能认出类型、字也明显多（分×行数 1.5 倍以上）才用
-        for t in (0, 2, 1):
-            l2, s2, y2 = ocr_layout(engine, data, side, rotate=t)
+    if rec["识别"].get("类型") in ("未识别", "空白页") and len(lines) < 60:
+        # 254/256：认不出类型、字又不多的页（心电图打印页小字多）：用大一号的图把四个方向都认一遍，能认出类型、字不比现在少就用
+        #（0688 单据-32：竖排分支已转了方向、但 1024 缩图把「心电图」小字丢了；DSH 256 全分辨率转 90° 能认成检查报告）
+        best = None
+        for t in (turned, None, 0, 2, 1):
+            if best is not None and t == turned:
+                continue
+            l2, s2, y2 = ocr_layout(engine, data, max(side, 1600), rotate=t)
             r2 = page_record(index, cat, l2, s2, y2)
-            if r2["识别"].get("类型") not in ("未识别", "空白页") and s2 * len(l2) > score * max(len(lines), 1) * 1.5:
-                rec, lines, score, lay, turned = r2, l2, s2, y2, t
-                break
+            good = s2 * len(l2)
+            if r2["识别"].get("类型") not in ("未识别", "空白页") and good >= score * max(len(lines), 1) * 0.8 and (best is None or good > best[0]):
+                best = (good, r2, l2, s2, y2, t)
+        if best:
+            flipped = flipped and best[5] == turned   # 换了方向，原来的「倒置纠正」就不算了
+            _, rec, lines, score, lay, turned = best
     if flipped:
         rec["识别"]["倒置纠正"] = True
     if turned is not None:
