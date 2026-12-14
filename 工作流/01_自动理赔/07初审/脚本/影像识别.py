@@ -421,6 +421,18 @@ def doc_page(engine, index, cat, data):
         if best:
             flipped = flipped and best[5] == turned   # 换了方向，原来的「倒置纠正」就不算了
             _, rec, lines, score, lay, turned = best
+    r0 = rec["识别"]
+    if r0.get("类型") == "户口本" and r0.get("户口本登记卡") and not (r0.get("户口本号码串") or r0.get("户口本证件号")):
+        # 263：登记卡页的身份证号那行字小，1024 缩图常丢（0721 身份证明-02：缩图一个号码都没读出，原图能读出前 14 位、就是被保人）
+        # → 按摆正的方向用原图重认，读出号码就用
+        try:
+            l2, s2, y2 = ocr_layout(engine, data, 4000, rotate=turned)
+            r2 = page_record(index, cat, l2, s2, y2)
+            if r2["识别"].get("户口本号码串") or r2["识别"].get("户口本证件号"):
+                rec, lines, score, lay = r2, l2, s2, y2
+                rec["识别"]["原图重认"] = True
+        except Exception:
+            pass
     if flipped:
         rec["识别"]["倒置纠正"] = True
     if turned is not None:
@@ -793,6 +805,23 @@ def _link_demo2():
     return [x["识别"]["类型"] for x in link_continuations(pages)]
 
 
+def _hukou_redo_demo():
+    """263：登记卡页缩图没读出号码 → 原图重认读出来就用。"""
+    global ocr_layout, upside_down
+    keep = (ocr_layout, upside_down)
+    sides = []
+    def fake(engine, data, side=None, rotate=None):
+        sides.append(side)
+        base = ["常住人口登记卡", "姓名 某某", "户主或与户主关系 子", "公民身份号码"]
+        return (base + ["11010520160101"] if side and side >= 4000 else base), 0.95, {"竖排": 0.0, "标题": ["常住人口登记卡"]}
+    ocr_layout, upside_down = fake, (lambda *a, **k: False)
+    try:
+        r = doc_page(None, 2, "身份证明类", b"x")["识别"]
+    finally:
+        ocr_layout, upside_down = keep
+    return r.get("户口本号码串") == ["11010520160101"] and r.get("原图重认") is True and sides == [DOC_SIDE, 4000]
+
+
 def selftest():
     lines = ["姓名张三", "性别男民族汉", "出生1990年1月1日", "住址河南省洛阳市偃师区", "某村1号", "公民身份号码", "110101199001010015"]
     f = parse_id_card(lines)
@@ -801,6 +830,7 @@ def selftest():
         {"subTypeName": "事件1-费用类", "otherInfos": [{"urlInfos": [{"url": "/c"}]}]}]}}}
     urls = id_image_urls(bundle, "https://core.example")
     checks = [
+        ("263：户口本登记卡页缩图没读出号码 → 原图重认", _hukou_redo_demo()),
         ("版面：上方中间那行是标题", layout_of(["某县人民医院", "住院病案首页", "姓名", "性别"], [[[300, 20], [500, 20], [500, 50], [300, 50]], [[320, 60], [480, 60], [480, 90], [320, 90]], [[50, 300], [100, 300], [100, 320], [50, 320]], [[150, 300], [200, 300], [200, 320], [150, 320]]], 800, 1100)["标题"] == ["某县人民医院", "住院病案首页"]),
         ("版面：竖排多=图横着", layout_of(["门诊收费票据", "现金支付"], [[[10, 10], [40, 10], [40, 300], [10, 300]], [[60, 10], [90, 10], [90, 200], [60, 200]]], 800, 1100)["竖排"] == 1.0),
         ("续页：病案首页下一张认不出→病案首页续页；认出别的具体类型的不接", _link_demo() == ["病案首页", "病案首页", "检查报告", "发票", "费用清单", "门诊病历"]),
