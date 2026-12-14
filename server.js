@@ -9874,6 +9874,18 @@ async function weeklyClearTick() {
     for (const f of [REVIEW_FILE, REREVIEW_FILE]) {
       if (fs.existsSync(f)) fs.renameSync(f, path.join(arch, `${path.basename(f, '.json')}-${st.lastWeek}.json`));
     }
+    // ②½ 251：清空前把每件存进回归样本库（本机 私有\回归样本，不进 git）——以后改代码先拿它们新旧对比，改坏了自己拦下
+    //（用户 12-14：问题要系统自己查出来、改完自己验证，不靠用户发现）
+    try {
+      const py = ['C:\\Users\\qzy\\Tools\\rapidocr\\Scripts\\python.exe'].find((x) => fs.existsSync(x)) || findPythonPath();
+      const tool = path.join(ROOT, '工作流', '01_自动理赔', '07初审', '脚本', '回归样本.py');
+      for (const d of dirs) {
+        const args = [tool, 'save', d.dir];
+        const rv = reviews[d.caseNo];
+        if (rv) { const f = path.join(d.dir, '_批注.json'); writeJson(f, rv); args.push('--review', f); }
+        try { require('child_process').execFileSync(py, args, { timeout: 120000, windowsHide: true, env: { ...process.env, PYTHONIOENCODING: 'utf-8' } }); } catch (e) { /* 存不上不挡清空 */ }
+      }
+    } catch (e) { /* ignore */ }
     // ③ 清空案件库
     let gone = 0, failed = 0;
     for (const d of dirs) { try { fs.rmSync(d.dir, { recursive: true, force: true }); gone++; } catch (e) { failed++; } }

@@ -314,6 +314,12 @@ function Do-Case([string]$no) {
         Prog '对比判断'
         $cmp = Do-Compare $no
         $rec.steps += [ordered]@{ step = 'compare'; ok = $cmp.ok; msg = $cmp.msg }
+        if ($cmp.ok) {
+            # 251：机器自查（页码页没认出、转正后认不清、说缺检查却有检查报告…），写 自查.json 给主脑/DSH 看，不用等用户发现
+            $sc = (& $Py (Join-Path $Base '自查.py') $dir --write 2>&1 | Out-String)
+            $sline = @(($sc -split "`n") | Where-Object { $_ -match '^SELF_DONE' } | Select-Object -Last 1)[0]
+            if ($sline) { $rec.steps += [ordered]@{ step = 'self_check'; ok = ($sline -match '高 0 条'); msg = $sline.Trim() } }
+        }
         $rec.compare = $cmp
         $rec.ok = [bool]$cmp.ok
         if ($cmp.ok -and -not $CompareOnly -and ($SetSimple -or $SimpleProbe)) {
