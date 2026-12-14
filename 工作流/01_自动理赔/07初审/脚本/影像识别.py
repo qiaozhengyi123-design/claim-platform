@@ -393,9 +393,12 @@ def doc_page(engine, index, cat, data):
     try:
         if upside_down(engine, data, turned):
             # 181：转完还是倒的（或本来就倒着拍）→ 再转 180°，按摆正的图重认一遍（标题在上面才认得出类型）
-            turned = TURN_PLUS_180[turned]
-            flipped = True
-            lines, score, lay = ocr_layout(engine, data, side, rotate=turned)
+            # 248：转完认得明显更差就不转（0688 单据-03 正的清单被方向分类误判成倒的，转完认不出标题、变「未识别」）
+            t2 = TURN_PLUS_180[turned]
+            l2, s2, y2 = ocr_layout(engine, data, side, rotate=t2)
+            if s2 * len(l2) >= score * len(lines) * 0.95:
+                turned, flipped = t2, True
+                lines, score, lay = l2, s2, y2
     except Exception:
         pass
     rec = page_record(index, cat, lines, score, lay)
