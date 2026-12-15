@@ -2,8 +2,12 @@
 import difflib
 import json
 import re
+import sys
 from datetime import date, datetime, timedelta
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import 单据规则   # 266：名字、号码比对用单据规则里那一份（同一件事只写一份）
 
 
 def rule_file(name):
@@ -773,8 +777,9 @@ def analyze_docs(pages):
     diagnoses = []   # 233
     evidence, evidence_known = set(), False   # 237
     hukou_ids, hukou_births, hukou_read = set(), set(), False   # 259
+    stamps = []   # 266：医保结算单每页有没有红章（True/False；老数据没这个字段就不记）
     hukou_runs, hukou_cards_unread = set(), 0   # 260：没过校验的号码串（跟被保人比）、登记卡页一个人都没读出的页数
-    birthcert_births, birthcert_read = set(), False
+    birthcert_births, birthcert_read, birthcert_names = set(), False, set()
     grandchild = False
     rabies = False
     for p in pages:
@@ -806,6 +811,9 @@ def analyze_docs(pages):
         if "出生证明出生日期" in p:
             birthcert_read = True
             birthcert_births.update(p.get("出生证明出生日期") or [])
+            birthcert_names.update(p.get("出生证明姓名") or [])
+        if t == "医保结算单" and p.get("红章") is not None:
+            stamps.append(bool(p.get("红章")))
         if "户口本证件号" in p:   # 259：新认的户口本页才有，老数据没有就不按「户口本上有没有被保人」判
             hukou_read = True
             hukou_ids.update(p.get("户口本证件号") or [])
@@ -838,9 +846,10 @@ def analyze_docs(pages):
                         if not any(same_hospital(h, r) for h in names for r in record_hospitals)})
     return {"类型计数": types, "模糊页": unclear, "模糊类型": unclear_types, "本地能读页": ocr_rescued, "缺页": gaps, "有发票无病历": no_record,
             "有总清单": has_total_list, "页数": len(pages), "事故经过": causes, "孙辈": grandchild,
+            "结算单红章": stamps,
             "户口本人": {"读过": hukou_read, "证件号": sorted(hukou_ids), "出生日期": sorted(hukou_births),
                      "号码串": sorted(hukou_runs), "登记卡没读出": hukou_cards_unread},
-            "出生证明": {"读过": birthcert_read, "出生日期": sorted(birthcert_births)}, "证据": sorted(evidence) if evidence_known else None,
+            "出生证明": {"读过": birthcert_read, "出生日期": sorted(birthcert_births), "姓名": sorted(birthcert_names)}, "证据": sorted(evidence) if evidence_known else None,
             # 234：用户——有出院记录就以出院记录为准（95% 跟诊断证明/病案首页一样）；没有再看诊断证明、病案首页、入院记录
             "诊断": [d for k in ("出院小结", "诊断证明", "病案首页", "入院记录", "住院病历", "门诊病历") for t, d in diagnoses if t == k][:1],
             "诊断来源": next((k for k in ("出院小结", "诊断证明", "病案首页", "入院记录", "住院病历", "门诊病历") if any(t == k for t, _ in diagnoses)), ""),
@@ -1479,9 +1488,10 @@ def compare(payload):
                 add("C-医院-1", "理赔层", "发票收款单位与理赔层医院一致", "通过",
                     "发票上没认出收款单位（电子票据左下角），病历/清单上的医院「%s」跟理赔层一致" % hit[0])
             else:
-                add("C-医院-1", "理赔层", "发票收款单位与理赔层医院一致", "待核",
-                    "发票上没认出收款单位（电子票据在左下角「收款单位」右边），看一眼是不是理赔层的医院%s" % (
-                        "（病历上是「%s」）" % "、".join(rec_h[:2]) if rec_h else ""))
+                # 266：用户批 0727「这个问题不再待核，因为有些病去好几个医院看」、0725「两个名字是一家」——名字对不上只提示，不待核
+                add("C-医院-1", "理赔层", "发票收款单位与理赔层医院一致", "通过",
+                    "提示：发票上没认出收款单位（电子票据在左下角「收款单位」右边），理赔层是「%s」%s" % ("、".join(hospitals[:2]), 
+                        "，病历上是「%s」" % "、".join(rec_h[:2]) if rec_h else ""))
             rules[-1].update({"匹配张数": 0, "总张数": 0})
         elif not hospitals:
             add("C-医院-1", "理赔层", "发票收款单位与理赔层医院一致", "待核",
@@ -1501,8 +1511,9 @@ def compare(payload):
                     "%d/%d 张一致" % (matched, total_payees))
             else:
                 # 198：客户填的常是简称/别名（如「某市二院」= 某大学附属医院），名字对不上不直接判不符（用户批 0669）
-                add("C-医院-1", "理赔层", "发票收款单位与理赔层医院一致", "待核",
-                    "0/%d 张名字对得上：发票收款单位「%s」，理赔层「%s」——可能是简称/别名，以发票收款单位为准看一眼" % (
+                # 266：用户批 0727/0725——不再待核（有些病去好几家医院看、两个名字是一家），只提示
+                add("C-医院-1", "理赔层", "发票收款单位与理赔层医院一致", "通过",
+                    "提示：0/%d 张名字对得上：发票收款单位「%s」，理赔层「%s」——简称/别名或去了几家医院，不用核" % (
                         total_payees, "、".join(payees[:2]), "、".join(hospitals[:2])))
             rules[-1].update({"匹配张数": matched, "总张数": total_payees})
 
@@ -1818,9 +1829,13 @@ def compare(payload):
         inpatient_invoices = [inv for inv in invoice_records if isinstance(inv, dict)]
     if inpatient_invoices:
         pooled = sum(_invoice_amount(inv.get("统筹支付")) for inv in inpatient_invoices)
-        if seen("医保结算单"):
+        stamps = docs.get("结算单红章") or []
+        if seen("医保结算单") and stamps and not any(stamps):
+            # 266：用户批 0725「有医保结算单但是没有红章才需要提示」
+            add("C-医保-分割单", "材料", "医保报销或分割单", "待核", "有医保结算单 %d 页，但都没见红章：要盖章的结算单" % doc_types["医保结算单"])
+        elif seen("医保结算单"):
             # 187：医保结算单是单独票据，有就行、看红章，核金额没意义（用户批 0685/0682）
-            add("C-医保-分割单", "材料", "医保报销或分割单", "通过", "有医保结算单 %d 页（看有没有红章，金额不用核）" % doc_types["医保结算单"])
+            add("C-医保-分割单", "材料", "医保报销或分割单", "通过", "有医保结算单 %d 页%s（金额不用核）" % (doc_types["医保结算单"], "，有红章" if stamps else "（看有没有红章）"))
         elif pooled > 0:
             add("C-医保-分割单", "材料", "医保报销或分割单", "通过", "发票上显示医保已报销（没见单独的医保结算单）")
         elif seen("分割单"):
@@ -1912,29 +1927,49 @@ def compare(payload):
         hukou_pages = doc_types.get("户口本", 0)
         # 259：户口本上到底有没有被保人——按被保人身份证号或出生日期在户口本页上找（只认新认过的图；读不出人就不下结论）
         hp = docs.get("户口本人") or {}
-        ins_id = re.sub(r"\s", "", _cmp_text(customer_view.get("证件号码"))).upper()
+        # 266：被保人=出险人、申请人分开核（客户信息补充是申请人优先混在一起的）；接口包老数据没「关系人」就用客户信息补充
+        who = payload.get("关系人") or {}
+        ins_id = re.sub(r"\s", "", _cmp_text((who.get("出险人") or {}).get("证件号")) or _cmp_text(customer_view.get("证件号码"))).upper()
+        app_id = re.sub(r"\s", "", _cmp_text((who.get("申请人") or {}).get("证件号"))).upper()
+        ins_name, app_name = _cmp_text((who.get("出险人") or {}).get("姓名")), _cmp_text((who.get("申请人") or {}).get("姓名"))
         ins_birth = ("%s-%s-%s" % (ins_id[6:10], ins_id[10:12], ins_id[12:14])) if len(ins_id) == 18 else ""
+
+        def _on_hukou(pid):
+            """这个人在不在户口本上：号码一样、出生日期一样，或读不全的号码按读出的位数比差 ≤1~2 位。"""
+            b = ("%s-%s-%s" % (pid[6:10], pid[10:12], pid[12:14])) if len(pid) == 18 else ""
+            return (pid in (hp.get("证件号") or []) or (b and b in (hp.get("出生日期") or []))
+                    or any(单据规则.near_id(r, pid) for r in (hp.get("号码串") or [])))
         absent_from_hukou = ""
         # 260：「不同户」会触发自动传情况说明（内网写），只在把握够的时候下：号码差一两位（OCR 认错）也算在；
         # 户口本里有登记卡页一个人都没读出来，被保人可能就在那页上 → 不下不同户，交人工
         cards_unread = int(hp.get("登记卡没读出") or 0)
         unsure_hukou = ""
-        on_hukou = (ins_id in (hp.get("证件号") or []) or ins_birth in (hp.get("出生日期") or [])
-                    or any(len(ins_id) == 18 and 14 <= len(r) <= 18 and sum(x != y for x, y in zip(r, ins_id)) <= (2 if len(r) == 18 else 1) for r in (hp.get("号码串") or [])))
-        if hp.get("读过") and (hp.get("证件号") or hp.get("出生日期") or hp.get("号码串")) and (ins_id or ins_birth) and not on_hukou:
-            people = max(len(hp.get("证件号") or []), len(hp.get("号码串") or []), len(hp.get("出生日期") or []))
+        on_hukou = _on_hukou(ins_id) if ins_id else False
+        # 266：用户批 0724「申请人那页写的是长女，说明和出险人不是一个户口本」——户口本要证明关系，申请人和被保人都得在上面
+        app_other = bool(app_id) and app_id != ins_id
+        app_on = _on_hukou(app_id) if app_other else True
+        people_read = hp.get("读过") and (hp.get("证件号") or hp.get("出生日期") or hp.get("号码串"))
+        people = max(len(hp.get("证件号") or []), len(hp.get("号码串") or []), len(hp.get("出生日期") or []))
+        missing = [n for n, ok in (("被保人", on_hukou if (ins_id or ins_birth) else True), ("申请人", app_on)) if not ok]
+        if people_read and missing:
             if cards_unread:
-                unsure_hukou = "户口本读到 %d 个人，没有被保人；但还有 %d 页登记卡一个人都没读出来，被保人可能在那几页，人工看" % (people, cards_unread)
+                unsure_hukou = "户口本读到 %d 个人，没有%s；但还有 %d 页登记卡一个人都没读出来，可能在那几页，人工看" % (people, "、".join(missing), cards_unread)
             else:
-                absent_from_hukou = "户口本上读到 %d 个人，没有被保人的号码和出生日期" % people
+                absent_from_hukou = "户口本上读到 %d 个人，没有%s" % (people, "、".join(missing))
         birth = bool(seen("出生证明")) or image_has("出生")
         bc = docs.get("出生证明") or {}
-        if birth and bc.get("读过") and bc.get("出生日期") and ins_birth and ins_birth not in bc["出生日期"]:
+        birth_mismatch = ""
+        if birth and bc.get("读过") and bc.get("姓名") and (ins_name or app_name):
+            # 266：用户批 0728「出生证明上要看被保人的名字以及申请人的名字在不在上面」——读出名字就按名字核
+            lack = [n for n, nm in (("被保人", ins_name), ("申请人", app_name if app_other else ""))
+                    if nm and not any(单据规则.same_name(nm, x) for x in bc["姓名"])]
+            if lack:
+                birth = False
+                birth_mismatch = "出生证明上读到 %d 个名字，没有%s的" % (len(bc["姓名"]), "、".join(lack))
+        elif birth and bc.get("读过") and bc.get("出生日期") and ins_birth and ins_birth not in bc["出生日期"]:
             # 259：出生证明上的出生日期对不上被保人 → 不是被保人的出生证明，不能当关系证明
             birth = False
-            birth_mismatch = "出生证明上的出生日期（%s）不是被保人的" % "、".join(bc["出生日期"][:2])
-        else:
-            birth_mismatch = ""
+            birth_mismatch = "出生证明上的出生日期不是被保人的"
         statement = bool(seen("情况说明")) or bool(payload.get("已传情况说明"))   # 223：值守自动传过的（传在补充资料类，认图认不出类型）
         if docs["孙辈"] and not birth and not statement:
             put("C-材料-关系", "关系证明", "待核",
@@ -1945,15 +1980,15 @@ def compare(payload):
             put("C-材料-关系", "关系证明", "通过", "被保人是孙辈，已附情况说明" + ("（值守自动生成并上传）" if payload.get("已传情况说明") else ""))
         elif hukou_pages and absent_from_hukou and not birth and not statement:
             # 259：用户批 0721——申请人那页写的是子女辈、孩子不在这个户口本上：户口本证明不了父母子女关系，要出生证明或情况说明
-            put("C-材料-关系", "关系证明", "待核", "户口本上没有被保人（%s；不同户），户口本证明不了申请人和孩子的关系：要出生证明，没有就用情况说明" % absent_from_hukou)
+            put("C-材料-关系", "关系证明", "待核", "%s（不同户），户口本证明不了申请人和孩子的关系：要出生证明，没有就用情况说明" % absent_from_hukou)
         elif hukou_pages and absent_from_hukou:
-            put("C-材料-关系", "关系证明", "通过", "被保人不在户口本上（不同户），已附%s" % ("出生证明" if birth else "情况说明" + ("（值守自动生成并上传）" if payload.get("已传情况说明") else "")))
+            put("C-材料-关系", "关系证明", "通过", "申请人和被保人不在一个户口本上（不同户），已附%s" % ("出生证明" if birth else "情况说明" + ("（值守自动生成并上传）" if payload.get("已传情况说明") else "")))
         elif hukou_pages and unsure_hukou:
             put("C-材料-关系", "关系证明", "待核", unsure_hukou)
         elif hukou_pages and hp.get("读过") and not (hp.get("证件号") or hp.get("出生日期") or hp.get("号码串")):
             put("C-材料-关系", "关系证明", "待核", "户口本 %d 页，但一个人的号码/出生日期都没读出来，看不出被保人在不在上面，人工看" % hukou_pages)
         elif hukou_pages >= 2:
-            put("C-材料-关系", "关系证明", "通过", "已见：户口本 %d 页%s" % (hukou_pages, "，被保人在户口本上" if hp.get("读过") else ""))
+            put("C-材料-关系", "关系证明", "通过", "已见：户口本 %d 页%s" % (hukou_pages, ("，申请人和被保人都在户口本上" if app_other else "，被保人在户口本上") if hp.get("读过") else ""))
         elif hukou_pages == 1:
             put("C-材料-关系", "关系证明", "待核", "户口本只见 1 页，要首页和被保人那一页")
         elif image_has("户口") and not docs["页数"]:
@@ -1973,7 +2008,7 @@ def compare(payload):
             if docs["孙辈"]:
                 r4["说明"] = "户口本上被保人是孙辈：爷爷/外公可能不止一个子女，证明不了是谁的孩子，人工看"
             elif absent_from_hukou and not birth:
-                r4["说明"] = "被保人不在户口本上（不同户），户口本证明不了关系，人工看"
+                r4["说明"] = "申请人和被保人不在一个户口本上（不同户），户口本证明不了关系，人工看"
             elif birth:
                 r4.update({"状态": "通过", "说明": "有出生证明，能看清被保人和父母"})
             elif hukou_pages >= 2:

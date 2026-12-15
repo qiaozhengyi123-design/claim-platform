@@ -9616,9 +9616,9 @@ const DOC_TYPES = ['发票', '费用清单', '门诊病历', '诊断证明', '�
   '事故证明', '户口本', '身份证', '出生证明', '情况说明', '银行卡', '医保结算单', '分割单', '申请声明类', '支付凭证', '处方笺', '空白页', '未识别'];
 // 168：用户写的文件名 → 规则认的类型（对不上就原样返回）。先认整词，再按关键词；病理要排在检查前
 const DOC_TYPE_WORDS = [['费用清单', /清单|费用明细|明细单/], ['医保结算单', /结算单|医保结算/], ['发票', /发票|收费票据/],
-  ['出院小结', /出院小结|出院记录/], ['入院记录', /入院记录/], ['病案首页', /病案首页/], ['诊断证明', /诊断证明|诊断书|疾病证明/],
+  ['出院小结', /出院小结|出院记录|出院证/], ['入院记录', /入院记录|入院病史|病史采集/],   // 266：用户写「出院证」「入院病史采集表」 ['病案首页', /病案首页/], ['诊断证明', /诊断证明|诊断书|疾病证明/],
   ['门诊病历', /门诊病历|门诊记录/], ['住院病历', /住院病历|病程记录/], ['医嘱单', /医嘱/], ['病理报告', /病理/],
-  ['检查报告', /检查|检验|化验|报告单|CT|彩超|B超|心电图|核磁|DR|X光/i], ['事故证明', /事故证明|事故认定/], ['户口本', /户口/],
+  ['检查报告', /检查|检验|化验|报告单|CT|彩超|B超|心电图|核磁|DR|X光|体温单/i], ['处方笺', /处方/], ['支付凭证', /支付凭证|付款凭证/],   // 266：体温单（072 口径归检查报告） ['事故证明', /事故证明|事故认定/], ['户口本', /户口/],
   ['身份证', /身份证/], ['出生证明', /出生证明|出生医学证明/], ['银行卡', /银行卡|存折/], ['情况说明', /情况说明/], ['分割单', /分割单/],
   ['申请声明类', /申请书|声明|授权书/], ['空白页', /空白/]];
 function docTypeOf(text) {
@@ -9695,9 +9695,11 @@ function reviewScrub(v, caseNo) {
   const all = new Set();
   for (const n of names) { all.add(n); if (n.length >= 3) all.add(n.slice(1)); }
   const list = [...all].filter((n) => n.length >= 2).sort((a, b) => b.length - a.length);
-  const walk = (x) => typeof x === 'string' ? list.reduce((t, n) => t.split(n).join('某某'), x)
+  // 266：批注原文里用户会写保单号/立案号全号（12-14 批 0727/0728 写了两个保单号全号进了公开仓库）→ 10 位以上的号码只留尾 4 位
+  const nums = (t) => t.replace(/(LA)?\d{6,}(\d{4})(?!\d)/g, (m, la, tail) => (m.length >= 10 ? (la || '') + '…' + tail : m));
+  const walk = (x) => typeof x === 'string' ? nums(list.reduce((t, n) => t.split(n).join('某某'), x))
     : Array.isArray(x) ? x.map(walk) : (x && typeof x === 'object') ? Object.fromEntries(Object.entries(x).map(([k, y]) => [k, walk(y)])) : x;
-  return list.length ? walk(v) : v;
+  return walk(v);
 }
 // 066：后台认这张图的字（本机 RapidOCR），打码后补进复核记录；身份证/户口本/银行卡这类一个字都不留（脚本里定的）
 function chushenImageText(d, caseNo, file) {
@@ -10359,7 +10361,8 @@ function deskDetail(id, key) {
         return { n: p.序号, type: mine || machine, machine, fixed: !!mine, tag, name: (note && note.name) || '', clear: !!mine || (rec.清晰 !== false && !p.错误), tone: bad ? 'bad' : 'ok', file: p.图片 || '', view, _rec: rec };
       });
       labelImages(images);
-      images.forEach((im) => { delete im._rec; });
+      // 266：用户批 0727「出院记录1、2名字改不了」——输入框里写的名字只拿去换算类型、显示的还是自动编号。写的不是光秃秃的类型名就照写的显示
+      images.forEach((im) => { if (im.name && !DOC_TYPES.includes(im.name)) im.label = im.name; delete im._rec; });
     } catch (e) { /* 没有逐页识别 */ }
     return { title: key, kind: 'chushen', level: r.结论级别 || '', conclusion: r.结论 || '', counts: chushenCounts(r), sections, images, docTypes: DOC_TYPES, review: reviewAll()[key] || null };
   }

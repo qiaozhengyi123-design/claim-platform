@@ -179,6 +179,10 @@ def build_payload(bundle, mapping):
         "缺项": gaps,
         "规则输入": inputs,
         "客户信息补充": CLI.extra_customer_view(extra),
+        # 266：申请人、出险人分开给（222 摸清：申请人=立案 rgtant*，出险人=扫描概况 customer*）。
+        # 客户信息补充是「申请人优先、没有再用出险人」混在一起的，关系证明要两个人分别核
+        "关系人": {"申请人": {"姓名": _text(reg.get("rgtantname")), "证件号": _text(reg.get("rgtidno")).upper()},
+                   "出险人": {"姓名": _text(scan.get("customername")), "证件号": _text(scan.get("customeridno")).upper()}},
         "字段中文": field_labels,
         "对比配置": mapping.get("对比配置") or {},
         "允许层级": mapping.get("允许层级") or [],

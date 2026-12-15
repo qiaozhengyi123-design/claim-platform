@@ -1501,7 +1501,7 @@
           ${im.file ? `<img loading="lazy" src="/api/desk/image?case=${encodeURIComponent(d.title)}&file=${encodeURIComponent(im.view || im.file)}" alt="">` : ''}
           <span title="第 ${im.n} 页">${escapeHtml(im.label || ('第 ' + im.n + ' 页'))}${d.kind === 'chushen' && im.file && d.docTypes ? '' : ' · ' + escapeHtml(im.type)}${im.tag && !im.fixed ? '（' + escapeHtml(im.tag) + '）' : ''}${im.fixed ? '（你改的，机器认成' + escapeHtml(im.machine) + '）' : ''}${im.clear ? '' : ' · 不清晰'}</span></a>
           ${d.kind === 'chushen' && im.file && d.docTypes ? `<input class="dt-img-type" data-file="${escapeHtml(im.file)}" data-machine="${escapeHtml(im.machine || im.type)}" list="dtTypes" maxlength="40"
-            placeholder="机器认的：${escapeHtml(im.machine || im.type)}" value="${escapeHtml(im.fixed ? (im.name || im.type) : '')}">` : ''}</div>`).join('')}</div>
+            placeholder="机器认的：${escapeHtml(im.machine || im.type)}" value="${escapeHtml(im.fixed ? (im.name || im.type) : (im.name || ''))}">` : ''}</div>`).join('')}</div>
         ${d.kind === 'chushen' && d.docTypes ? `<datalist id="dtTypes">${d.docTypes.map((t) => `<option value="${escapeHtml(t)}">`).join('')}</datalist>` : ''}
       </section>` : '';
     openModal(`<div class="modal-head"><h2>${escapeHtml(d.title)}</h2><button class="modal-close" data-close>×</button></div>

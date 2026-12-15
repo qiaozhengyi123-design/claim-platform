@@ -265,6 +265,7 @@ def page_record(index, cat, lines, score, layout=None):
         rec["户口本登记卡"], rec["户口本号码串"] = 单据规则.hukou_card(text), 单据规则.id_runs(text)   # 260：登记卡页没读出人就不下「不同户」
     if kind == "出生证明":
         rec["出生证明出生日期"] = 单据规则.hukou_people(text)[1]   # 259：出生证明是不是被保人的
+        rec["出生证明姓名"] = 单据规则.birth_names(text)   # 266：被保人、申请人的名字在不在上面（用户批 0728）
     elif "户主" in text and 单据规则.grandchild_on_hukou(text):
         rec["孙辈"] = True   # 102：户口本被保人页常没标题、认成未识别再接成户口本续页，原来就漏了孙辈标记（12-03 批注 0543/0547 孙子辈却判通过）
     if 单据规则.rabies(text):
@@ -493,9 +494,51 @@ def doc_page(engine, index, cat, data):
                 rec["识别"]["左下角原文"] = raw[:200]   # 201：糊得认不全（0669 认成「文阳市偃师人」），留给规则拿理赔层医院名去比
         except Exception:
             pass
+    if rec["识别"].get("类型") == "医保结算单":
+        try:
+            rec["识别"]["红章"] = red_stamp(data)   # 266：结算单没红章才要提示（用户批 0725）
+        except Exception:
+            pass
     if rec["识别"].get("类型") == "发票" or "费用" in cat:
         apply_qr(rec["识别"], qr_decode(data))
     return rec
+
+
+def red_stamp(data):
+    """266：页上有没有红章（用户口径：有医保结算单但没红章才要提示）。
+    红色像素连成的一块、大小像个章（短边的 6%~45%）、接近方圆（宽高比 0.6~1.7）就算；红字标题是细长条，不算。
+    返回 True/False；图读不了返回 None。"""
+    import cv2
+    import numpy as np
+    img = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
+    if img is None:
+        return None
+    h, w = img.shape[:2]
+    scale = 800 / max(h, w)
+    if scale < 1:
+        img = cv2.resize(img, (int(w * scale), int(h * scale)), interpolation=cv2.INTER_AREA)
+        h, w = img.shape[:2]
+    hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
+    mask = cv2.inRange(hsv, (0, 70, 60), (10, 255, 255)) | cv2.inRange(hsv, (160, 70, 60), (180, 255, 255))
+    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
+    n, _, stats, _ = cv2.connectedComponentsWithStats(mask)
+    short = min(h, w)
+    for i in range(1, n):
+        x, y, bw, bh, area = stats[i]
+        if 0.06 * short <= min(bw, bh) and max(bw, bh) <= 0.45 * short and 0.6 <= bw / max(bh, 1) <= 1.7 and area >= 0.04 * bw * bh:
+            return True
+    return False
+
+
+def _stamp_demo():
+    import cv2
+    import numpy as np
+    page = np.full((1000, 800, 3), 255, np.uint8)
+    cv2.putText(page, "TITLE TITLE TITLE", (50, 80), cv2.FONT_HERSHEY_SIMPLEX, 2, (0, 0, 220), 4)   # 红字标题（细长条）
+    plain = cv2.imencode(".jpg", page)[1].tobytes()
+    cv2.circle(page, (600, 800), 100, (30, 30, 210), 8)   # 红色圆章
+    stamped = cv2.imencode(".jpg", page)[1].tobytes()
+    return red_stamp(stamped) is True and red_stamp(plain) is False
 
 
 def payee_zoom(engine, data, turn=None):
@@ -855,6 +898,7 @@ def selftest():
     urls = id_image_urls(bundle, "https://core.example")
     checks = [
         ("263/264：户口本登记卡页缩图没读出号码 → 原图重认（单据、身份证明两条路都走）", _hukou_redo_demo()),
+        ("266：红章——圆章认得出，红字标题不算", _stamp_demo()),
         ("版面：上方中间那行是标题", layout_of(["某县人民医院", "住院病案首页", "姓名", "性别"], [[[300, 20], [500, 20], [500, 50], [300, 50]], [[320, 60], [480, 60], [480, 90], [320, 90]], [[50, 300], [100, 300], [100, 320], [50, 320]], [[150, 300], [200, 300], [200, 320], [150, 320]]], 800, 1100)["标题"] == ["某县人民医院", "住院病案首页"]),
         ("版面：竖排多=图横着", layout_of(["门诊收费票据", "现金支付"], [[[10, 10], [40, 10], [40, 300], [10, 300]], [[60, 10], [90, 10], [90, 200], [60, 200]]], 800, 1100)["竖排"] == 1.0),
         ("续页：病案首页下一张认不出→病案首页续页；认出别的具体类型的不接", _link_demo() == ["病案首页", "病案首页", "检查报告", "发票", "费用清单", "门诊病历"]),
