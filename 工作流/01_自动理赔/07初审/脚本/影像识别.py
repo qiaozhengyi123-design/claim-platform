@@ -273,9 +273,11 @@ def page_record(index, cat, lines, score, layout=None, qr=""):
         rec["孙辈"] = 单据规则.grandchild_on_hukou(text)
         rec["户口本证件号"], rec["户口本出生日期"] = 单据规则.hukou_people(text)   # 259：关系证明看户口本上有没有被保人
         rec["户口本登记卡"], rec["户口本号码串"] = 单据规则.hukou_card(text), 单据规则.id_runs(text)   # 260：登记卡页没读出人就不下「不同户」
+        rec["户口本关系"] = 单据规则.hukou_relation(text)   # 278：这页的人是户主的什么人（用户批 0724：申请人那页写长女）
     if kind == "出生证明":
         rec["出生证明出生日期"] = 单据规则.hukou_people(text)[1]   # 259：出生证明是不是被保人的
         rec["出生证明姓名"] = 单据规则.birth_names(text)   # 266：被保人、申请人的名字在不在上面（用户批 0728）
+        rec["出生证明文本"] = 单据规则.hanzi_only(text)   # 278：按「姓名：」抠名字常抠不到（0728 两页都 0 个），存汉字拿已知名字去找（本机私有，不进 git）
     elif "户主" in text and 单据规则.grandchild_on_hukou(text):
         rec["孙辈"] = True   # 102：户口本被保人页常没标题、认成未识别再接成户口本续页，原来就漏了孙辈标记（12-03 批注 0543/0547 孙子辈却判通过）
     if 单据规则.rabies(text):

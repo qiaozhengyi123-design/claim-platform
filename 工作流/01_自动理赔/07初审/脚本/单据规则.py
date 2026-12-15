@@ -562,6 +562,36 @@ def birth_names(text):
     return sorted({m for m in re.findall(r"(?:新生儿|母亲|父亲)?姓名[:：]?([\u4e00-\u9fa5]{2,4}?)(?=性别|出生|年龄|国籍|民族|身份|证件|健康|$|[^\u4e00-\u9fa5])", flat)})
 
 
+_REL = r"户主|妻子?|丈夫|夫|配偶|[长次三四五六]?[子女]|儿子|女儿|外?孙子|外?孙女|养子|养女|继子|继女|儿媳|女婿|父亲|母亲|[兄弟姐妹]"
+_CHILD_REL = re.compile(r"^([长次三四五六]?[子女]|儿子|女儿|养子|养女|继子|继女)$")
+
+
+def hukou_relation(text):
+    """278：户口本这页的人跟户主是啥关系（户主、妻、长女、孙子…），读不出返回空串。"""
+    m = re.search(r"与户主关系[:：]?(" + _REL + ")", _flat(text))
+    return m.group(1) if m else ""
+
+
+def is_child_relation(rel):
+    """278：长女、次子、女儿这类——这人在户口本上是户主的子女（用户批 0724：申请人那页写长女 = 申请人在她父母的户上）。"""
+    return bool(_CHILD_REL.match(str(rel or "")))
+
+
+def hanzi_only(text, limit=800):
+    """278：只留汉字（出生证明上核名字用，存本机私有目录，不进 git）。"""
+    return "".join(re.findall(r"[\u4e00-\u9fa5]", str(text or "")))[:limit]
+
+
+def name_in_text(name, text):
+    """278：这个名字在不在这段字里——一样，或三个字以上的名字认错一个字也算（0728 出生证明名字按「姓名：XXX」抠一个都没抠到，改成拿已知名字去字里找）。"""
+    name, text = str(name or "").strip(), str(text or "")
+    if len(name) < 2:
+        return False
+    if name in text:
+        return True
+    return len(name) >= 3 and any(same_name(name, text[i:i + len(name)]) for i in range(len(text) - len(name) + 1))
+
+
 def same_name(a, b):
     """266：两个名字算不算同一个人：一样，或者一样长、最多认错一个字（OCR 常把一个字认错）。"""
     a, b = str(a or "").strip(), str(b or "").strip()
@@ -615,6 +645,8 @@ def selftest():
     settle = "门诊费用结算单\n先行自付：12.00\n个人支付总额：300.00"
     checks = [
         ("260：户口本出生日期写成 2016.01.01 / 20160101 也认", hukou_people("出生日期2016.01.01")[1] == ["2016-01-01"] and hukou_people("出生 20160101")[1] == ["2016-01-01"] and hukou_people("登记日期 2020.05.05")[1] == []),
+        ("278：户口本关系读出来、子女类认得出", hukou_relation("常住人口登记卡 姓名某某 户主或与户主关系长女 曾用名") == "长女" and is_child_relation("长女") and is_child_relation("子") and not is_child_relation("户主") and not is_child_relation("妻") and not is_child_relation("孙女")),
+        ("278：拿已知名字去出生证明字里找（认错一个字也算）", name_in_text("王小明", hanzi_only("出生医学证明 新生儿 王小明 男 2016年")) and name_in_text("王小明", "新生儿王小名男") and not name_in_text("王小明", "新生儿李小红男") and not name_in_text("王明", "新生儿王名男")),
         ("266：出生证明读出新生儿/母亲/父亲名字", birth_names("出生医学证明 新生儿姓名王小明性别男 出生时间2016年1月1日 母亲姓名李红年龄30 父亲姓名王大伟年龄32") == ["李红", "王大伟", "王小明"]),
         ("266：名字认错一个字算同一人，两个字的名字要全对", same_name("王小明", "王小名") and not same_name("王明", "王名") and not same_name("王小明", "李小红")),
         ("260：登记卡页认得出，户主页不算", hukou_card("常住人口登记卡 姓名") and not hukou_card("居民户口簿 户别 户主姓名 住址")),
