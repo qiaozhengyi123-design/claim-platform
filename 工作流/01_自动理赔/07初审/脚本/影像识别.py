@@ -670,6 +670,7 @@ def link_continuations(pages):
                 r["类型"] = last[1]
                 r["类型来源"] = "续页（接第 %s 张图%s）" % (last[3], "，" + marker if marker else "")
                 r["续页"] = True
+                r["续页接"] = last[3]
         kind = r.get("类型") or "未识别"
         if kind not in ("未识别", "空白页"):
             cont = bool(r.get("续页") and last)
@@ -681,17 +682,24 @@ def link_continuations(pages):
     # 281：页序传乱（第2、3页排在第1页前面）的：认不出的页印着「第k页/共N页」，前后 3 张以内有同类别、「第1页/共N页」的那份，就接到那份上
     for i, p in enumerate(pages):
         r = p.get("识别")
-        if not isinstance(r, dict) or (r.get("类型") or "未识别") not in ("未识别", "空白页"):
+        # 285：被接成别人续页的也算（DSH 282：0736 单据-09/10 印着第2、3页/共3页，被接成前面没印页码的出院小结的续页）
+        if not isinstance(r, dict) or ((r.get("类型") or "未识别") not in ("未识别", "空白页") and not r.get("续页")):
             continue
         m = re.search(r"第(\d+)页\D*共(\d+)页", str(r.get("页码") or ""))
         if not m or int(m.group(1)) < 2:
             continue
+        if r.get("续页"):
+            # 已经接上的那份自己印着同样的「共N页」就没接错，不动
+            head = next((q for q in pages if isinstance(q, dict) and q.get("序号") == r.get("续页接")), None)
+            mh = re.search(r"共(\d+)页", str(((head or {}).get("识别") or {}).get("页码") or ""))
+            if mh and mh.group(1) == m.group(2):
+                continue
         for j in sorted(range(max(0, i - 3), min(len(pages), i + 4)), key=lambda j: abs(j - i)):
             q = pages[j].get("识别") if isinstance(pages[j], dict) else None
             mq = re.search(r"第(\d+)页\D*共(\d+)页", str((q or {}).get("页码") or ""))
             if q and j != i and pages[j].get("类别") == p.get("类别") and mq and mq.group(1) == "1" and mq.group(2) == m.group(2) \
-                    and (q.get("类型") or "未识别") not in ("未识别", "空白页"):
-                r["机器原判"] = r.get("类型") or "未识别"
+                    and (q.get("类型") or "未识别") not in ("未识别", "空白页") and q.get("类型") != r.get("类型"):
+                r["机器原判"] = r.get("机器原判") or r.get("类型") or "未识别"
                 r["类型"] = q["类型"]
                 r["类型来源"] = "续页（同一份的第1页在第 %s 张图，%s）" % (pages[j].get("序号"), r.get("页码"))
                 r["续页"] = True
@@ -1041,6 +1049,11 @@ def selftest():
             ("西药", 10, 60, 30, 40), ("3.00", 100, 130, 30, 40), ("12.50", 198, 232, 30, 40),
             ("检查", 10, 60, 50, 60), ("5.00", 100, 130, 50, 60), ("100.00", 196, 234, 50, 60),
             ("小计", 10, 60, 70, 80), ("112.50", 196, 234, 70, 80)]) == 112.5 and money_column_sum([("单价", 1, 2, 1, 2)]) is None),
+        ("285 被接成没印页码那份续页的第2、3页/共3页，改接回印着第1页/共3页的那份（0736）", [x["识别"]["类型"] for x in link_continuations([
+            dict(page_record(8, "事件1-病历类", ["出院记录", "出院诊断"], .95, {"标题": ["出院记录"], "竖排": 0, "表格度": 0}), 序号=8),
+            dict(page_record(9, "事件1-病历类", ["打印人 姓名 中医望闻切诊", "第2页/共3页"], .95), 序号=9),
+            dict(page_record(10, "事件1-病历类", ["处方 黄芪桂枝五物汤加减 针灸取穴", "第3页/共3页"], .95), 序号=10),
+            dict(page_record(11, "事件1-病历类", ["入院记录", "第1页/共3页"], .95, {"标题": ["入院记录"], "竖排": 0, "表格度": 0}), 序号=11)])] == ["出院小结", "入院记录", "入院记录", "入院记录"]),
         ("283 自带表头、没印第2页的清单页是新的一张，不接成上一张的续页（0738）", [x["识别"].get("续页") for x in link_continuations([
             dict(page_record(6, "事件1-费用类", ["门诊清单", "项目名称 单价 数量 金额", "西药 12.00 3 36.00", "合计 36.00"], .95), 序号=6),
             dict(page_record(7, "事件1-费用类", ["门诊清单", "项目名称 单价 数量 金额", "检查 50.00 1 50.00", "合计 50.00"], .95), 序号=7),
