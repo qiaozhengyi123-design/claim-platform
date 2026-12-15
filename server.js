@@ -9633,7 +9633,12 @@ function labelImages(images) {
   for (const doc of docs) {
     if (doc.hit) continue;
     const same = invs.filter((v) => v.amt && !usedInv.has(v.no) && doc.top.some((t) => Math.abs(v.amt - t) <= tol(t)));
-    if (same.length && same.every((v) => v.amt === same[0].amt)) { usedInv.add(same[0].no); doc.hit = [same[0].no]; }
+    if (same.length && same.every((v) => v.amt === same[0].amt)) { usedInv.add(same[0].no); doc.hit = [same[0].no]; continue; }
+    // 297：没配过的都对不上，但页上最大的那个数正好是一张已配过清单的发票（DSH 295：0677 单据-09/10/11 都印着发票3 的金额）
+    // ——一张发票几份清单是常事，挂上去；只认最大那个数、只认唯一一张，免得明细里的小数碰巧撞上
+    const top1 = doc.top[0];
+    const again = top1 ? invs.filter((v) => v.amt && Math.abs(v.amt - top1) <= tol(top1)) : [];
+    if (again.length === 1) doc.hit = [again[0].no];
   }
   for (const doc of docs) {
     const hit = doc.hit, totals = { length: doc.nTotals };

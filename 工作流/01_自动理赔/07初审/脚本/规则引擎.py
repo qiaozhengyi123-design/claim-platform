@@ -1924,10 +1924,15 @@ def compare(payload):
         is_hukou = "户口" in id_type
         if age_val <= 1 and (is_id or is_hukou or "出生" in id_type):
             add("C-证件-年龄", "案件", "证件类型与年龄相符", "通过", "%d 岁，%s 可用" % (age_val, id_type))
+        elif age_val < 16 and is_hukou and docs["页数"] and doc_types.get("户口本", 0) < 2:
+            # 297：用户批 0747「孩子的证件是户口本时，有效证件是户口本首页和被保人页」——只见 0~1 页不算齐
+            n_hk = doc_types.get("户口本", 0)
+            add("C-证件-年龄", "案件", "证件类型与年龄相符", "待核",
+                "%d 岁，证件是户口簿，要户口本首页和被保人页：%s" % (age_val, "只见 1 页" if n_hk == 1 else "影像里没认出户口本页"))
         elif age_val < 16:
             status = "通过" if (is_id or is_hukou) else "命中"
             add("C-证件-年龄", "案件", "证件类型与年龄相符", status,
-                "%d 岁，%s%s" % (age_val, id_type, "可用" if status == "通过" else "不可用：16 岁以下用户口簿或身份证"))
+                "%d 岁，%s%s" % (age_val, id_type, ("可用" + ("（户口本 %d 页）" % doc_types.get("户口本", 0) if is_hukou and docs["页数"] else "")) if status == "通过" else "不可用：16 岁以下用户口簿或身份证"))
         elif age_val < 18:
             if is_id:
                 add("C-证件-年龄", "案件", "证件类型与年龄相符", "通过", "%d 岁，用身份证" % age_val)
