@@ -9607,6 +9607,11 @@ function labelImages(images) {
   const perKey = {};
   for (const doc of docs) {
     const totals = doc.flatMap((im) => ((im._rec || {}).清单合计 || []).map(Number).filter((x) => x > 0));
+    // 279：好多清单没印合计（DSH 273：0727 汇总单没合计行，0729 只有一个个「小计」）——整份的小计加起来、金额那列加起来也拿去对发票
+    const subs = doc.flatMap((im) => ((im._rec || {}).小计 || []).map(Number).filter((x) => x > 0));
+    if (subs.length >= 2) totals.push(Math.round(subs.reduce((a, b) => a + b, 0) * 100) / 100);
+    const cols = doc.map((im) => (im._rec || {}).金额列合计);
+    if (cols.length && cols.every((x) => typeof x === 'number' && x > 0)) totals.push(Math.round(cols.reduce((a, b) => a + b, 0) * 100) / 100);
     // 271：清单页上印着票号（电子票据明细页等）就按票号对——票号唯一，比金额准（用户 12-15）
     const tk = doc.map((im) => String((im._rec || {}).关联票号 || '').replace(/\D/g, '')).find((x) => x.length >= 8);
     const byTicket = tk ? invs.find((v) => v.ticket && v.ticket === tk) : null;

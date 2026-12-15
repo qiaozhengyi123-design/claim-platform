@@ -109,6 +109,12 @@ def match_lists(pages):
     out = []
     for doc in list_docs(pages):
         totals = [float(x) for p in doc for x in ((p.get("识别") or {}).get("清单合计") or []) if float(x) > 0]
+        subs = [float(x) for p in doc for x in ((p.get("识别") or {}).get("小计") or []) if float(x) > 0]
+        if len(subs) >= 2:
+            totals.append(round(sum(subs), 2))   # 279：同 server.js——小计加起来、金额列加起来也算合计候选
+        cols = [(p.get("识别") or {}).get("金额列合计") for p in doc]
+        if cols and all(isinstance(x, (int, float)) and x > 0 for x in cols):
+            totals.append(round(sum(cols), 2))
         hit = ""
         for t in totals:
             if any(v and abs(v - t) <= tol(t) for v in invs):

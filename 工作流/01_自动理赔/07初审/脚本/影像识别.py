@@ -81,7 +81,30 @@ def layout_of(txts, boxes, w, h):
     title.sort(key=lambda i: i[3])
     short = sum(1 for i in items if len(i[0]) <= 6)
     return {"标题": [i[0] for i in title[:3]], "竖排": round(vertical, 2),
-            "表格度": round(short / len(items), 2) if len(items) >= 15 else 0.0}
+            "表格度": round(short / len(items), 2) if len(items) >= 15 else 0.0, "金额列合计": money_column_sum(items)}
+
+
+def money_column_sum(items):
+    """279：清单「金额」那一列往下加起来（DSH 273：0727 的费用汇总单根本没印合计，只能自己加）。
+    找表头「金额」的格子，取它正下方、跟它左右对得上的纯金额格子相加；跟「小计/合计」同一行的不加（免得重复）。
+    items：(字, x0, x1, y0, y1)。找不到表头或一个数都没有返回 None。"""
+    heads = [i for i in items if re.fullmatch(r"(金额|总金额|金额\(元\)|金额（元）|费用|金额元)", i[0].replace(" ", ""))]
+    if not heads:
+        return None
+    hd = max(heads, key=lambda i: i[1])   # 有好几个就取最右边那个（单价、数量、金额从左往右）
+    width = max(hd[2] - hd[1], 1.0)
+    lo, hi = hd[1] - 0.8 * width, hd[2] + 0.8 * width
+    labels = [i for i in items if re.search(r"小计|合计|总计", i[0])]
+    total, n = 0.0, 0
+    for t, x0, x1, y0, y1 in items:
+        if y0 <= hd[4] or not re.fullmatch(r"-?\d[\d,]*\.\d{2}", t.replace(" ", "")):
+            continue
+        cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
+        if not lo <= cx <= hi or any(l[3] <= cy <= l[4] for l in labels):
+            continue
+        total += float(t.replace(",", "").replace(" ", ""))
+        n += 1
+    return round(total, 2) if n else None
 
 
 def ocr_layout(engine, data, side=None, rotate=None):
@@ -252,6 +275,13 @@ def page_record(index, cat, lines, score, layout=None, qr=""):
         kind, why = verdict, "发票清单证据（%s）" % "、".join(ev)
     rec = {"类型": kind, "票清证据": [ni, nl], "清晰": bool(score >= CLEAR_SCORE and len(text) > 20),
            "页码": 单据规则.page_marker(text), "有合计行": ("合计" in text or "总计" in text), "类型依据": why}
+    rec["金额个数"] = len(re.findall(r"\d+\.\d{2}(?!\d)", text))
+    if kind == "费用清单":
+        sub = 单据规则.list_subtotals(text)
+        if sub:
+            rec["小计"] = sub   # 279：0729 只印「小计：」（标签在上、金额在下一行），整份的合计 = 小计加起来
+        if (layout or {}).get("金额列合计") is not None:
+            rec["金额列合计"] = layout["金额列合计"]   # 279：没印合计的汇总单，金额那列加起来
     if kind == "费用清单" and 单据规则.list_invoice_no(text):
         rec["关联票号"] = 单据规则.list_invoice_no(text)   # 271：清单页上印着哪张发票的票号，平台按它对发票
     if kind == "发票":
@@ -610,7 +640,9 @@ def link_continuations(pages):
         inv_ev = (r.get("票清证据") or [0, 0])[0]
         if r.get("类型来源") != "标题" and not r.get("陌生标题") and last and last[0] == cat and p.get("序号") == last[2] + 1 \
                 and own not in STRONG_OWN and not marker.startswith("第1页") and not (inv_ev >= 2 and last[1] == "费用清单") \
-                and last[1] != "发票":
+                and last[1] != "发票" \
+                and not (last[1] == "费用清单" and own in ("未识别", "空白页") and (r.get("金额个数") or 0) < 3 and r.get("金额个数") is not None):
+            # 279：认不出的页几乎没金额就不接成清单续页（0728 单据-11 是出院通知单，被接成了清单）
             # 272：发票一张一页，没有续页——0729 单据-03（清单第2页/共2页）跟在发票后面，被「印着第2页」接成了发票续页
             # 268：有两条以上发票证据（票头、票号、二维码）的页不当清单续页——认不出的发票接在清单后面就被当成清单了
             fits = (own in ("未识别",) or own == last[1] or later_page
@@ -970,6 +1002,13 @@ def selftest():
          and content_key("姓名 某某 婚姻 未婚 公民身份号码 410322201601013518", "未识别") == ""),
         ("245 同一张身份证拍三次 → 留最清楚的，删两张", [d["图片"] for d in find_duplicates(
             [{"图片": "身份证明-0%d.jpg" % i, "md5": str(i), "url": "u%d" % i, "内容键": "身份证人像面|X", "清晰分": sc} for i, sc in ((3, .9), (5, .97), (9, .8))], [])] == ["身份证明-03.jpg", "身份证明-09.jpg"]),
+        ("279 金额列往下加（小计那行不加）", money_column_sum([("项目名称", 10, 60, 10, 20), ("单价", 100, 130, 10, 20), ("金额", 200, 230, 10, 20),
+            ("西药", 10, 60, 30, 40), ("3.00", 100, 130, 30, 40), ("12.50", 198, 232, 30, 40),
+            ("检查", 10, 60, 50, 60), ("5.00", 100, 130, 50, 60), ("100.00", 196, 234, 50, 60),
+            ("小计", 10, 60, 70, 80), ("112.50", 196, 234, 70, 80)]) == 112.5 and money_column_sum([("单价", 1, 2, 1, 2)]) is None),
+        ("279 认不出、没几个金额的页不接成清单续页", [x["识别"]["类型"] for x in link_continuations([
+            dict(page_record(1, "事件1-费用类", ["项目名称 规格 单价 数量 金额", "西药费 12.00 3 36.00", "葡萄糖 5.00 2 10.00", "第1页/共1页"], .95), 序号=1),
+            dict(page_record(2, "事件1-费用类", ["出院诊断", "住院天数", "主管医生"], .95), 序号=2)])][1] != "费用清单"),
         ("272 发票后面印着第2页的页不接成发票续页（0729 单据-03）", [x["识别"]["类型"] for x in link_continuations([
             dict(page_record(1, "事件1-费用类", ["河南省医疗住院收费票据（电子）", "票据代码 41060123", "交款人 某某", "票据号码 0012345678"], .95), 序号=1),
             dict(page_record(2, "事件1-费用类", ["某某医院出院病人", "姓名 某某", "第2页/共2页"], .95), 序号=2)])][1] != "发票"),
