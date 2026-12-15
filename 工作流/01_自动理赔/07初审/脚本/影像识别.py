@@ -97,7 +97,8 @@ def row_amounts(items, label):
         for t2, a0, a1, b0, b1 in items:
             v = t2.replace(" ", "").replace(",", "").lstrip("¥￥")
             if a0 >= x1 - 2 and re.fullmatch(r"\d{1,7}(\.\d{1,2})?", v) and abs((b0 + b1) / 2 - (y0 + y1) / 2) <= 0.6 * h:
-                cands.append((a0 - x1, float(v)))
+                # 290：DSH 288 0738 单据-06 小计读成 6 位整数——OCR 把小数点丢了。清单金额都印两位小数，5 位以上的整数按丢了小数点算
+                cands.append((a0 - x1, float(v) / 100 if re.fullmatch(r"\d{5,}", v) else float(v)))
         if cands:
             out.append(min(cands)[1])
     return out
@@ -306,6 +307,9 @@ def page_record(index, cat, lines, score, layout=None, qr=""):
             rec["小计"] = sub   # 279：0729 只印「小计：」（标签在上、金额在下一行），整份的合计 = 小计加起来
         if (layout or {}).get("金额列合计") is not None:
             rec["金额列合计"] = layout["金额列合计"]   # 279：没印合计的汇总单，金额那列加起来
+    if kind == "费用清单":
+        # 290：合计/小计/金额列都没读对时（DSH 288：0738 06/07/08），平台拿页上最大的几个金额去对还没配上清单的发票
+        rec["金额候选"] = 单据规则.page_amounts(text, ((layout or {}).get("合计行") or []) + ((layout or {}).get("小计行") or []))
     if kind == "费用清单" and 单据规则.list_invoice_no(text):
         rec["关联票号"] = 单据规则.list_invoice_no(text)   # 271：清单页上印着哪张发票的票号，平台按它对发票
     if kind == "发票":
@@ -1079,7 +1083,8 @@ def selftest():
             [{"图片": "身份证明-0%d.jpg" % i, "md5": str(i), "url": "u%d" % i, "内容键": "身份证人像面|X", "清晰分": sc} for i, sc in ((3, .9), (5, .97), (9, .8))], [])] == ["身份证明-03.jpg", "身份证明-09.jpg"]),
         ("287 合计/小计按位置读（标签同一行右边，整数也算）", row_amounts([("项目", 10, 60, 10, 20), ("小计", 10, 40, 880, 900), ("医生：", 10, 50, 905, 920), ("99", 500, 530, 882, 898),
             ("合计", 10, 40, 910, 930), ("123.50", 480, 540, 912, 928)], r"合\s*计|总\s*计|合计金额") == [123.5]
-         and row_amounts([("小计", 10, 40, 880, 900), ("99", 500, 530, 882, 898)], r"小\s*计") == [99.0]),
+         and row_amounts([("小计", 10, 40, 880, 900), ("99", 500, 530, 882, 898)], r"小\s*计") == [99.0]
+         and row_amounts([("小计", 10, 40, 880, 900), ("101202", 500, 560, 882, 898)], r"小\s*计") == [1012.02]),
         ("287 页头印着「门诊清单」的是新一张，不接成上一张续页", [x["识别"].get("续页") for x in link_continuations([
             dict(page_record(6, "事件1-费用类", ["某某医院", "门诊清单", "项目 单价 金额", "西药 12.00 36.00"], .95), 序号=6),
             dict(page_record(7, "事件1-费用类", ["某某医院", "门诊清单", "项目 单价 金额", "检查 50.00 50.00"], .95), 序号=7)])] == [None, None]),

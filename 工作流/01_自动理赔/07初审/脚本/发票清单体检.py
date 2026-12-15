@@ -106,7 +106,7 @@ def match_lists(pages):
     """③ 每份清单的合计对得上哪张发票（或连着几张的和）。返回 [(清单页名单, 结果)]。"""
     invs = [float((p.get("识别") or {}).get("金额合计") or 0) for p in pages if (p.get("识别") or {}).get("类型") == "发票"]
     tol = lambda v: max(0.5, v * 0.005)
-    out, used = [], set()
+    out, used, cand = [], set(), []
     for doc in list_docs(pages):
         totals = [float(x) for p in doc for x in ((p.get("识别") or {}).get("清单合计") or []) if float(x) > 0]
         subs = [float(x) for p in doc for x in ((p.get("识别") or {}).get("小计") or []) if float(x) > 0]
@@ -136,8 +136,17 @@ def match_lists(pages):
                 break
         if not hit and len([v for v in invs]) == 1:
             hit = "对上一张发票（发票1，只有这一张）"   # 283：同 server.js——只有一张发票，清单只能是它的
-        out.append(([p.get("图片") for p in doc], hit or ("没读到合计" if not totals else "合计对不上任何发票")))
-    return out
+        out.append([[p.get("图片") for p in doc], hit or ("没读到合计" if not totals else "合计对不上任何发票")])
+        cand.append(sorted({float(x) for p in doc for x in ((p.get("识别") or {}).get("金额候选") or [])}, reverse=True)[:3])
+    # 290：同 server.js——合计都没对上的，拿页上最大的 3 个金额去对还没配上清单的发票，只有一张对得上才算
+    for row, top in zip(out, cand):
+        if row[1].startswith("对上"):
+            continue
+        same = sorted({k + 1 for k, v in enumerate(invs) if v and (k + 1) not in used for t in top if abs(v - t) <= tol(t)})
+        if len({invs[k - 1] for k in same}) == 1:
+            used.add(same[0])
+            row[1] = "对上一张发票（发票%d，按页上最大金额）" % same[0]
+    return [tuple(r) for r in out]
 
 
 def run(only=None, limit=0):
@@ -248,10 +257,14 @@ def selftest():
              {"图片": "单据-04.jpg", "识别": {"类型": "费用清单", "页码": "第2页/共2页", "清单合计": [150.0]}},
              {"图片": "单据-05.jpg", "识别": {"类型": "费用清单", "清单合计": [77.0]}}]
     m = match_lists(pages)
+    m2 = match_lists([{"图片": "i1", "识别": {"类型": "发票", "金额合计": 100.0}}, {"图片": "i2", "识别": {"类型": "发票", "金额合计": 50.0}},
+                      {"图片": "l1", "识别": {"类型": "费用清单", "清单合计": [50.0]}},
+                      {"图片": "l2", "识别": {"类型": "费用清单", "清单合计": [7.0], "金额候选": [100.0, 50.0, 30.0]}}])
     checks = [
         ("类型归四类", [bucket(x) for x in ("发票", "费用清单1-2", "医保结算单", "出院小结", "门诊收费票据")] == ["发票", "费用清单", "医保结算单", "其他", "发票"]),
         ("清单两页接成一份、合计对上两张发票的和", m[0] == (["单据-03.jpg", "单据-04.jpg"], "对上连着 2 张发票的和（发票1~2）")),
         ("对不上的列出来", m[1] == (["单据-05.jpg"], "合计对不上任何发票")),
+        ("290 合计没对上 → 页上最大金额对还没配的那张（50 已给 l1，l2 只剩 100）", m2[1] == (["l2"], "对上一张发票（发票1，按页上最大金额）")),
         ("清单页序传乱（第2页在前）并成一份", [[p["图片"] for p in d] for d in list_docs([{"图片": "a", "识别": {"类型": "费用清单", "页码": "第2页/共2页"}}, {"图片": "b", "识别": {"类型": "费用清单", "页码": "第1页/共2页"}}])] == [["b", "a"]]),
         ("特征只写有没有", features(["票据代码 123", "合计 12.00", "第1页/共2页"])["有"] == ["票据代码", "合计", "页码"]),
     ]

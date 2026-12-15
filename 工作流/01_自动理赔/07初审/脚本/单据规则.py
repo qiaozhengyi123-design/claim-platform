@@ -158,6 +158,14 @@ def list_totals(text):
     return out
 
 
+def page_amounts(text, extra=(), top=3):
+    """290：页上最大的几个金额（两位小数的，日期 2026.12.08 不算）+ 按位置读到的合计/小计。合计一般是整页最大的那个数，
+    合计行、金额列都没读对时，平台拿这几个去对还没配上清单的发票。"""
+    vals = {float(x.replace(",", "")) for x in re.findall(r"(?<![\d.])(\d[\d,]*\.\d{2})(?![\d.])", text or "")}
+    vals |= {float(x) for x in extra or ()}
+    return sorted((v for v in vals if v > 0), reverse=True)[:top]
+
+
 def list_subtotals(text):
     """279：清单上每个「小计」的金额（同一行没有就看下一行——0729：「小计：」在上、金额在下一行）。整份清单的合计 = 这些加起来。"""
     lines = (text or "").splitlines()
@@ -677,6 +685,7 @@ def selftest():
     no_title = "某某\n现金支付：50.00\n个人账户支付：0\n医保统筹基金支付：80.00"
     settle = "门诊费用结算单\n先行自付：12.00\n个人支付总额：300.00"
     checks = [
+        ("290：页上最大的几个金额（日期不算，按位置读的合计也进）", page_amounts("日期 2026.12.08\n西药 12.00 36.00\n检查 50.00\n合计 86.00", [1012.02]) == [1012.02, 86.0, 50.0]),
         ("260：户口本出生日期写成 2016.01.01 / 20160101 也认", hukou_people("出生日期2016.01.01")[1] == ["2016-01-01"] and hukou_people("出生 20160101")[1] == ["2016-01-01"] and hukou_people("登记日期 2020.05.05")[1] == []),
         ("278：户口本关系读出来、子女类认得出", hukou_relation("常住人口登记卡 姓名某某 户主或与户主关系长女 曾用名") == "长女" and is_child_relation("长女") and is_child_relation("子") and not is_child_relation("户主") and not is_child_relation("妻") and not is_child_relation("孙女")),
         ("282/286：关系词和标签分在两行、标签被认散（户户/主主/或关）也认；单个「女」不算", hukou_relation("常住人口登记卡\n户主或与户主关系\n姓名 某某\n长女\n性别\n女") == "长女" and hukou_relation("户户\n主主\n或关\n登记日期\n长女\n人号") == "长女" and hukou_relation("户主或与户主关系\n性别\n女") == ""),

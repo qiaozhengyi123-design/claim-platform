@@ -9618,8 +9618,19 @@ function labelImages(images) {
     // 271：清单页上印着票号（电子票据明细页等）就按票号对——票号唯一，比金额准（用户 12-15）
     const tk = doc.map((im) => String((im._rec || {}).关联票号 || '').replace(/\D/g, '')).find((x) => x.length >= 8);
     const byTicket = tk ? invs.find((v) => v.ticket && v.ticket === tk) : null;
-    const hit = byTicket ? [byTicket.no] : (totals.length ? byAmount(totals) : null);
-    const before = [...invs].reverse().find((v) => v.at < doc[0].n) || invs[0];
+    doc.hit = byTicket ? [byTicket.no] : (totals.length ? byAmount(totals) : null);
+    doc.nTotals = totals.length;
+    doc.top = [...new Set(doc.flatMap((im) => ((im._rec || {}).金额候选 || []).map(Number)))].sort((a, b) => b - a).slice(0, 3);
+  }
+  // 290：合计、小计、金额列都没对上的（DSH 288：0738 06/07/08），拿页上最大的 3 个金额去对还没配上清单的发票，
+  // 只有一张（或几张金额一样的）对得上才算。合计一般是整页最大的数；要「还没配上」是免得明细里某一项碰巧等于别的发票
+  for (const doc of docs) {
+    if (doc.hit) continue;
+    const same = invs.filter((v) => v.amt && !usedInv.has(v.no) && doc.top.some((t) => Math.abs(v.amt - t) <= tol(t)));
+    if (same.length && same.every((v) => v.amt === same[0].amt)) { usedInv.add(same[0].no); doc.hit = [same[0].no]; }
+  }
+  for (const doc of docs) {
+    const hit = doc.hit, totals = { length: doc.nTotals };
     // 268：清单合计读出来了、却对不上任何发票（或连着几张的和）→ 不再按位置硬挂到前一张发票上，标「?」让人一眼看出没对上
     // 274：没读到合计、也没票号时，原来按位置挂到前一张发票——清单都排在发票后面时就全挂到最后一张（用户批 0731：
     // 「发票7总共97块钱，识别的费用清单全是发票7的」）。只有一张发票才这么挂，几张发票又没依据就标「?」
@@ -10387,7 +10398,7 @@ function deskDetail(id, key) {
       });
       labelImages(images);
       // 266：用户批 0727「出院记录1、2名字改不了」——输入框里写的名字只拿去换算类型、显示的还是自动编号。写的不是光秃秃的类型名就照写的显示
-      images.forEach((im) => { if (im.name && !DOC_TYPES.includes(im.name)) im.label = im.name; delete im._rec; });
+      images.forEach((im) => { im.autoLabel = im.label; if (im.name && !DOC_TYPES.includes(im.name)) im.label = im.name; delete im._rec; });   // 290：autoLabel = 机器标号，DSH 对答案用
     } catch (e) { /* 没有逐页识别 */ }
     return { title: key, kind: 'chushen', level: r.结论级别 || '', conclusion: r.结论 || '', counts: chushenCounts(r), sections, images, docTypes: DOC_TYPES, review: reviewAll()[key] || null };
   }
