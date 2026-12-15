@@ -607,14 +607,15 @@ def red_stamp(data):
     hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
     short = min(h, w)
     # 281：先按鲜红找，找不到再按淡红/粉红（褪色、盖得轻的章）找——DSH 278：0736 结算单的章平均 RGB 196,144,137，鲜红阈值抓不到
-    # 288：章也可能小、是椭圆的（0701 结算单的章 115×79、平均 RGB 200,154,151，比 0736 还淡）→ 淡红那档短边 4.5% 以上、宽高比到 2 就算
-    for s_min, v_min, k, lo, ratio in ((70, 60, 5, 0.06, 1.7), (35, 80, 9, 0.045, 2.0)):
+    # 291：289 放宽到小椭圆章没用（DSH 289：0701 的淡章缩图后碎成小块，根本连不成一块），收回。0701 这种极淡的章判「没章」→ 分割单待核、人看，错在安全一边。
+    # 淡红那档不看页顶 15%（DSH 289：0609 检查报告页眉右上的粉红小 logo 被当成章）；章盖在页中、页底
+    for s_min, v_min, k, lo, ratio, top in ((70, 60, 5, 0.06, 1.7, 0.0), (35, 80, 9, 0.06, 1.7, 0.15)):
         mask = cv2.inRange(hsv, (0, s_min, v_min), (12, 255, 255)) | cv2.inRange(hsv, (160, s_min, v_min), (180, 255, 255))
         mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((k, k), np.uint8))
         n, _, stats, _ = cv2.connectedComponentsWithStats(mask)
         for i in range(1, n):
             x, y, bw, bh, area = stats[i]
-            if lo * short <= min(bw, bh) and max(bw, bh) <= 0.45 * short and 1 / ratio <= bw / max(bh, 1) <= ratio and area >= 0.04 * bw * bh:
+            if y + bh / 2 >= top * h and lo * short <= min(bw, bh) and max(bw, bh) <= 0.45 * short and 1 / ratio <= bw / max(bh, 1) <= ratio and area >= 0.04 * bw * bh:
                 return True
     return False
 
@@ -630,9 +631,9 @@ def _stamp_demo():
     faint = np.full((1000, 800, 3), 255, np.uint8)
     cv2.circle(faint, (400, 440), 70, (137, 144, 196), 5)   # 281：淡粉红的章（0736：平均 RGB 196,144,137）
     faint = cv2.imencode(".jpg", faint)[1].tobytes()
-    small = np.full((2160, 1620, 3), 255, np.uint8)
-    cv2.ellipse(small, (800, 1040), (57, 39), 0, 0, 360, (151, 154, 200), 4)   # 288：0701 那种小椭圆淡章 115×79
-    small = cv2.imencode(".jpg", small)[1].tobytes()
+    logo = np.full((1000, 800, 3), 255, np.uint8)
+    cv2.circle(logo, (600, 80), 50, (151, 154, 200), 5)   # 291：页眉右上的淡粉 logo 不算章（0609，鲜红档抓不到、只在淡红档出现）
+    logo = cv2.imencode(".jpg", logo)[1].tobytes()
     word = np.full((1000, 800, 3), 255, np.uint8)
     cv2.putText(word, "AB", (300, 500), cv2.FONT_HERSHEY_SIMPLEX, 1.2, (40, 40, 220), 3)   # 一两个红字不算章
     word = cv2.imencode(".jpg", word)[1].tobytes()
@@ -640,7 +641,7 @@ def _stamp_demo():
     cv2.putText(gray, "TEXT TEXT", (50, 400), cv2.FONT_HERSHEY_SIMPLEX, 2, (60, 60, 60), 4)   # 灰底黑字不算
     gray = cv2.imencode(".jpg", gray)[1].tobytes()
     return (red_stamp(stamped) is True and red_stamp(plain) is False and red_stamp(faint) is True and red_stamp(gray) is False
-            and red_stamp(small) is True and red_stamp(word) is False)
+            and red_stamp(logo) is False and red_stamp(word) is False)
 
 
 def payee_zoom(engine, data, turn=None):
