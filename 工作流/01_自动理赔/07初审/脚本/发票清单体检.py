@@ -106,7 +106,7 @@ def match_lists(pages):
     """③ 每份清单的合计对得上哪张发票（或连着几张的和）。返回 [(清单页名单, 结果)]。"""
     invs = [float((p.get("识别") or {}).get("金额合计") or 0) for p in pages if (p.get("识别") or {}).get("类型") == "发票"]
     tol = lambda v: max(0.5, v * 0.005)
-    out = []
+    out, used = [], set()
     for doc in list_docs(pages):
         totals = [float(x) for p in doc for x in ((p.get("识别") or {}).get("清单合计") or []) if float(x) > 0]
         subs = [float(x) for p in doc for x in ((p.get("识别") or {}).get("小计") or []) if float(x) > 0]
@@ -117,20 +117,25 @@ def match_lists(pages):
             totals.append(round(sum(cols), 2))
         hit = ""
         for t in totals:
-            if any(v and abs(v - t) <= tol(t) for v in invs):
-                hit = "对上一张发票"
+            same = [k + 1 for k, v in enumerate(invs) if v and abs(v - t) <= tol(t)]
+            if same:
+                pick = next((k for k in same if k not in used), same[0])   # 283：金额一样的几张，先给没配过清单的（同 server.js）
+                used.add(pick)
+                hit = "对上一张发票（发票%d）" % pick
                 break
             for i in range(len(invs)):
                 acc = 0.0
                 for j in range(i, len(invs)):
                     acc += invs[j]
                     if j > i and abs(acc - t) <= tol(t):
-                        hit = "对上连着 %d 张发票的和" % (j - i + 1)
+                        hit = "对上连着 %d 张发票的和（发票%d~%d）" % (j - i + 1, i + 1, j + 1)
                         break
                 if hit:
                     break
             if hit:
                 break
+        if not hit and len([v for v in invs]) == 1:
+            hit = "对上一张发票（发票1，只有这一张）"   # 283：同 server.js——只有一张发票，清单只能是它的
         out.append(([p.get("图片") for p in doc], hit or ("没读到合计" if not totals else "合计对不上任何发票")))
     return out
 
@@ -245,7 +250,7 @@ def selftest():
     m = match_lists(pages)
     checks = [
         ("类型归四类", [bucket(x) for x in ("发票", "费用清单1-2", "医保结算单", "出院小结", "门诊收费票据")] == ["发票", "费用清单", "医保结算单", "其他", "发票"]),
-        ("清单两页接成一份、合计对上两张发票的和", m[0] == (["单据-03.jpg", "单据-04.jpg"], "对上连着 2 张发票的和")),
+        ("清单两页接成一份、合计对上两张发票的和", m[0] == (["单据-03.jpg", "单据-04.jpg"], "对上连着 2 张发票的和（发票1~2）")),
         ("对不上的列出来", m[1] == (["单据-05.jpg"], "合计对不上任何发票")),
         ("清单页序传乱（第2页在前）并成一份", [[p["图片"] for p in d] for d in list_docs([{"图片": "a", "识别": {"类型": "费用清单", "页码": "第2页/共2页"}}, {"图片": "b", "识别": {"类型": "费用清单", "页码": "第1页/共2页"}}])] == [["b", "a"]]),
         ("特征只写有没有", features(["票据代码 123", "合计 12.00", "第1页/共2页"])["有"] == ["票据代码", "合计", "页码"]),

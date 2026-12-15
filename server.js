@@ -9560,10 +9560,13 @@ function labelImages(images) {
     }
   }
   const nameOf = (nos) => (nos.length > 1 ? (nos.every((x, i) => i === 0 || x === nos[i - 1] + 1) ? nos[0] + '~' + nos[nos.length - 1] : nos.join('、')) : String(nos[0]));
+  const usedInv = new Set();
   const byAmount = (totals) => {
     for (const t of totals) {
-      const one = invs.find((v) => v.amt && Math.abs(v.amt - t) <= tol(t));
-      if (one) return [one.no];
+      // 283：几张发票金额一样（0731 疫苗费 4 张一样）时，先给还没配清单的那张，不全挂到第一张
+      const same = invs.filter((v) => v.amt && Math.abs(v.amt - t) <= tol(t));
+      const one = same.find((v) => !usedInv.has(v.no)) || same[0];
+      if (one) { usedInv.add(one.no); return [one.no]; }
     }
     for (const t of totals) {   // 汇总清单：连着的几张发票加起来
       for (let i = 0; i < invs.length; i++) {
@@ -9620,7 +9623,8 @@ function labelImages(images) {
     // 268：清单合计读出来了、却对不上任何发票（或连着几张的和）→ 不再按位置硬挂到前一张发票上，标「?」让人一眼看出没对上
     // 274：没读到合计、也没票号时，原来按位置挂到前一张发票——清单都排在发票后面时就全挂到最后一张（用户批 0731：
     // 「发票7总共97块钱，识别的费用清单全是发票7的」）。只有一张发票才这么挂，几张发票又没依据就标「?」
-    const cur = hit ? nameOf(hit) : (totals.length && invs.some((v) => v.amt) ? '?' : (invs.length === 1 && before ? String(before.no) : (invs.length ? '?' : '')));
+    // 283：只有一张发票，清单只能是它的（0727：一张发票三份汇总单，原来合计对不上就标 ?）
+    const cur = hit ? nameOf(hit) : (invs.length === 1 ? '1' : (totals.length && invs.some((v) => v.amt) ? '?' : (invs.length ? '?' : '')));
     // 249：多页清单按页上印的页码标（用户批 0688：第1页、第3页在、缺第2页 → 标 1-1、1-3，看得出缺 1-2）；只有 1 页或没印页码的按顺序往下数
     const used = (perKey[cur] = perKey[cur] || new Set());
     for (const im of doc) {

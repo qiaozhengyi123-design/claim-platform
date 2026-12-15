@@ -273,7 +273,7 @@ def page_record(index, cat, lines, score, layout=None, qr=""):
     verdict = 单据规则.invoice_or_list(text, qr)[0]
     if verdict and verdict != kind and kind in ("发票", "费用清单", "未识别", "空白页"):
         kind, why = verdict, "发票清单证据（%s）" % "、".join(ev)
-    rec = {"类型": kind, "票清证据": [ni, nl], "清晰": bool(score >= CLEAR_SCORE and len(text) > 20),
+    rec = {"类型": kind, "票清证据": [ni, nl], "清单表头": "清单表头" in ev, "清晰": bool(score >= CLEAR_SCORE and len(text) > 20),
            "页码": 单据规则.page_marker(text), "有合计行": ("合计" in text or "总计" in text), "类型依据": why}
     rec["金额个数"] = len(re.findall(r"\d+\.\d{2}(?!\d)", text))
     if kind == "费用清单":
@@ -649,6 +649,10 @@ def link_continuations(pages):
         tot = re.search(r"共(\d+)页", marker)
         # 281：页上印的「共N页」跟前面那份不一样，就不是同一份（0736：入院记录第2、3页/共3页 被接成了前面出院小结的续页，入院记录就报缺页）
         other_doc = bool(tot and last and last[4] and int(tot.group(1)) != last[4])
+        # 283：清单页自己有表头（项目+单价/规格+数量）、又没印「第2页」——是一张新清单，不是上一张的续页
+        #（DSH 280：0738 五张一页的门诊清单没印页码，被接成了一份，五张发票只对上一张）
+        if own == "费用清单" and r.get("清单表头") and not later_page:
+            other_doc = True
         if r.get("类型来源") != "标题" and not r.get("陌生标题") and last and last[0] == cat and p.get("序号") == last[2] + 1 and not other_doc \
                 and own not in STRONG_OWN and not marker.startswith("第1页") and not (inv_ev >= 2 and last[1] == "费用清单") \
                 and last[1] != "发票" \
@@ -1037,6 +1041,10 @@ def selftest():
             ("西药", 10, 60, 30, 40), ("3.00", 100, 130, 30, 40), ("12.50", 198, 232, 30, 40),
             ("检查", 10, 60, 50, 60), ("5.00", 100, 130, 50, 60), ("100.00", 196, 234, 50, 60),
             ("小计", 10, 60, 70, 80), ("112.50", 196, 234, 70, 80)]) == 112.5 and money_column_sum([("单价", 1, 2, 1, 2)]) is None),
+        ("283 自带表头、没印第2页的清单页是新的一张，不接成上一张的续页（0738）", [x["识别"].get("续页") for x in link_continuations([
+            dict(page_record(6, "事件1-费用类", ["门诊清单", "项目名称 单价 数量 金额", "西药 12.00 3 36.00", "合计 36.00"], .95), 序号=6),
+            dict(page_record(7, "事件1-费用类", ["门诊清单", "项目名称 单价 数量 金额", "检查 50.00 1 50.00", "合计 50.00"], .95), 序号=7),
+            dict(page_record(8, "事件1-费用类", ["葡萄糖 5.00 2 10.00", "氯化钠 4.50 2 9.00", "输液器 3.00 2 6.00", "第2页/共2页"], .95), 序号=8)])] == [None, None, True]),
         ("281 共N页对不上不接续页；第2、3页排在第1页前面也接回那份（0736 入院记录）", [x["识别"]["类型"] for x in link_continuations([
             dict(page_record(8, "事件1-病历类", ["出院记录", "出院诊断", "第1页/共1页"], .95), 序号=8),
             dict(page_record(9, "事件1-病历类", ["主诉 现病史", "第2页/共3页"], .95), 序号=9),
