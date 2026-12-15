@@ -229,7 +229,9 @@ async function main() {
     let msg = "";
     const skipped = [];
     for (const P of pagesToDo) {
-      if (P > 1 || got.pages > 1) {
+      // 284：读完全部页时表格已经停在最后一页——要删的就是这页就别再点类别（点了会刷回第 1 页，0714 第 2 页 4 张又全跳过）
+      const already = got.pages > 1 && (await pager(img)).cur === P;
+      if ((P > 1 || got.pages > 1) && !already) {
         if (!(await clickCat(img, cat))) { fail = "删前重点类别没点到"; break; }
         await waitIdle(img);
         await img.waitForTimeout(1500);   // 272：等点类别后的那次刷新走完再翻页
@@ -245,6 +247,8 @@ async function main() {
         //（DSH 267：0729 第 2 页 4 张全跳过、0724 第 2 页对不上）→ 每次读之前看分页条，不在第 P 页就再翻过去
         if ((P > 1 || got.pages > 1) && (await pager(img)).cur !== P) { await gotoPage(img, P); await waitIdle(img); }
         here = await readRows(img);
+        // 284：分页条说是第 P 页，表格内容可能还是上一页的——读到的行得跟第一次读全部时第 P 页的行对得上才算到了
+        if (got.pages > 1 && here && !here.rows.some((r) => got.rows.some((g) => g.p === P && g.text === r.text))) { here = null; await img.waitForTimeout(800); continue; }
         idx = []; lost = [];
         for (const x of mine) {
           const rows = here ? here.rows.filter((r) => hasKey(r.text, x.d.url)).map((r) => r.i) : [];
@@ -255,6 +259,7 @@ async function main() {
         if (!lost.length) break;
         await img.waitForTimeout(800);
       }
+      if (!here) { idx = []; lost = mine.map((x) => x.d.图片 + "（翻不到第" + P + "页）"); }   // 一直没读到第 P 页的内容：这页的都算跳过，照实报
       if (lost.length) skipped.push(...lost);
       if (!idx.length) continue;
       await img.evaluate((idx) => {
