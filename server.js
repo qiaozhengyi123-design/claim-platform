@@ -9555,7 +9555,7 @@ function labelImages(images) {
   const count = {};
   for (const im of images) {
     if (im.type === '发票') {
-      invs.push({ no: invs.length + 1, amt: Number(im._rec && im._rec.金额合计) || 0, at: im.n, ticket: String((im._rec && im._rec.发票号码) || '').replace(/\D/g, '') });
+      invs.push({ no: invs.length + 1, amt: Number(im._rec && (im._rec.金额合计 || im._rec.金额推算)) || 0,   /* 303：总金额读不到用三项支付相加 */ at: im.n, ticket: String((im._rec && im._rec.发票号码) || '').replace(/\D/g, '') });
       im.label = '发票' + invs.length;
     }
   }

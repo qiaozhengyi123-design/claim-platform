@@ -104,7 +104,7 @@ def list_docs(pages):
 
 def match_lists(pages):
     """③ 每份清单的合计对得上哪张发票（或连着几张的和）。返回 [(清单页名单, 结果)]。"""
-    invs = [float((p.get("识别") or {}).get("金额合计") or 0) for p in pages if (p.get("识别") or {}).get("类型") == "发票"]
+    invs = [float((p.get("识别") or {}).get("金额合计") or (p.get("识别") or {}).get("金额推算") or 0) for p in pages if (p.get("识别") or {}).get("类型") == "发票"]   # 303：同 server.js
     tol = lambda v: max(0.5, v * 0.005)
     out, used, cand = [], set(), []
     for doc in list_docs(pages):
