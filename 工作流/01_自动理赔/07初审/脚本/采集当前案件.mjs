@@ -23,40 +23,58 @@ const TABLE_FN = () => {
 };
 // 读险种表：翻完所有分页，返回 {headers, rows}
 async function readRiderPages(pg) {
+  // 298：翻页按钮要用险种表自己的那条分页（DSH 296：原来取页面上第一个分页条，0743 那张保单险种正好 20 条、像只读了第 1 页，
+  // 用户说要的险种在第四页）。分页条 = 险种表后面、离它最近的那条；翻完等第一行变了才读；分页条上「共 N 条」记下来，读少了报出来
   const pickFn = () => {
     const t = (e) => ((e.innerText || e.textContent || "") + "").replace(/\s+/g, " ").trim();
     const vis = (e) => { const r = e.getBoundingClientRect(); return !!(e.offsetWidth || e.offsetHeight || r.width || r.height); };
     const tb = [...document.querySelectorAll(".el-table")].filter(vis).find((x) => [...x.querySelectorAll(".el-table__header th")].map(t).includes("险种名称"));
     if (!tb) return null;
+    let pager = null;
+    for (let el = tb.parentElement; el && !pager; el = el.parentElement) {
+      pager = [...el.querySelectorAll(".el-pagination")].filter(vis).find((p) => tb.compareDocumentPosition(p) & Node.DOCUMENT_POSITION_FOLLOWING) || null;
+    }
+    const m = pager && /共\s*(\d+)\s*条/.exec(t(pager));
     return {
       headers: [...tb.querySelectorAll(".el-table__header th")].map(t).filter(Boolean),
       rows: [...tb.querySelectorAll(".el-table__body tbody tr")].map((tr) => [...tr.querySelectorAll("td")].map(t)),
+      total: m ? Number(m[1]) : null,
     };
   };
-  let headers = null;
+  const nextFn = () => {
+    const t = (e) => ((e.innerText || e.textContent || "") + "").replace(/\s+/g, " ").trim();
+    const vis = (e) => { const r = e.getBoundingClientRect(); return !!(e.offsetWidth || e.offsetHeight || r.width || r.height); };
+    const tb = [...document.querySelectorAll(".el-table")].filter(vis).find((x) => [...x.querySelectorAll(".el-table__header th")].map(t).includes("险种名称"));
+    let pager = null;
+    for (let el = tb && tb.parentElement; el && !pager; el = el.parentElement) {
+      pager = [...el.querySelectorAll(".el-pagination")].filter(vis).find((p) => tb.compareDocumentPosition(p) & Node.DOCUMENT_POSITION_FOLLOWING) || null;
+    }
+    const b = pager && pager.querySelector(".btn-next");
+    if (!b || b.disabled || (b.className || "").includes("is-disabled")) return false;
+    b.click();
+    return true;
+  };
+  let headers = null, total = null;
   const all = [];
   const seen = new Set();
-  for (let p = 0; p < 10; p++) {
+  for (let p = 0; p < 20; p++) {
     const d = await pg.evaluate(pickFn);
     if (!d) break;
     headers = d.headers;
+    if (d.total != null) total = d.total;
     for (const row of d.rows) {
       const key = row.join("|");
       if (!seen.has(key)) { seen.add(key); all.push(row); }
     }
-    const next = await pg.evaluate(() => {
-      const vis = (e) => { const r = e.getBoundingClientRect(); return !!(e.offsetWidth || e.offsetHeight || r.width || r.height); };
-      const ps = [...document.querySelectorAll(".el-pagination")].filter(vis);
-      const pager = ps[0];
-      const b = pager && pager.querySelector(".btn-next");
-      if (!b || b.disabled || (b.className || "").includes("is-disabled")) return false;
-      b.click();
-      return true;
-    });
-    if (!next) break;
-    await pg.waitForTimeout(1500);
+    const first = (d.rows[0] || []).join("|");
+    if (!(await pg.evaluate(nextFn))) break;
+    for (let w = 0; w < 10; w++) {   // 等表换页（第一行变了）
+      await pg.waitForTimeout(300);
+      const d2 = await pg.evaluate(pickFn);
+      if (d2 && (d2.rows[0] || []).join("|") !== first) break;
+    }
   }
-  return { headers: headers || [], rows: all };
+  return { headers: headers || [], rows: all, total };
 }
 const FORM_FN = () => {  const t = (e) => ((e.innerText || e.textContent || "") + "").replace(/\s+/g, " ").trim();
   const vis = (e) => { const r = e.getBoundingClientRect(); return !!(e.offsetWidth || e.offsetHeight || r.width || r.height); };
@@ -309,16 +327,19 @@ if (polPage) {
   });
   for (const v of orderedValid.slice(0, 6)) {
     const pd = await openPolicy(v.no);
-    if (!pd) { missing.push("保单 " + v.no + " 打不开"); continue; }
+    if (!pd) { missing.push("保单 " + v.no.slice(-4) + " 打不开"); continue; }
     let riderTable = await readRiderPages(pd);
     for (let i = 0; i < 12 && (!riderTable || !riderTable.rows.length); i++) {
       await pd.waitForTimeout(500);
       riderTable = await readRiderPages(pd);
     }
     if (!riderTable || !riderTable.rows.length) {
-      missing.push("保单 " + v.no + " 险种明细表为空（保单详情页无行）");
+      missing.push("保单 " + v.no.slice(-4) + " 险种明细表为空（保单详情页无行）");
       await pd.close().catch(() => {});
       continue;
+    }
+    if (riderTable.total != null && riderTable.rows.length < riderTable.total) {
+      missing.push("保单 " + v.no.slice(-4) + " 险种表共 " + riderTable.total + " 条、只读到 " + riderTable.rows.length + " 条");   // 298
     }
     const gi = (n) => riderTable.headers.findIndex((x) => x.includes(n));
     const iN = gi("险种名称"), iS = gi("险种状态"), iA = gi("生效日期"), iE = gi("保险止期"), iC = gi("险种编码"), iAm = gi("保额");

@@ -109,7 +109,9 @@ async function main() {
     const href = String(await page.evaluate(() => location.href));
     const base = href.includes("/doradoClaim/") ? href.split("/doradoClaim/")[0] : new URL(href).origin;
     const qh = Buffer.from(JSON.stringify({ clmno: WANT })).toString("base64");
-    await page.goto(base + "/doradoClaim/claimCase/caseAccepting/imageQueryAndModification?queryHome=" + encodeURIComponent(qh));
+    // 298：DSH 296——0746 这里默认 15 秒等页面「全部加载完」超时（导航已发出），整件删重复失败。跟别的脚本一样放宽到 90 秒、
+    // 只等页面骨架出来，超时也往下走（下面 waitIdle 等转圈停、读表格读不到会照常报 DEL_FAIL）
+    await page.goto(base + "/doradoClaim/claimCase/caseAccepting/imageQueryAndModification?queryHome=" + encodeURIComponent(qh), { timeout: 90000, waitUntil: "domcontentloaded" }).catch(() => {});
     await waitIdle(page);
   }
   await waitIdle(img);

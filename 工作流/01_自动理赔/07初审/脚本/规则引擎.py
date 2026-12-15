@@ -2043,7 +2043,11 @@ def compare(payload):
         # 有出生证明能看清被保人和父母→通过；户口本上被保人是子女辈→通过
         r4 = next((r for r in rules if r["编号"] == "R4"), None)
         if r4 and r4["状态"] == "待核" and docs["页数"]:
-            if docs["孙辈"]:
+            if birth and bc.get("读过") and (bc.get("文本") or bc.get("姓名")) and (ins_name or app_name):
+                # 298：用户批 0744「要么户口本能看出关系，要么有出生证明」——出生证明上找到了被保人（和申请人）的名字，
+                # 孙辈也好、不同户也好，关系就清楚了（DSH 296：原来孙辈那条排前面，出生证明在也待核）
+                r4.update({"状态": "通过", "说明": "有出生证明，上面有被保人%s的名字" % ("和申请人" if app_other else "")})
+            elif docs["孙辈"]:
                 r4["说明"] = "户口本上被保人是孙辈：爷爷/外公可能不止一个子女，证明不了是谁的孩子，人工看"
             elif absent_from_hukou and not birth:
                 r4["说明"] = "申请人和被保人不在一个户口本上（不同户），户口本证明不了关系，人工看"
