@@ -9607,6 +9607,12 @@ function labelImages(images) {
       i--;
     }
   }
+  // 296：没印页码的多页清单按上传顺序排，传反了编号就反（用户批 0740：合计页标成 1-1）——只有一页带「合计」的，它排最后
+  for (const doc of docs) {
+    if (doc.length < 2 || doc.some((im) => /第\d+页/.test(String((im._rec || {}).页码 || '')))) continue;
+    const tot = doc.filter((im) => (im._rec || {}).有合计行);
+    if (tot.length === 1 && doc[doc.length - 1] !== tot[0]) doc.push(...doc.splice(doc.indexOf(tot[0]), 1));
+  }
   const perKey = {};
   for (const doc of docs) {
     const totals = doc.flatMap((im) => ((im._rec || {}).清单合计 || []).map(Number).filter((x) => x > 0));

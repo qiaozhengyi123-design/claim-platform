@@ -2059,6 +2059,11 @@ def compare(payload):
     if docs["页数"]:
         if docs.get("简易住院放行"):
             add("C-单据-清晰", "材料", "影像清晰度", "通过", "简易住院医疗：出院记录清晰完整就行，其他页偏模糊不卡")
+        elif (rabies or obvious_injury) and hospitalized:
+            # 296：用户批 0740「只有门诊才是有就行，这个涉及住院……最基本需要出院记录」
+            ok = seen("出院小结") and "出院小结" not in (docs.get("模糊类型") or [])
+            add("C-单据-清晰", "材料", "影像清晰度", "通过" if ok else "待核",
+                "涉及住院：出院记录清晰完整就行" if ok else ("涉及住院，至少要清晰完整的出院记录：" + ("出院记录看不清" if seen("出院小结") else "没见出院记录")))
         elif rabies or obvious_injury:
             add("C-单据-清晰", "材料", "影像清晰度", "通过",
                 ("猫抓狗咬" if rabies else "理赔层写明受伤的意外") + "：材料有就行，不卡清晰度" + ("（%d 页偏模糊）" % len(docs["模糊页"]) if docs["模糊页"] else ""))

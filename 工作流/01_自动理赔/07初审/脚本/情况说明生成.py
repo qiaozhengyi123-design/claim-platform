@@ -173,7 +173,10 @@ def from_case(case_dir, sign_from, day=None, force=False):
         return "SM_SKIP 没有对比结果"
     rule = _find_rule(res, "C-材料-关系") or {}
     # 259：孙辈、不同户（户口本上没有被保人）都证明不了父母子女关系，都要出情况说明（用户批 0721）
-    if (not force) and (rule.get("状态") != "待核" or not any(k in str(rule.get("说明", "")) for k in ("孙辈", "不同户"))):
+    # 296：用户批 0746「缺少关系证明没有生成情况说明」——未成年一份关系证明都没有（命中「缺关系证明」）也出
+    need = (rule.get("状态") == "待核" and any(k in str(rule.get("说明", "")) for k in ("孙辈", "不同户"))) \
+        or (rule.get("状态") == "命中" and "缺关系证明" in str(rule.get("说明", "")))
+    if (not force) and not need:
         return "SM_SKIP 不需要情况说明"
     bundles = sorted(d.glob("接口包-*.json"), key=lambda p: p.stat().st_mtime)
     if not bundles:
@@ -238,6 +241,8 @@ def selftest():
                                                       "scanDetail": {"code": "0", "data": {"customername": "张小红", "customersex": "2"}}}, ensure_ascii=False), encoding="utf-8")
         line = from_case(cd, str(blob), "2026-12-13")
         checks.append(("孙辈缺证明就出一张（父女）", line.startswith("SM_OK=") and (cd / "情况说明-LA0000000000000001.jpg").is_file()))
+        (cd / "对比结果.json").write_text(json.dumps({"材料": [{"编号": "C-材料-关系", "状态": "命中", "说明": "未成年缺关系证明（户口本首页+被保人页，或出生证明）"}]}, ensure_ascii=False), encoding="utf-8")
+        checks.append(("296 一份关系证明都没有（0746）也出", from_case(cd, str(blob), "2026-12-13").startswith("SM_OK=")))
         (cd / "已传情况说明.json").write_text("{}", encoding="utf-8")
         checks.append(("传过就不再出", from_case(cd, None) == "SM_SKIP 已传过"))
     passed = 0
