@@ -235,15 +235,17 @@ def doc_image_urls(bundle, host):
 
 def page_record(index, cat, lines, score, layout=None):
     text = "\n".join(lines)
-    kind = 单据规则.classify(text)
+    kind, why = 单据规则.classify_why(text)
     by_title = 单据规则.title_type((layout or {}).get("标题"))
+    if by_title == "发票" and 单据规则.looks_list_not_invoice(单据规则._flat(text)):
+        by_title = ""   # 267：标题区认出「票据」，正文却是清单表头、没有票头（清单页眉印着医院收费处）→ 不按标题当发票
     odd_title = "" if by_title else next((x for x in (layout or {}).get("标题") or [] if 单据规则.looks_like_title(x)), "")
     if by_title:
-        kind = by_title   # 069：有标题就按标题定（用户口径），正文关键词只在没标题时兜底
+        kind, why = by_title, "标题"   # 069：有标题就按标题定（用户口径），正文关键词只在没标题时兜底
     elif odd_title and kind not in STRONG_OWN:
-        kind = "未识别"    # 072：有像标题的字但不在标题表里（如「医用高值耗材黏贴页」），不硬猜，也不当续页
+        kind, why = "未识别", "陌生标题"    # 072：有像标题的字但不在标题表里（如「医用高值耗材黏贴页」），不硬猜，也不当续页
     rec = {"类型": kind, "清晰": bool(score >= CLEAR_SCORE and len(text) > 20),
-           "页码": 单据规则.page_marker(text), "有合计行": ("合计" in text or "总计" in text)}
+           "页码": 单据规则.page_marker(text), "有合计行": ("合计" in text or "总计" in text), "类型依据": why}
     if kind == "发票":
         rec.update(单据规则.invoice_fields(text))
         rec["住院"] = "住院" in text
@@ -403,6 +405,9 @@ def save_upright(img_path, data, rec):
         pass
 
 
+LAST_TEXT = {"行": []}   # 267：最近一页认出的字（发票清单体检.py 拿去算特征，不落盘）
+
+
 def doc_page(engine, index, cat, data):
     """一页单据：认字 → 分类抠字段；发票认不出院名就转向重认；发票扫二维码。（067 拆出来，--redo 也用）"""
     # 017 反馈平均 14 秒/页、慢的 20 秒：病历/报告只要认类型和关键词，缩到 1024；费用类要抠金额，保持 1280
@@ -448,7 +453,9 @@ def doc_page(engine, index, cat, data):
         if best:
             flipped = flipped and best[5] == turned   # 换了方向，原来的「倒置纠正」就不算了
             _, rec, lines, score, lay, turned = best
+            rec["识别"]["类型依据"] = "大图重认（%s）" % rec["识别"].get("类型依据", "")
     rec = hukou_full_res(engine, index, cat, data, rec, turned)
+    LAST_TEXT["行"] = lines
     if flipped:
         rec["识别"]["倒置纠正"] = True
     if turned is not None:
@@ -462,8 +469,11 @@ def doc_page(engine, index, cat, data):
             l2, s2 = ocr_page(engine, data, MAX_SIDE, rotate=turn)
             r2 = page_record(index, cat, l2, s2)
             names = 单据规则.hospitals("\n".join(l2))
-            if kind0 != "发票" and r2["识别"].get("类型") == "发票":
+            inv_like = any(k in 单据规则._flat("\n".join(l2)) for k in 单据规则.INVOICE_MARKS)
+            if kind0 != "发票" and r2["识别"].get("类型") == "发票" and inv_like:
+                # 267：转过来认成发票，得真看到票头（票据代码/票号/交款人…）才算——横着认的乱字里凑出「医疗收费」就当发票，清单被认成发票
                 rec = r2
+                rec["识别"]["类型依据"] = "转向重认（%s）" % r2["识别"].get("类型依据", "")
                 try:
                     if upside_down(engine, data, turn):   # 181：方向分类能读倒字，挑出来的方向可能差 180°
                         turn = TURN_PLUS_180[turn]
@@ -745,6 +755,17 @@ def find_duplicates(manifest, pages):
         if g and amt and g[0][1] and abs(float(amt) - float(g[0][1])) > 0.01:
             continue   # 同号不同金额：不当重复（可能认错号），不删
         g.append((p["图片"], amt, "同号发票（尾号%s）" % no[-4:]))
+    # 267：同一张发票两次认出的票号差一位（OCR 把 8 认成 3 这种）就分成两组、谁也没删（用户批 0729「两张发票一样」）——
+    # 票号一样长、只差一位、金额都认出来且一样 → 并成一组
+    inv = [k for k in groups if k.startswith("发票|")]
+    for i, a in enumerate(inv):
+        for b in inv[i + 1:]:
+            na, nb = a[3:], b[3:]
+            if a not in groups or b not in groups or len(na) != len(nb) or sum(x != y for x, y in zip(na, nb)) != 1:
+                continue
+            amt_a, amt_b = groups[a][0][1], groups[b][0][1]
+            if amt_a and amt_b and abs(float(amt_a) - float(amt_b)) <= 0.01:
+                groups[a] += [(n, amt, "同一张发票（票号差一位、金额一样，尾号%s）" % na[-4:]) for n, amt, _ in groups.pop(b)]
     for m in manifest:   # ③ 内容一样
         key = m.get("内容键")
         if key and m["图片"] not in done:
@@ -925,6 +946,13 @@ def selftest():
          and content_key("姓名 某某 婚姻 未婚 公民身份号码 410322201601013518", "未识别") == ""),
         ("245 同一张身份证拍三次 → 留最清楚的，删两张", [d["图片"] for d in find_duplicates(
             [{"图片": "身份证明-0%d.jpg" % i, "md5": str(i), "url": "u%d" % i, "内容键": "身份证人像面|X", "清晰分": sc} for i, sc in ((3, .9), (5, .97), (9, .8))], [])] == ["身份证明-03.jpg", "身份证明-09.jpg"]),
+        ("267 同一张发票两次票号差一位、金额一样 → 删一张；金额不一样不删", [d["图片"] for d in find_duplicates(
+            [{"图片": "单据-0%d.jpg" % i, "md5": str(i), "url": "u%d" % i, "清晰分": sc} for i, sc in ((2, .95), (5, .9))],
+            [{"图片": "单据-02.jpg", "识别": {"类型": "发票", "发票号码": "0012345678", "金额合计": 1234.5}},
+             {"图片": "单据-05.jpg", "识别": {"类型": "发票", "发票号码": "0012345673", "金额合计": 1234.5}}])] == ["单据-05.jpg"]
+         and find_duplicates([{"图片": "单据-02.jpg", "md5": "a"}, {"图片": "单据-05.jpg", "md5": "b"}],
+            [{"图片": "单据-02.jpg", "识别": {"类型": "发票", "发票号码": "0012345678", "金额合计": 1234.5}},
+             {"图片": "单据-05.jpg", "识别": {"类型": "发票", "发票号码": "0012345673", "金额合计": 99.0}}]) == []),
         ("正面判定", is_front(lines) and not is_front(["中华人民共和国", "居民身份证", "签发机关"])),
         ("只取身份证明类、补全地址", urls == ["https://core.example/download/api/v1/download/file?objectKey=a", "https://x/b"]),
         ("缺字段不臆造", parse_id_card(["性别女"]) == {"性别": "女"}),

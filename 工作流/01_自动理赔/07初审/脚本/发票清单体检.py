@@ -1,0 +1,259 @@
+"""发票清单体检.py（267）：拿本机所有存着图的案子，用现在的认图代码把费用类的页重认一遍，跟用户批过的类型对答案。
+
+用户 12-15：「批注改了这么多版，还是把费用清单认成发票」——不再一件件等用户批，一次把本机能找到的发票/清单页全过一遍：
+  ① 认类型：用户改过类型的页是标准答案（单据类型更正.json）；批过、没改的页算「用户没说错」（弱答案，单列）。
+     出 发票/费用清单/医保结算单/其他 的对错表，认错的每页写：答案、现在认成、旧结果、依据（哪条规则认的）、页上有哪些关键字（只写有没有，不写内容）。
+  ② 重复发票：每件按 票号（差一位且金额一样也算）、md5 找重复组，看删重复（find_duplicates）抓没抓到。
+  ③ 清单对发票：每份清单（续页接起来）的合计对不对得上某张发票或连着几张的和；对不上的列出来。
+只读本机，不碰内网。完整结果写 保单层与理赔层信息对比\\私有\\体检\\发票清单体检.json（有图片名、不进 git）；
+屏幕只打不带隐私的汇总（尾号、计数、关键字有无），可以直接贴进反馈单。
+
+用法（要装了 rapidocr 的 python，没装会自动换 C:\\Users\\qzy\\Tools\\rapidocr\\Scripts\\python.exe）：
+  python 发票清单体检.py [--only 尾号,尾号] [--limit 每件最多几页]
+  python 发票清单体检.py --selftest
+"""
+import json
+import re
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+for _s in (sys.stdout, sys.stderr):
+    try:
+        _s.reconfigure(encoding="utf-8")
+    except Exception:
+        pass
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import 单据规则  # noqa: E402
+
+BASE = Path(r"C:\Users\qzy\Desktop\智能体平台总工作区\保单层与理赔层信息对比")
+REVIEW = Path(r"C:\Users\qzy\Desktop\智能体平台总工作区\工作区\理赔助手\自动理赔平台\数据\复核记录.json")
+FOCUS = ("发票", "费用清单", "医保结算单")
+FEATURES = ("票据代码", "票据号码", "交款人", "财政部监制", "校验码", "收款单位", "收费票据", "电子票据", "医疗收费",
+            "统筹", "个人账户", "现金", "合计", "小计", "清单", "明细", "规格", "单价", "数量", "国家编码", "自付比例",
+            "项目名称", "结算", "页码")
+
+
+def bucket(t):
+    """类型 → 体检的四类（其他类型都算「其他」）。"""
+    t = str(t or "")
+    if t in FOCUS:
+        return t
+    if re.search(r"清单|明细", t):
+        return "费用清单"
+    if re.search(r"结算单|医保结算", t):
+        return "医保结算单"
+    if re.search(r"发票|收费票据", t):
+        return "发票"
+    return "其他"
+
+
+def features(lines):
+    s = 单据规则._flat("\n".join(lines or []))
+    has = [k for k in FEATURES if k in s or (k == "页码" and 单据规则.page_marker("\n".join(lines or [])))]
+    money = len(re.findall(r"\d+\.\d{2}(?!\d)", "\n".join(lines or [])))
+    return {"有": has, "金额个数": money, "行数": len(lines or [])}
+
+
+def case_dirs():
+    dirs = sorted((BASE / "原始").glob("案件-*")) + sorted((BASE / "私有" / "回归样本").glob("案件-*"))
+    return [d for d in dirs if (d / "影像").is_dir()]
+
+
+def latest(d, pattern):
+    fs = sorted(d.glob(pattern), key=lambda p: p.stat().st_mtime)
+    return fs[-1] if fs else None
+
+
+def load(p, default=None):
+    try:
+        return json.loads(Path(p).read_text(encoding="utf-8-sig"))
+    except Exception:
+        return default
+
+
+def list_docs(pages):
+    """清单页按顺序接成一份份（第2页起或续页接在前一页后面），同 server.js labelImages。"""
+    docs, cur = [], None
+    for p in pages:
+        r = p.get("识别") or {}
+        if r.get("类型") != "费用清单":
+            cur = None
+            continue
+        m = re.search(r"第(\d+)页", str(r.get("页码") or ""))
+        if cur and ((m and int(m.group(1)) >= 2) or r.get("续页")):
+            cur.append(p)
+        else:
+            cur = [p]
+            docs.append(cur)
+    return docs
+
+
+def match_lists(pages):
+    """③ 每份清单的合计对得上哪张发票（或连着几张的和）。返回 [(清单页名单, 结果)]。"""
+    invs = [float((p.get("识别") or {}).get("金额合计") or 0) for p in pages if (p.get("识别") or {}).get("类型") == "发票"]
+    tol = lambda v: max(0.5, v * 0.005)
+    out = []
+    for doc in list_docs(pages):
+        totals = [float(x) for p in doc for x in ((p.get("识别") or {}).get("清单合计") or []) if float(x) > 0]
+        hit = ""
+        for t in totals:
+            if any(v and abs(v - t) <= tol(t) for v in invs):
+                hit = "对上一张发票"
+                break
+            for i in range(len(invs)):
+                acc = 0.0
+                for j in range(i, len(invs)):
+                    acc += invs[j]
+                    if j > i and abs(acc - t) <= tol(t):
+                        hit = "对上连着 %d 张发票的和" % (j - i + 1)
+                        break
+                if hit:
+                    break
+            if hit:
+                break
+        out.append(([p.get("图片") for p in doc], hit or ("没读到合计" if not totals else "合计对不上任何发票")))
+    return out
+
+
+def run(only=None, limit=0):
+    from rapidocr import RapidOCR
+    import 影像识别
+    engine = RapidOCR()
+    reviews = load(REVIEW, {}) or {}
+    report = {"时间": time.strftime("%Y-%m-%d %H:%M:%S"), "件数": 0, "页数": 0, "对错表": {}, "弱答案对错表": {},
+              "认错": [], "弱答案认错": [], "重复发票": [], "清单对发票": [], "用时秒": 0}
+    started = time.time()
+    for d in case_dirs():
+        tail = d.name[-4:]
+        if only and tail not in only:
+            continue
+        docs = load(latest(d, "单据识别-*.json") or "", {}) or {}
+        old_pages = [p for p in docs.get("逐页") or [] if isinstance(p, dict) and p.get("图片")]
+        if not old_pages:
+            continue
+        fixes = load(d / "单据类型更正.json", {}) or {}
+        reviewed = any(str(k).endswith(tail) for k in reviews) or (d / "批注.json").is_file()
+        report["件数"] += 1
+        new_pages, n = [], 0
+        for p in old_pages:
+            img = d / "影像" / p["图片"]
+            old_t = (p.get("识别") or {}).get("类型")
+            truth = fixes.get(p["图片"])
+            cat = str(p.get("类别") or "")
+            in_scope = bucket(truth) in FOCUS or bucket(old_t) in FOCUS or "费用" in cat
+            if not img.is_file() or not in_scope:
+                new_pages.append(p)
+                continue
+            if limit and n >= limit:
+                new_pages.append(p)
+                continue
+            n += 1
+            try:
+                rec = 影像识别.doc_page(engine, p.get("序号"), cat, img.read_bytes())
+            except Exception as exc:
+                report["认错"].append({"尾号": tail, "图片": p["图片"], "出错": str(exc)[:120]})
+                new_pages.append(p)
+                continue
+            rec["图片"] = p["图片"]
+            new_pages.append(rec)
+            report["页数"] += 1
+            now_t = rec["识别"].get("类型")
+            row = {"尾号": tail, "图片": p["图片"], "类别": cat, "现在": now_t, "旧": old_t, "依据": rec["识别"].get("类型依据", ""),
+                   "标题": rec["识别"].get("标题", ""), "特征": features(影像识别.LAST_TEXT.get("行"))}
+            if truth:
+                key = "%s→%s" % (bucket(truth), bucket(now_t))
+                report["对错表"][key] = report["对错表"].get(key, 0) + 1
+                if bucket(truth) != bucket(now_t):
+                    report["认错"].append(dict(row, 答案=truth))
+            elif reviewed and old_t:
+                key = "%s→%s" % (bucket(old_t), bucket(now_t))
+                report["弱答案对错表"][key] = report["弱答案对错表"].get(key, 0) + 1
+                if bucket(old_t) != bucket(now_t):
+                    report["弱答案认错"].append(dict(row, 答案="（用户批过没改）" + str(old_t)))
+        影像识别.link_continuations(new_pages)
+        # ② 重复发票
+        manifest = load(d / "影像清单.json", {}).get("图片") if (d / "影像清单.json").is_file() else None
+        manifest = manifest or 影像识别.local_manifest(d)
+        names = {m["图片"] for m in manifest}
+        found = {x["图片"]: x.get("依据", "") for x in 影像识别.find_duplicates(manifest, [p for p in new_pages if p.get("图片") in names])}
+        invs = [p for p in new_pages if (p.get("识别") or {}).get("类型") == "发票"]
+        by_no = {}
+        for p in invs:
+            no = re.sub(r"\D", "", str(p["识别"].get("发票号码") or ""))
+            by_no.setdefault(no or ("没读到票号-" + p["图片"]), []).append(p["图片"])
+        md5 = {}
+        for m in manifest:
+            md5.setdefault(m["md5"], []).append(m["图片"])
+        for no, imgs in by_no.items():
+            if len(imgs) > 1:
+                report["重复发票"].append({"尾号": tail, "票号尾4": no[-4:], "图片": imgs, "删重复抓到": [i for i in imgs if i in found]})
+        for h, imgs in md5.items():
+            inv_imgs = [i for i in imgs if i in {p["图片"] for p in invs}]
+            if len(inv_imgs) > 1 and not any(set(inv_imgs) <= set(r["图片"]) for r in report["重复发票"] if r["尾号"] == tail):
+                report["重复发票"].append({"尾号": tail, "票号尾4": "（同一张图）", "图片": inv_imgs, "删重复抓到": [i for i in inv_imgs if i in found]})
+        report["发票张数_%s" % tail] = len(invs)
+        # ③ 清单对发票
+        for imgs, res in match_lists(new_pages):
+            report["清单对发票"].append({"尾号": tail, "清单页": imgs, "结果": res})
+    report["用时秒"] = round(time.time() - started)
+    out = BASE / "私有" / "体检"
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "发票清单体检.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+    bad = len(report["认错"])
+    summary = {
+        "件数": report["件数"], "重认页数": report["页数"], "用时秒": report["用时秒"],
+        "对错表(答案→现在)": report["对错表"], "认错页数": bad,
+        "认错": [{k: r.get(k) for k in ("尾号", "图片", "答案", "现在", "旧", "依据", "特征")} for r in report["认错"]],
+        "弱答案对错表": report["弱答案对错表"],
+        "弱答案认错": [{k: r.get(k) for k in ("尾号", "图片", "答案", "现在", "依据", "特征")} for r in report["弱答案认错"]],
+        "重复发票组": [{k: r[k] for k in ("尾号", "票号尾4", "图片", "删重复抓到")} for r in report["重复发票"]],
+        "清单对不上": [r for r in report["清单对发票"] if not r["结果"].startswith("对上")],
+        "清单对上": sum(1 for r in report["清单对发票"] if r["结果"].startswith("对上")),
+    }
+    print(json.dumps(summary, ensure_ascii=False, indent=1))
+    print("TIJIAN 件%d 页%d 认错%d 弱认错%d 重复发票组%d 清单对不上%d" % (
+        report["件数"], report["页数"], bad, len(report["弱答案认错"]), len(report["重复发票"]), len(summary["清单对不上"])))
+    return 0
+
+
+def selftest():
+    pages = [{"图片": "单据-01.jpg", "识别": {"类型": "发票", "金额合计": 100.0}},
+             {"图片": "单据-02.jpg", "识别": {"类型": "发票", "金额合计": 50.0}},
+             {"图片": "单据-03.jpg", "识别": {"类型": "费用清单", "页码": "第1页/共2页"}},
+             {"图片": "单据-04.jpg", "识别": {"类型": "费用清单", "页码": "第2页/共2页", "清单合计": [150.0]}},
+             {"图片": "单据-05.jpg", "识别": {"类型": "费用清单", "清单合计": [77.0]}}]
+    m = match_lists(pages)
+    checks = [
+        ("类型归四类", [bucket(x) for x in ("发票", "费用清单1-2", "医保结算单", "出院小结", "门诊收费票据")] == ["发票", "费用清单", "医保结算单", "其他", "发票"]),
+        ("清单两页接成一份、合计对上两张发票的和", m[0] == (["单据-03.jpg", "单据-04.jpg"], "对上连着 2 张发票的和")),
+        ("对不上的列出来", m[1] == (["单据-05.jpg"], "合计对不上任何发票")),
+        ("特征只写有没有", features(["票据代码 123", "合计 12.00", "第1页/共2页"])["有"] == ["票据代码", "合计", "页码"]),
+    ]
+    for name, ok in checks:
+        print(("  ✓ " if ok else "  ✗ ") + name)
+    print("\n自测：%d/%d 通过" % (sum(ok for _, ok in checks), len(checks)))
+    return 0 if all(ok for _, ok in checks) else 1
+
+
+def main(argv):
+    if "--selftest" in argv:
+        return selftest()
+    try:
+        import rapidocr  # noqa: F401
+    except ImportError:
+        alt = Path(r"C:\Users\qzy\Tools\rapidocr\Scripts\python.exe")
+        if alt.is_file() and Path(sys.executable).resolve() != alt.resolve():
+            return subprocess.run([str(alt), str(Path(__file__).resolve())] + argv).returncode
+        print("TIJIAN_FAIL 这个 python 没装 rapidocr")
+        return 2
+    only = set(argv[argv.index("--only") + 1].split(",")) if "--only" in argv else None
+    limit = int(argv[argv.index("--limit") + 1]) if "--limit" in argv else 0
+    return run(only, limit)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
