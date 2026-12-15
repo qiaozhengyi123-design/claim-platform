@@ -590,9 +590,19 @@ _CHILD_REL = re.compile(r"^([长次三四五六]?[子女]|儿子|女儿|养子|�
 
 
 def hukou_relation(text):
-    """278：户口本这页的人跟户主是啥关系（户主、妻、长女、孙子…），读不出返回空串。"""
+    """278：户口本这页的人跟户主是啥关系（户主、妻、长女、孙子…），读不出返回空串。
+    282：登记卡是表格，OCR 常把「户主或与户主关系」标签和「长女」分到不挨着的两行（DSH 279：0724 五页一个都没读出）——
+    标签后面紧跟的没有，就找单独成一行的关系词（两个字以上的，单个「女」「子」可能是性别栏，不算）。"""
     m = re.search(r"与户主关系[:：]?(" + _REL + ")", _flat(text))
-    return m.group(1) if m else ""
+    if m:
+        return m.group(1)
+    if "户主" not in _flat(text):
+        return ""
+    for ln in (text or "").splitlines():
+        t = re.sub(r"\s", "", ln)
+        if len(t) >= 2 and re.fullmatch("(" + _REL + ")", t):
+            return t
+    return ""
 
 
 def is_child_relation(rel):
@@ -669,6 +679,7 @@ def selftest():
     checks = [
         ("260：户口本出生日期写成 2016.01.01 / 20160101 也认", hukou_people("出生日期2016.01.01")[1] == ["2016-01-01"] and hukou_people("出生 20160101")[1] == ["2016-01-01"] and hukou_people("登记日期 2020.05.05")[1] == []),
         ("278：户口本关系读出来、子女类认得出", hukou_relation("常住人口登记卡 姓名某某 户主或与户主关系长女 曾用名") == "长女" and is_child_relation("长女") and is_child_relation("子") and not is_child_relation("户主") and not is_child_relation("妻") and not is_child_relation("孙女")),
+        ("282：关系词和标签分在两行也认（单个「女」不算）", hukou_relation("常住人口登记卡\n户主或与户主关系\n姓名 某某\n长女\n性别\n女") == "长女" and hukou_relation("户主或与户主关系\n性别\n女") == ""),
         ("278：拿已知名字去出生证明字里找（认错一个字也算）", name_in_text("王小明", hanzi_only("出生医学证明 新生儿 王小明 男 2016年")) and name_in_text("王小明", "新生儿王小名男") and not name_in_text("王小明", "新生儿李小红男") and not name_in_text("王明", "新生儿王名男")),
         ("266：出生证明读出新生儿/母亲/父亲名字", birth_names("出生医学证明 新生儿姓名王小明性别男 出生时间2016年1月1日 母亲姓名李红年龄30 父亲姓名王大伟年龄32") == ["李红", "王大伟", "王小明"]),
         ("266：名字认错一个字算同一人，两个字的名字要全对", same_name("王小明", "王小名") and not same_name("王明", "王名") and not same_name("王小明", "李小红")),
