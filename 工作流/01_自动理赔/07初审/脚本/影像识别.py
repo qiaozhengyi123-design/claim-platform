@@ -187,6 +187,28 @@ def hukou_full_res(engine, index, cat, data, rec, turned=None):
     return rec
 
 
+def list_full_res(engine, index, cat, data, rec, turned=None):
+    """292：费用清单页没读到合计、也没印票号 → 原图再认一遍，补合计/小计/金额候选（DSH 290：0738 单据-07 的合计
+    在原图里是整页最大的数，缩图没读到，清单对不上发票）。只补金额，类型和别的字段不动。"""
+    r0 = rec["识别"]
+    if r0.get("类型") != "费用清单" or r0.get("清单合计") or r0.get("关联票号"):
+        return rec
+    try:
+        l2, s2, y2 = ocr_layout(engine, data, 4000, rotate=turned)
+        r2 = page_record(index, cat, l2, s2, y2)["识别"]
+    except Exception:
+        return rec
+    if r2.get("类型") != "费用清单":
+        return rec
+    for k in ("清单合计", "小计", "关联票号"):
+        if r2.get(k) and not r0.get(k):
+            r0[k] = r2[k]
+    if r2.get("金额候选"):
+        r0["金额候选"] = sorted(set(r0.get("金额候选") or []) | set(r2["金额候选"]), reverse=True)[:3]
+        r0["原图重认"] = True
+    return rec
+
+
 def id_page(engine, index, data, cat="身份证明类"):
     """264：身份证明类一页：认字 → 单据记录（户口本登记卡没读出号码就原图重认）。下载认图（run_id）和 --redo 共用这一个，别再各写一份。
     返回（文字行, 可信度, 单据记录）。"""
@@ -523,6 +545,7 @@ def doc_page(engine, index, cat, data):
             _, rec, lines, score, lay, turned = best
             rec["识别"]["类型依据"] = "大图重认（%s）" % rec["识别"].get("类型依据", "")
     rec = hukou_full_res(engine, index, cat, data, rec, turned)
+    rec = list_full_res(engine, index, cat, data, rec, turned)
     LAST_TEXT["行"] = lines
     if flipped:
         rec["识别"]["倒置纠正"] = True
@@ -1046,6 +1069,21 @@ def _hukou_redo_demo():
     return ok_doc and r2["识别"].get("户口本号码串") == ["11010520160101"] and r2["识别"].get("原图重认") is True and r2["类别"] == "身份证明类"
 
 
+def _list_redo_demo():
+    """292：清单页缩图没读到合计 → 原图重认，原图读出的最大金额进金额候选。"""
+    global ocr_layout, upside_down
+    keep = (ocr_layout, upside_down)
+    def fake(engine, data, side=None, rotate=None):
+        base = ["某某医院门诊费用清单", "项目名称 单价 数量 金额", "西药 3.00 2 6.00", "检查 20.00 1 20.00"]
+        return (base + ["86.50"] if side and side >= 4000 else base), 0.95, {"竖排": 0.0, "标题": ["门诊费用清单"]}
+    ocr_layout, upside_down = fake, (lambda *a, **k: False)
+    try:
+        r = doc_page(None, 7, "事件1-费用类", b"x")["识别"]
+    finally:
+        ocr_layout, upside_down = keep
+    return r.get("类型") == "费用清单" and (r.get("金额候选") or [None])[0] == 86.5 and r.get("原图重认") is True
+
+
 def selftest():
     lines = ["姓名张三", "性别男民族汉", "出生1990年1月1日", "住址河南省洛阳市偃师区", "某村1号", "公民身份号码", "110101199001010015"]
     f = parse_id_card(lines)
@@ -1055,6 +1093,7 @@ def selftest():
     urls = id_image_urls(bundle, "https://core.example")
     checks = [
         ("263/264：户口本登记卡页缩图没读出号码 → 原图重认（单据、身份证明两条路都走）", _hukou_redo_demo()),
+        ("292：清单页没读到合计 → 原图重认补金额候选", _list_redo_demo()),
         ("266/281：红章——鲜红、淡粉红的圆章都认得出，红字标题、灰底黑字不算", _stamp_demo()),
         ("版面：上方中间那行是标题", layout_of(["某县人民医院", "住院病案首页", "姓名", "性别"], [[[300, 20], [500, 20], [500, 50], [300, 50]], [[320, 60], [480, 60], [480, 90], [320, 90]], [[50, 300], [100, 300], [100, 320], [50, 320]], [[150, 300], [200, 300], [200, 320], [150, 320]]], 800, 1100)["标题"] == ["某县人民医院", "住院病案首页"]),
         ("版面：竖排多=图横着", layout_of(["门诊收费票据", "现金支付"], [[[10, 10], [40, 10], [40, 300], [10, 300]], [[60, 10], [90, 10], [90, 200], [60, 200]]], 800, 1100)["竖排"] == 1.0),
