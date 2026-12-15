@@ -577,14 +577,16 @@ def red_stamp(data):
         img = cv2.resize(img, (int(w * scale), int(h * scale)), interpolation=cv2.INTER_AREA)
         h, w = img.shape[:2]
     hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
-    mask = cv2.inRange(hsv, (0, 70, 60), (10, 255, 255)) | cv2.inRange(hsv, (160, 70, 60), (180, 255, 255))
-    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
-    n, _, stats, _ = cv2.connectedComponentsWithStats(mask)
     short = min(h, w)
-    for i in range(1, n):
-        x, y, bw, bh, area = stats[i]
-        if 0.06 * short <= min(bw, bh) and max(bw, bh) <= 0.45 * short and 0.6 <= bw / max(bh, 1) <= 1.7 and area >= 0.04 * bw * bh:
-            return True
+    # 281：先按鲜红找，找不到再按淡红/粉红（褪色、盖得轻的章）找——DSH 278：0736 结算单的章平均 RGB 196,144,137，鲜红阈值抓不到
+    for s_min, v_min, k in ((70, 60, 5), (35, 80, 9)):
+        mask = cv2.inRange(hsv, (0, s_min, v_min), (12, 255, 255)) | cv2.inRange(hsv, (160, s_min, v_min), (180, 255, 255))
+        mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((k, k), np.uint8))
+        n, _, stats, _ = cv2.connectedComponentsWithStats(mask)
+        for i in range(1, n):
+            x, y, bw, bh, area = stats[i]
+            if 0.06 * short <= min(bw, bh) and max(bw, bh) <= 0.45 * short and 0.6 <= bw / max(bh, 1) <= 1.7 and area >= 0.04 * bw * bh:
+                return True
     return False
 
 
@@ -596,7 +598,13 @@ def _stamp_demo():
     plain = cv2.imencode(".jpg", page)[1].tobytes()
     cv2.circle(page, (600, 800), 100, (30, 30, 210), 8)   # 红色圆章
     stamped = cv2.imencode(".jpg", page)[1].tobytes()
-    return red_stamp(stamped) is True and red_stamp(plain) is False
+    faint = np.full((1000, 800, 3), 255, np.uint8)
+    cv2.circle(faint, (400, 440), 70, (137, 144, 196), 5)   # 281：淡粉红的章（0736：平均 RGB 196,144,137）
+    faint = cv2.imencode(".jpg", faint)[1].tobytes()
+    gray = np.full((1000, 800, 3), 235, np.uint8)
+    cv2.putText(gray, "TEXT TEXT", (50, 400), cv2.FONT_HERSHEY_SIMPLEX, 2, (60, 60, 60), 4)   # 灰底黑字不算
+    gray = cv2.imencode(".jpg", gray)[1].tobytes()
+    return red_stamp(stamped) is True and red_stamp(plain) is False and red_stamp(faint) is True and red_stamp(gray) is False
 
 
 def payee_zoom(engine, data, turn=None):
@@ -638,7 +646,10 @@ def link_continuations(pages):
         m = re.match(r"第(\d+)页", marker)
         later_page = bool(m and int(m.group(1)) >= 2)
         inv_ev = (r.get("票清证据") or [0, 0])[0]
-        if r.get("类型来源") != "标题" and not r.get("陌生标题") and last and last[0] == cat and p.get("序号") == last[2] + 1 \
+        tot = re.search(r"共(\d+)页", marker)
+        # 281：页上印的「共N页」跟前面那份不一样，就不是同一份（0736：入院记录第2、3页/共3页 被接成了前面出院小结的续页，入院记录就报缺页）
+        other_doc = bool(tot and last and last[4] and int(tot.group(1)) != last[4])
+        if r.get("类型来源") != "标题" and not r.get("陌生标题") and last and last[0] == cat and p.get("序号") == last[2] + 1 and not other_doc \
                 and own not in STRONG_OWN and not marker.startswith("第1页") and not (inv_ev >= 2 and last[1] == "费用清单") \
                 and last[1] != "发票" \
                 and not (last[1] == "费用清单" and own in ("未识别", "空白页") and (r.get("金额个数") or 0) < 3 and r.get("金额个数") is not None):
@@ -657,10 +668,30 @@ def link_continuations(pages):
                 r["续页"] = True
         kind = r.get("类型") or "未识别"
         if kind not in ("未识别", "空白页"):
-            head = last[3] if (r.get("续页") and last) else p.get("序号")
-            last = (cat, kind, p.get("序号"), head)
+            cont = bool(r.get("续页") and last)
+            head = last[3] if cont else p.get("序号")
+            head_total = last[4] if cont else (int(tot.group(1)) if tot else 0)
+            last = (cat, kind, p.get("序号"), head, head_total)
         else:
             last = None
+    # 281：页序传乱（第2、3页排在第1页前面）的：认不出的页印着「第k页/共N页」，前后 3 张以内有同类别、「第1页/共N页」的那份，就接到那份上
+    for i, p in enumerate(pages):
+        r = p.get("识别")
+        if not isinstance(r, dict) or (r.get("类型") or "未识别") not in ("未识别", "空白页"):
+            continue
+        m = re.search(r"第(\d+)页\D*共(\d+)页", str(r.get("页码") or ""))
+        if not m or int(m.group(1)) < 2:
+            continue
+        for j in sorted(range(max(0, i - 3), min(len(pages), i + 4)), key=lambda j: abs(j - i)):
+            q = pages[j].get("识别") if isinstance(pages[j], dict) else None
+            mq = re.search(r"第(\d+)页\D*共(\d+)页", str((q or {}).get("页码") or ""))
+            if q and j != i and pages[j].get("类别") == p.get("类别") and mq and mq.group(1) == "1" and mq.group(2) == m.group(2) \
+                    and (q.get("类型") or "未识别") not in ("未识别", "空白页"):
+                r["机器原判"] = r.get("类型") or "未识别"
+                r["类型"] = q["类型"]
+                r["类型来源"] = "续页（同一份的第1页在第 %s 张图，%s）" % (pages[j].get("序号"), r.get("页码"))
+                r["续页"] = True
+                break
     return pages
 
 
@@ -975,7 +1006,7 @@ def selftest():
     urls = id_image_urls(bundle, "https://core.example")
     checks = [
         ("263/264：户口本登记卡页缩图没读出号码 → 原图重认（单据、身份证明两条路都走）", _hukou_redo_demo()),
-        ("266：红章——圆章认得出，红字标题不算", _stamp_demo()),
+        ("266/281：红章——鲜红、淡粉红的圆章都认得出，红字标题、灰底黑字不算", _stamp_demo()),
         ("版面：上方中间那行是标题", layout_of(["某县人民医院", "住院病案首页", "姓名", "性别"], [[[300, 20], [500, 20], [500, 50], [300, 50]], [[320, 60], [480, 60], [480, 90], [320, 90]], [[50, 300], [100, 300], [100, 320], [50, 320]], [[150, 300], [200, 300], [200, 320], [150, 320]]], 800, 1100)["标题"] == ["某县人民医院", "住院病案首页"]),
         ("版面：竖排多=图横着", layout_of(["门诊收费票据", "现金支付"], [[[10, 10], [40, 10], [40, 300], [10, 300]], [[60, 10], [90, 10], [90, 200], [60, 200]]], 800, 1100)["竖排"] == 1.0),
         ("续页：病案首页下一张认不出→病案首页续页；认出别的具体类型的不接", _link_demo() == ["病案首页", "病案首页", "检查报告", "发票", "费用清单", "门诊病历"]),
@@ -1006,6 +1037,11 @@ def selftest():
             ("西药", 10, 60, 30, 40), ("3.00", 100, 130, 30, 40), ("12.50", 198, 232, 30, 40),
             ("检查", 10, 60, 50, 60), ("5.00", 100, 130, 50, 60), ("100.00", 196, 234, 50, 60),
             ("小计", 10, 60, 70, 80), ("112.50", 196, 234, 70, 80)]) == 112.5 and money_column_sum([("单价", 1, 2, 1, 2)]) is None),
+        ("281 共N页对不上不接续页；第2、3页排在第1页前面也接回那份（0736 入院记录）", [x["识别"]["类型"] for x in link_continuations([
+            dict(page_record(8, "事件1-病历类", ["出院记录", "出院诊断", "第1页/共1页"], .95), 序号=8),
+            dict(page_record(9, "事件1-病历类", ["主诉 现病史", "第2页/共3页"], .95), 序号=9),
+            dict(page_record(10, "事件1-病历类", ["体格检查", "第3页/共3页"], .95), 序号=10),
+            dict(page_record(11, "事件1-病历类", ["入院记录", "第1页/共3页"], .95), 序号=11)])] == ["出院小结", "入院记录", "入院记录", "入院记录"]),
         ("279 认不出、没几个金额的页不接成清单续页", [x["识别"]["类型"] for x in link_continuations([
             dict(page_record(1, "事件1-费用类", ["项目名称 规格 单价 数量 金额", "西药费 12.00 3 36.00", "葡萄糖 5.00 2 10.00", "第1页/共1页"], .95), 序号=1),
             dict(page_record(2, "事件1-费用类", ["出院诊断", "住院天数", "主管医生"], .95), 序号=2)])][1] != "费用清单"),
