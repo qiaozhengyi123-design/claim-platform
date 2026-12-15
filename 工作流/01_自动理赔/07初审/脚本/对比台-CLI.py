@@ -23,6 +23,7 @@ if str(BASE_DIR) not in sys.path:
     sys.path.insert(0, str(BASE_DIR))
 
 import 规则引擎  # noqa: E402
+import 单据规则  # noqa: E402
 
 
 def _norm(text):
@@ -434,7 +435,8 @@ def load_docs(path):
     fix_path = Path(path).parent / "单据类型更正.json"
     if fix_path.is_file():
         try:
-            fix = {str(k): str(v) for k, v in (_load_json(fix_path) or {}).items() if v}
+            # 272：老的更正里存的是用户原话（「出院证」「户口本1」），规则不认——读的时候按 规则\单据类型别名.json 换算
+            fix = {str(k): 单据规则.doc_type_of(v) for k, v in (_load_json(fix_path) or {}).items() if v}
         except Exception:
             fix = {}
     rows = []

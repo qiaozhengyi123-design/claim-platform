@@ -467,21 +467,34 @@ def accident_cause(text):
     return ""
 
 
-def _load_evidence():
+def _rule_json(name):
+    """规则 目录下的表（重疾证据、单据类型别名…）：同目录 → ../规则 → 跑在拷贝目录时往上找仓库（238/239）。找不到返回 {}。"""
     import json
     from pathlib import Path
     here = Path(__file__).resolve().parent
-    sub = Path("工作流") / "01_自动理赔" / "07初审" / "规则" / "重疾证据.json"
-    cands = [here / "重疾证据.json", here.parent / "规则" / "重疾证据.json"]
+    sub = Path("工作流") / "01_自动理赔" / "07初审" / "规则" / name
+    cands = [here / name, here.parent / "规则" / name]
     for base in [here, *list(here.parents)[:3]]:   # 238：跑在拷贝目录时往上找仓库
         cands += [base / sub, *(p for d in ("*/", "*/*/", "*/*/*/") for p in base.glob(d + sub.as_posix()))]   # 239：仓库可能三层深
     for f in cands:
         if f.is_file():
-            return json.loads(f.read_text(encoding="utf-8")).get("证据关键词") or {}
+            return json.loads(f.read_text(encoding="utf-8-sig"))
     return {}
 
 
-EVIDENCE = _load_evidence()
+EVIDENCE = _rule_json("重疾证据.json").get("证据关键词") or {}
+_ALIAS = _rule_json("单据类型别名.json")
+
+
+def doc_type_of(said):
+    """272：用户在平台写的图片名称 → 规则认的类型（表在 规则\单据类型别名.json，server.js 的 docTypeOf 读同一份）。对不上原样返回。"""
+    t = str(said or "").strip()
+    if not t or t in (_ALIAS.get("类型") or []):
+        return t
+    for kind, pattern in _ALIAS.get("别名") or []:
+        if re.search(pattern, t):
+            return kind
+    return t
 
 
 def evidence(text):
@@ -613,6 +626,8 @@ def selftest():
         ("268：清单末页带支付小计也是清单", invoice_or_list("项目名称 规格 单价 数量 金额\n第2页/共2页\n统筹基金支付 800.00 个人账户支付 100.00 现金支付 334.56")[0] == "费用清单"),
         ("268：二维码+收款单位是发票", invoice_or_list("收款单位 某某医院 合计 12.00", qr="https://x/EivcCheckH5?ivcno=1")[0] == "发票"),
         ("268：证据不够拿不准", invoice_or_list("某某医院 合计 100.00")[0] == ""),
+        ("272：用户写的名称换算成类型（和平台同一张表）", [doc_type_of(x) for x in ("出院证", "诊断证明书", "户口本1", "费用清单1-2", "入院病史采集表1", "心电图", "体温单", "病理报告", "发票1", "随便写")]
+         == ["出院小结", "诊断证明", "户口本", "费用清单", "入院记录", "检查报告", "检查报告", "病理报告", "发票", "随便写"]),
         ("271：抬头「收费票据」就是发票（别的证据认糊了也算）；电子票据明细页（清单表头+一行行金额）还是清单", invoice_or_list("河南省医疗住院收费票据（电子） 合计 100.00")[0] == "发票"
          and invoice_or_list("河南省医疗住院收费票据（电子）明细 票据号码 0012345678\n项目名称 规格 单价 数量 金额\n头孢 0.25g 12.00 片 3 36.00\n葡萄糖 250ml 5.00 瓶 2 10.00\n氯化钠 100ml 4.50 瓶 2 9.00\n输液器 1套 3.00 套 2 6.00")[0] == "费用清单"),
         ("271：清单页（明细页）上印的票号读出来，按票号对发票", list_invoice_no("医疗收费票据明细 票据号码：0012345678 项目名称 规格 单价 数量") == "0012345678" and list_invoice_no("项目名称 规格 单价 数量") == ""),
