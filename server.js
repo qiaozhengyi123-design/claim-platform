@@ -9555,7 +9555,7 @@ function labelImages(images) {
   const count = {};
   for (const im of images) {
     if (im.type === '发票') {
-      invs.push({ no: invs.length + 1, amt: Number(im._rec && im._rec.金额合计) || 0, at: im.n });
+      invs.push({ no: invs.length + 1, amt: Number(im._rec && im._rec.金额合计) || 0, at: im.n, ticket: String((im._rec && im._rec.发票号码) || '').replace(/\D/g, '') });
       im.label = '发票' + invs.length;
     }
   }
@@ -9595,7 +9595,10 @@ function labelImages(images) {
   const perKey = {};
   for (const doc of docs) {
     const totals = doc.flatMap((im) => ((im._rec || {}).清单合计 || []).map(Number).filter((x) => x > 0));
-    const hit = totals.length ? byAmount(totals) : null;
+    // 271：清单页上印着票号（电子票据明细页等）就按票号对——票号唯一，比金额准（用户 12-15）
+    const tk = doc.map((im) => String((im._rec || {}).关联票号 || '').replace(/\D/g, '')).find((x) => x.length >= 8);
+    const byTicket = tk ? invs.find((v) => v.ticket && v.ticket === tk) : null;
+    const hit = byTicket ? [byTicket.no] : (totals.length ? byAmount(totals) : null);
     const before = [...invs].reverse().find((v) => v.at < doc[0].n) || invs[0];
     // 268：清单合计读出来了、却对不上任何发票（或连着几张的和）→ 不再按位置硬挂到前一张发票上，标「?」让人一眼看出没对上
     const cur = hit ? nameOf(hit) : (totals.length && invs.some((v) => v.amt) ? '?' : (before ? String(before.no) : ''));

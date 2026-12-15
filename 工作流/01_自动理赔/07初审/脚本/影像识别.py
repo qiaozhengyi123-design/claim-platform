@@ -252,6 +252,8 @@ def page_record(index, cat, lines, score, layout=None, qr=""):
         kind, why = verdict, "发票清单证据（%s）" % "、".join(ev)
     rec = {"类型": kind, "票清证据": [ni, nl], "清晰": bool(score >= CLEAR_SCORE and len(text) > 20),
            "页码": 单据规则.page_marker(text), "有合计行": ("合计" in text or "总计" in text), "类型依据": why}
+    if kind == "费用清单" and 单据规则.list_invoice_no(text):
+        rec["关联票号"] = 单据规则.list_invoice_no(text)   # 271：清单页上印着哪张发票的票号，平台按它对发票
     if kind == "发票":
         rec.update(单据规则.invoice_fields(text))
         rec["住院"] = "住院" in text
@@ -766,6 +768,8 @@ def find_duplicates(manifest, pages):
         no = str(r.get("发票号码") or "").strip()
         if r.get("类型") != "发票" or len(no) < 6 or p.get("图片") in done or p.get("图片") not in by_name:
             continue
+        if (r.get("票清证据") or [0, 0])[1] >= 2:
+            continue   # 271：同票号的还有电子票据明细页（同一个票号印在明细页上），像清单的页不当重复发票删
         g = groups.setdefault("发票|" + no, [])
         amt = r.get("金额合计")
         if g and amt and g[0][1] and abs(float(amt) - float(g[0][1])) > 0.01:
