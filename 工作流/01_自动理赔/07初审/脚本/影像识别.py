@@ -692,7 +692,7 @@ def run_docs(engine, bundle, out_dir, host, case_no, extra_pages=()):
     link_continuations(pages)
     write_manifest(out, pages)
     (out / ("单据识别-%s.json" % case_no)).write_text(json.dumps({
-        "模型": "本地 RapidOCR + 单据规则", "识别时间": datetime.now().isoformat(timespec="seconds"),
+        "模型": "本地 RapidOCR + 单据规则", "认图版本": recog_version(), "识别时间": datetime.now().isoformat(timespec="seconds"),
         "张数": len(picks), "用时秒": round(time.time() - started), "逐页": pages}, ensure_ascii=False, indent=2), encoding="utf-8")
     invoices = invoices_from([p for p in pages if "识别" in p])
     inv_file = out / ("费用发票明细-%s.json" % case_no)
@@ -1204,7 +1204,7 @@ def redo_docs(case_dir):
                 pass
     write_manifest(out, pages, items)
     (out / ("单据识别-%s.json" % case_no)).write_text(json.dumps({
-        "模型": "本地 RapidOCR + 单据规则（--redo 用本机图片重认）", "识别时间": datetime.now().isoformat(timespec="seconds"),
+        "模型": "本地 RapidOCR + 单据规则（--redo 用本机图片重认）", "认图版本": recog_version(), "识别时间": datetime.now().isoformat(timespec="seconds"),
         "张数": len(pages), "用时秒": round(time.time() - started), "逐页": pages}, ensure_ascii=False, indent=2), encoding="utf-8")
     invoices = invoices_from([p for p in pages if "识别" in p])
     inv_file = out / ("费用发票明细-%s.json" % case_no)
@@ -1217,6 +1217,18 @@ def redo_docs(case_dir):
         kinds[k] = kinds.get(k, 0) + 1
     print("REDO_OK=%s 重认=%d/%d 发票=%d 用时=%ds 类型=%s" % (case_no, redone, len(pages), len(invoices), time.time() - started, json.dumps(kinds, ensure_ascii=False)))
     return 0
+
+
+def recog_version():
+    """280：认图代码的版本（影像识别.py + 单据规则.py 内容的指纹）。存进 单据识别-*.json；
+    值守看到还在待办的案子是老版本认的，就重跑一遍（0731：老结果没有票号字段，删重复抓不到重复发票）。"""
+    h = hashlib.md5()
+    for f in (Path(__file__).resolve(), Path(__file__).resolve().parent / "单据规则.py"):
+        try:
+            h.update(f.read_bytes().replace(b"\r\n", b"\n"))
+        except Exception:
+            pass
+    return h.hexdigest()[:10]
 
 
 def main(argv=None):
@@ -1235,7 +1247,11 @@ def main(argv=None):
     parser.add_argument("--names", default="", help="要打码的人名，逗号隔开")
     parser.add_argument("--amount-lines", help="120：只认这一张发票图，输出金额相关行的形状（数字换 9，JSON），查金额为啥没抠到")
     parser.add_argument("--redo", help="067：案件目录。用本机已存图片重认，不联网")
+    parser.add_argument("--version", action="store_true", help="280：打印认图版本")
     args = parser.parse_args(argv)
+    if args.version:
+        print(recog_version())
+        return 0
     if args.selftest:
         return selftest()
     if args.redo:

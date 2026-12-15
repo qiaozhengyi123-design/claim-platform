@@ -485,13 +485,38 @@ try {
             # 274：用户说不要进自动初审的件（12-15 批 0723：身故理赔是他自己录的）——全号写在 平台\数据\自动初审.json 的 skipCases（本机、不进 git）
             $skip = @()
             try { $skip = @((Get-Content -LiteralPath 'C:\Users\qzy\Desktop\智能体平台总工作区\工作区\理赔助手\自动理赔平台\数据\自动初审.json' -Raw -Encoding UTF8 | ConvertFrom-Json).skipCases) } catch {}
+            # 280：认图代码改过后，还在待办、但是老版本认的案子也重跑（0731：老结果没票号字段，删重复抓不到重复发票）——新案子排前面
+            $ver = ''
+            try { $ver = ((& $OcrPy (Join-Path $Base '影像识别.py') --version 2>$null) | Select-Object -Last 1).Trim() } catch {}
+            $stale = @()
             foreach ($c in $lst.cases) {
                 if (-not $c.case_no) { continue }
                 if ($skip -contains [string]$c.case_no) { Say ('跳过 ' + ([string]$c.case_no).Substring([Math]::Max(0, ([string]$c.case_no).Length - 4)) + '（用户说不进自动初审）'); continue }
                 $dir = Join-Path $Base ('原始\案件-' + $c.case_no)
                 $done = (Test-Path -LiteralPath (Join-Path $dir '对比结果.json')) -or (Test-Path -LiteralPath (Join-Path $dir '跳过.json'))   # 277：身故/空案子跳过过的不再开
-                if ($done -and -not $Force) { continue }
+                if ($done -and -not $Force) {
+                    $sk = Test-Path -LiteralPath (Join-Path $dir '跳过.json')
+                    $dj = LatestFile $dir '单据识别-*.json'
+                    if ($ver -and -not $sk -and $dj) {
+                        $old = ''
+                        try { $old = [string](Get-Content -LiteralPath $dj -Raw -Encoding UTF8 | ConvertFrom-Json).'认图版本' } catch {}
+                        # 同一版本只重跑一次（重跑没认成功也不再排，免得每轮都排它）
+                        $mk = Join-Path $dir '重跑版本.json'
+                        $tried = ''
+                        try { $tried = [string](Get-Content -LiteralPath $mk -Raw -Encoding UTF8 | ConvertFrom-Json).ver } catch {}
+                        if ($old -ne $ver -and $tried -ne $ver) { $stale += $c.case_no }
+                    }
+                    continue
+                }
                 $targets += $c.case_no
+            }
+            if ($stale.Count) {
+                Say ('老版本认图、还在待办的 ' + $stale.Count + ' 件排在后面重跑')
+                $room = if ($MaxCases -gt 0) { [Math]::Max(0, $MaxCases - $targets.Count) } else { $stale.Count }
+                foreach ($s in @($stale | Select-Object -First $room)) {
+                    [IO.File]::WriteAllText((Join-Path (Join-Path $Base ('原始\案件-' + $s)) '重跑版本.json'), (@{ ver = $ver; at = (Get-Date).ToString('s') } | ConvertTo-Json), (New-Object System.Text.UTF8Encoding($false)))
+                    $targets += $s
+                }
             }
             Say ('案件清单 ' + (Split-Path $lf -Leaf) + '：共 ' + $lst.cases.Count + ' 件，待跑 ' + $targets.Count + ' 件')
         }
