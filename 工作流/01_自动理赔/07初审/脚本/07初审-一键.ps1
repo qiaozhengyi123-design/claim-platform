@@ -462,8 +462,12 @@ try {
         if (-not $lf) { Say '案件清单不可得，无法批量'; }
         else {
             $lst = Get-Content -LiteralPath $lf -Raw -Encoding utf8 | ConvertFrom-Json
+            # 274：用户说不要进自动初审的件（12-15 批 0723：身故理赔是他自己录的）——全号写在 平台\数据\自动初审.json 的 skipCases（本机、不进 git）
+            $skip = @()
+            try { $skip = @((Get-Content -LiteralPath 'C:\Users\qzy\Desktop\智能体平台总工作区\工作区\理赔助手\自动理赔平台\数据\自动初审.json' -Raw -Encoding UTF8 | ConvertFrom-Json).skipCases) } catch {}
             foreach ($c in $lst.cases) {
                 if (-not $c.case_no) { continue }
+                if ($skip -contains [string]$c.case_no) { Say ('跳过 ' + ([string]$c.case_no).Substring([Math]::Max(0, ([string]$c.case_no).Length - 4)) + '（用户说不进自动初审）'); continue }
                 $dir = Join-Path $Base ('原始\案件-' + $c.case_no)
                 $done = Test-Path -LiteralPath (Join-Path $dir '对比结果.json')
                 if ($done -and -not $Force) { continue }

@@ -9601,7 +9601,9 @@ function labelImages(images) {
     const hit = byTicket ? [byTicket.no] : (totals.length ? byAmount(totals) : null);
     const before = [...invs].reverse().find((v) => v.at < doc[0].n) || invs[0];
     // 268：清单合计读出来了、却对不上任何发票（或连着几张的和）→ 不再按位置硬挂到前一张发票上，标「?」让人一眼看出没对上
-    const cur = hit ? nameOf(hit) : (totals.length && invs.some((v) => v.amt) ? '?' : (before ? String(before.no) : ''));
+    // 274：没读到合计、也没票号时，原来按位置挂到前一张发票——清单都排在发票后面时就全挂到最后一张（用户批 0731：
+    // 「发票7总共97块钱，识别的费用清单全是发票7的」）。只有一张发票才这么挂，几张发票又没依据就标「?」
+    const cur = hit ? nameOf(hit) : (totals.length && invs.some((v) => v.amt) ? '?' : (invs.length === 1 && before ? String(before.no) : (invs.length ? '?' : '')));
     // 249：多页清单按页上印的页码标（用户批 0688：第1页、第3页在、缺第2页 → 标 1-1、1-3，看得出缺 1-2）；只有 1 页或没印页码的按顺序往下数
     const used = (perKey[cur] = perKey[cur] || new Set());
     for (const im of doc) {
