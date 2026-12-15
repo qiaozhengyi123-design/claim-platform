@@ -89,6 +89,16 @@ def list_docs(pages):
         else:
             cur = [p]
             docs.append(cur)
+    # 275：页序传乱（第2页在前）的，紧挨着、「共N页」一样、页号不重复就并成一份（同 server.js labelImages）
+    mk = lambda p: re.search(r"第(\d+)页\D*共(\d+)页", str((p.get("识别") or {}).get("页码") or ""))
+    i = 0
+    while i + 1 < len(docs):
+        a, b = docs[i], docs[i + 1]
+        ms = [mk(p) for p in a + b]
+        if all(ms) and len({m.group(2) for m in ms}) == 1 and len({m.group(1) for m in ms}) == len(ms) and pages.index(b[0]) == pages.index(a[-1]) + 1:
+            docs[i:i + 2] = [sorted(a + b, key=lambda p: int(mk(p).group(1)))]
+            continue
+        i += 1
     return docs
 
 
@@ -231,6 +241,7 @@ def selftest():
         ("类型归四类", [bucket(x) for x in ("发票", "费用清单1-2", "医保结算单", "出院小结", "门诊收费票据")] == ["发票", "费用清单", "医保结算单", "其他", "发票"]),
         ("清单两页接成一份、合计对上两张发票的和", m[0] == (["单据-03.jpg", "单据-04.jpg"], "对上连着 2 张发票的和")),
         ("对不上的列出来", m[1] == (["单据-05.jpg"], "合计对不上任何发票")),
+        ("清单页序传乱（第2页在前）并成一份", [[p["图片"] for p in d] for d in list_docs([{"图片": "a", "识别": {"类型": "费用清单", "页码": "第2页/共2页"}}, {"图片": "b", "识别": {"类型": "费用清单", "页码": "第1页/共2页"}}])] == [["b", "a"]]),
         ("特征只写有没有", features(["票据代码 123", "合计 12.00", "第1页/共2页"])["有"] == ["票据代码", "合计", "页码"]),
     ]
     for name, ok in checks:

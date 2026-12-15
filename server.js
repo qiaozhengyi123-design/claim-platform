@@ -9592,6 +9592,18 @@ function labelImages(images) {
     if (open && ((m && Number(m[1]) >= 2) || rec.续页)) open.push(im);
     else { open = [im]; docs.push(open); }
   }
+  // 275：清单页传乱了顺序（0729：第2页在前、第1页在后）就被拆成两份，合计在哪页都对不上整份——
+  // 紧挨着的两份，页上印的「共N页」一样、页号不重复，就并成一份，按页号排好
+  const mk = (im) => /第(\d+)页\D*共(\d+)页/.exec(String((im._rec || {}).页码 || ''));
+  for (let i = 0; i + 1 < docs.length; i++) {
+    const a = docs[i], b = docs[i + 1];
+    const ma = a.map(mk), mb = b.map(mk);
+    if (ma.every(Boolean) && mb.every(Boolean) && ma[0][2] === mb[0][2] && [...ma, ...mb].every((m) => m[2] === ma[0][2])
+        && new Set([...ma, ...mb].map((m) => m[1])).size === ma.length + mb.length && images.indexOf(b[0]) === images.indexOf(a[a.length - 1]) + 1) {
+      docs.splice(i, 2, [...a, ...b].sort((x, y) => Number(mk(x)[1]) - Number(mk(y)[1])));
+      i--;
+    }
+  }
   const perKey = {};
   for (const doc of docs) {
     const totals = doc.flatMap((im) => ((im._rec || {}).清单合计 || []).map(Number).filter((x) => x > 0));
