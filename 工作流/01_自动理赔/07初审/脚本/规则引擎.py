@@ -1271,6 +1271,16 @@ def compare(payload):
                     outcome, family = alt, "重疾"
                 elif outcome.get("问题"):
                     outcome["问题"] = [outcome["问题"][0].replace("类险种", "类险种，也没有盖住出险日期的「重大疾病」类", 1)] + outcome["问题"][1:]
+            if outcome.get("通过") and not family and not outcome.get("按立案日期"):
+                # 299：用户批 0741「出险原因是疾病，又把疾病所需的险种认错了」——出险原因没取到（采集「综合信息查询打不开」），
+                # 原来兜底「任一医疗险种」挑到了意外医疗。现在疾病、意外两类各查一遍：两类都在保才通过，只有一类在保就待核说清楚
+                # 住院医疗疾病、意外住院都管，在保就通过（按它报）；只有意外医疗在保 → 疾病的话不赔，待核
+                fit = {k: check_medical_policy(inputs["policies"], inputs["accident_date"], family=k) for k in ("疾病", "意外")}
+                if fit["疾病"].get("通过"):
+                    outcome = dict(fit["疾病"], 出险原因不明=True)
+                elif fit["意外"].get("通过"):
+                    outcome = dict(outcome, 通过=False, 原因="出险原因不明",
+                                   问题=["出险原因没取到；出险那天只有意外伤害医疗类险种在保（%s），出险原因要是疾病就没有对应险种，人工看出险原因" % fit["意外"].get("险种名称")])
             if outcome.get("通过"):
                 if outcome.get("按立案日期"):
                     detail = ("出险日期 %s 不在原期间；按案件立案日期 %s 核对，"
@@ -1280,6 +1290,7 @@ def compare(payload):
                                   outcome.get("期间")))
                 else:
                     detail = "%s出险日期 %s 在有效险种「%s（%s）」期间 %s 内" % (
+                        "出险原因没取到，按住院医疗看：" if outcome.get("出险原因不明") else
                         "申请%s → 找「%s」：" % (family, FAMILY_LABEL[family]) if family else "",
                         inputs["accident_date"], outcome.get("险种名称"),
                         outcome.get("保单号"), outcome.get("期间"))
@@ -1289,6 +1300,8 @@ def compare(payload):
             elif outcome.get("原因") == "无医疗类":
                 add("R5", "保单层", "医疗险种覆盖出险日期", "待核",
                     "没有有效医疗类险种")
+            elif outcome.get("原因") == "出险原因不明":
+                add("R5", "保单层", "医疗险种覆盖出险日期", "待核", "；".join(outcome["问题"]))
             elif outcome.get("原因") == "无对应险种":
                 text = "；".join(_cmp_issues(outcome))
                 if family == "意外":

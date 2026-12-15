@@ -250,7 +250,9 @@ async function main() {
         if ((P > 1 || got.pages > 1) && (await pager(img)).cur !== P) { await gotoPage(img, P); await waitIdle(img); }
         here = await readRows(img);
         // 284：分页条说是第 P 页，表格内容可能还是上一页的——读到的行得跟第一次读全部时第 P 页的行对得上才算到了
-        if (got.pages > 1 && here && !here.rows.some((r) => got.rows.some((g) => g.p === P && g.text === r.text))) { here = null; await img.waitForTimeout(800); continue; }
+        // 299：DSH 297——0747 先删了第 2 页那张，回第 1 页时整行文字变了（行里带序号/总数这类会跟着删变的字），按整行文字比永远对不上，
+        // 第 1 页 5 张全「翻不到第1页」。改成：整行文字对得上，或者这页里能找到要删的那几张的图片地址，都算到了第 P 页
+        if (got.pages > 1 && here && !here.rows.some((r) => got.rows.some((g) => g.p === P && g.text === r.text) || mine.some((x) => hasKey(r.text, x.d.url)))) { here = null; await img.waitForTimeout(800); continue; }
         idx = []; lost = [];
         for (const x of mine) {
           const rows = here ? here.rows.filter((r) => hasKey(r.text, x.d.url)).map((r) => r.i) : [];
