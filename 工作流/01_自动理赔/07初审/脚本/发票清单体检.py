@@ -171,7 +171,7 @@ def run(only=None, limit=0):
         for p in old_pages:
             img = d / "影像" / p["图片"]
             old_t = (p.get("识别") or {}).get("类型")
-            truth = fixes.get(p["图片"])
+            truth = 单据规则.doc_type_of(fixes.get(p["图片"])) or None   # 295：用户写的原话（「接种证明」）按别名表换成类型再对（DSH 292：0734 三页误算认错）
             cat = str(p.get("类别") or "")
             in_scope = bucket(truth) in FOCUS or bucket(old_t) in FOCUS or "费用" in cat
             if not img.is_file() or not in_scope:
@@ -190,6 +190,8 @@ def run(only=None, limit=0):
             rec["图片"] = p["图片"]
             new_pages.append(rec)
             report["页数"] += 1
+            if rec["识别"].get("原图重认") and rec["识别"].get("类型") == "费用清单":
+                report["清单原图重认页"] = report.get("清单原图重认页", 0) + 1   # 295：量一下原图重认花了多少页（全库体检 52→90 分钟）
             now_t = rec["识别"].get("类型")
             row = {"尾号": tail, "图片": p["图片"], "类别": cat, "现在": now_t, "旧": old_t, "依据": rec["识别"].get("类型依据", ""),
                    "标题": rec["识别"].get("标题", ""), "特征": features(影像识别.LAST_TEXT.get("行"))}
@@ -234,7 +236,7 @@ def run(only=None, limit=0):
     (out / "发票清单体检.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
     bad = len(report["认错"])
     summary = {
-        "件数": report["件数"], "重认页数": report["页数"], "用时秒": report["用时秒"], "认字模型": report["认字模型"],
+        "件数": report["件数"], "重认页数": report["页数"], "用时秒": report["用时秒"], "认字模型": report["认字模型"], "清单原图重认页": report.get("清单原图重认页", 0),
         "对错表(答案→现在)": report["对错表"], "认错页数": bad,
         "认错": [{k: r.get(k) for k in ("尾号", "图片", "答案", "现在", "旧", "依据", "特征")} for r in report["认错"]],
         "弱答案对错表": report["弱答案对错表"],
