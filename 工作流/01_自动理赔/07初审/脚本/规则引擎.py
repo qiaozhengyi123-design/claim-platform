@@ -869,6 +869,19 @@ def _fuzzy_in(hospital, raws):
     return any(x[i:i + 2] in text for x in parts for i in range(len(x) - 1))
 
 
+def relation_people(bundle):
+    """266/272：接口包 → 申请人、出险人（222 摸清：申请人=立案 rgtant*，出险人=扫描概况 customer*）。
+    接口对比.py 和 对比台-CLI.py 都用这一个（272：原来只加在接口对比，一键/回归走对比台-CLI，关系证明新逻辑没生效）。"""
+    def data(key):
+        v = (bundle or {}).get(key) or {}
+        return v.get("data") if isinstance(v, dict) and "data" in v else v
+    reg = ((data("registerDetail") or {}).get("registerInfoDTO")) or {}
+    scan = data("scanDetail") or {}
+    t = lambda x: str(x or "").strip()
+    return {"申请人": {"姓名": t(reg.get("rgtantname")), "证件号": t(reg.get("rgtidno")).upper()},
+            "出险人": {"姓名": t(scan.get("customername")), "证件号": t(scan.get("customeridno")).upper()}}
+
+
 def only_hospital_pending(waits, gaps):
     """067：除了「发票收款单位与理赔层医院一致」待核，别的全过了（没有命中、没有缺项）。"""
     return bool(waits) and not gaps and all(r.get("编号") == "C-医院-1" for r in waits)

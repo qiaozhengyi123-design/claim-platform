@@ -1256,6 +1256,15 @@ def main(argv=None):
             payload["已传情况说明"] = True
         if (out_dir / "已改职业.json").is_file():
             payload["已改职业"] = True
+        # 272：关系证明要申请人、出险人分开核——接口包在案件目录（一键）或输入快照旁边（回归样本），哪个有用哪个
+        for d in (out_dir, Path(args.input).resolve().parent):
+            packs = sorted(d.glob("接口包-*.json"), key=lambda p: p.stat().st_mtime)
+            if packs:
+                try:
+                    payload["关系人"] = 规则引擎.relation_people(json.loads(packs[-1].read_text(encoding="utf-8-sig")))
+                except Exception:
+                    pass
+                break
         result = build_result(payload)
         out_dir.mkdir(parents=True, exist_ok=True)
         (out_dir / "对比结果.json").write_text(

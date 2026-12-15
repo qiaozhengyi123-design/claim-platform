@@ -206,6 +206,9 @@ r4 = run4([{"类型": "出生证明", "出生证明出生日期": ["2016-01-01"]
 checks.append(("266 出生证明上孩子名字认错一个字也算", st(r4, "C-材料-关系") == "通过"))
 r4 = run4([hk([], []), hk([DAD], ["1988-01-01"])], app=DAD, ins=DAD)
 checks.append(("266 申请人就是被保人本人（老数据/本人申请）不另找申请人", st(r4, "C-材料-关系") == "通过"))
+bundle = {"registerDetail": {"code": "0", "data": {"registerInfoDTO": {"rgtantname": "王大伟", "rgtidno": "110105198801011234"}}},
+          "scanDetail": {"code": "0", "data": {"customername": "王小明", "customeridno": "11010520160101123x"}}}
+checks.append(("272 接口包 → 申请人/出险人（两条对比入口共用这一个）", E.relation_people(bundle) == {"申请人": {"姓名": "王大伟", "证件号": "110105198801011234"}, "出险人": {"姓名": "王小明", "证件号": "11010520160101123X"}}))
 checks.append(("没申请重疾不出这条", "C-材料-重疾" not in run2([{"类型": "发票"}], {"medical_kind": "住院医疗"})[0]))
 checks.append(("只剩医院核对待核→按通过；还有别的待核或缺项就不算",
                E.only_hospital_pending([{"编号": "C-医院-1"}], []) and not E.only_hospital_pending([{"编号": "C-医院-1"}, {"编号": "R4"}], [])

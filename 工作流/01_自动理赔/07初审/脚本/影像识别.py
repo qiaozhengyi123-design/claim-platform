@@ -607,7 +607,9 @@ def link_continuations(pages):
         later_page = bool(m and int(m.group(1)) >= 2)
         inv_ev = (r.get("票清证据") or [0, 0])[0]
         if r.get("类型来源") != "标题" and not r.get("陌生标题") and last and last[0] == cat and p.get("序号") == last[2] + 1 \
-                and own not in STRONG_OWN and not marker.startswith("第1页") and not (inv_ev >= 2 and last[1] == "费用清单"):
+                and own not in STRONG_OWN and not marker.startswith("第1页") and not (inv_ev >= 2 and last[1] == "费用清单") \
+                and last[1] != "发票":
+            # 272：发票一张一页，没有续页——0729 单据-03（清单第2页/共2页）跟在发票后面，被「印着第2页」接成了发票续页
             # 268：有两条以上发票证据（票头、票号、二维码）的页不当清单续页——认不出的发票接在清单后面就被当成清单了
             fits = (own in ("未识别",) or own == last[1] or later_page
                     or (own == "住院病历" and last[1] in 单据规则.INPATIENT_TYPES)
@@ -966,6 +968,9 @@ def selftest():
          and content_key("姓名 某某 婚姻 未婚 公民身份号码 410322201601013518", "未识别") == ""),
         ("245 同一张身份证拍三次 → 留最清楚的，删两张", [d["图片"] for d in find_duplicates(
             [{"图片": "身份证明-0%d.jpg" % i, "md5": str(i), "url": "u%d" % i, "内容键": "身份证人像面|X", "清晰分": sc} for i, sc in ((3, .9), (5, .97), (9, .8))], [])] == ["身份证明-03.jpg", "身份证明-09.jpg"]),
+        ("272 发票后面印着第2页的页不接成发票续页（0729 单据-03）", [x["识别"]["类型"] for x in link_continuations([
+            dict(page_record(1, "事件1-费用类", ["河南省医疗住院收费票据（电子）", "票据代码 41060123", "交款人 某某", "票据号码 0012345678"], .95), 序号=1),
+            dict(page_record(2, "事件1-费用类", ["某某医院出院病人", "姓名 某某", "第2页/共2页"], .95), 序号=2)])][1] != "发票"),
         ("268 认不出类型、但有票头票号的页不接成清单续页；有清单表头的末页不判发票", [x["识别"]["类型"] for x in link_continuations([
             dict(page_record(1, "事件1-费用类", ["项目名称 规格 单价 数量 金额", "西药费 12.00 3 36.00", "第1页/共2页"], .95), 序号=1),
             dict(page_record(2, "事件1-费用类", ["某某医院", "票据代码 41060123", "交款人 某某", "票据号码 0012345678"], .95), 序号=2)])] == ["费用清单", "发票"]

@@ -232,13 +232,18 @@ async function main() {
       if (P > 1 || got.pages > 1) {
         if (!(await clickCat(img, cat))) { fail = "删前重点类别没点到"; break; }
         await waitIdle(img);
+        await img.waitForTimeout(1500);   // 272：等点类别后的那次刷新走完再翻页
+        await waitIdle(img);
         if (!(await gotoPage(img, P))) { fail = "翻不到第 " + P + " 页"; break; }
       }
       // 259：按图片地址在这一页重新找行，不靠第一次读到的行号（0721：第 2 页第 1 行对不上，整类都没删）；
       // 表格刷新慢就多读几次；找不到的那一张跳过，别的照删
       const mine = del.filter((x) => x.row.p === P);
       let here = null, idx = [], lost = [];
-      for (let k = 0; k < 6; k++) {
+      for (let k = 0; k < 8; k++) {
+        // 272：点完类别列表会异步刷新回第 1 页——翻到第 P 页后又被刷回去，读到的是第 1 页的行，第 2 页的全「行没找准」
+        //（DSH 267：0729 第 2 页 4 张全跳过、0724 第 2 页对不上）→ 每次读之前看分页条，不在第 P 页就再翻过去
+        if ((P > 1 || got.pages > 1) && (await pager(img)).cur !== P) { await gotoPage(img, P); await waitIdle(img); }
         here = await readRows(img);
         idx = []; lost = [];
         for (const x of mine) {
@@ -262,7 +267,10 @@ async function main() {
       await img.waitForTimeout(300);
       const now = await readRows(img);
       const checked = now.rows.filter((r) => r.checked).map((r) => r.i).sort();
-      if (JSON.stringify(checked) !== JSON.stringify([...idx].sort())) {
+      // 272：只比行号不够——列表要是刷回了第 1 页，同样的行号勾的是别的图。勾上的每一行地址都得是要删的那几张、还在第 P 页，才删
+      const rightRows = now.rows.filter((r) => r.checked).every((r) => mine.some((x) => hasKey(r.text, x.d.url)));
+      const onPage = !(P > 1 || got.pages > 1) || (await pager(img)).cur === P;
+      if (JSON.stringify(checked) !== JSON.stringify([...idx].sort()) || !rightRows || !onPage) {
         // 勾错了就把勾去掉，这一页不删，接着处理别的页
         await img.evaluate((idx) => {
           const t = (e) => ((e && (e.innerText || e.textContent)) || "").replace(/\s+/g, " ").trim();

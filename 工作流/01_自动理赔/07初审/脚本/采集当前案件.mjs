@@ -299,7 +299,7 @@ if (polPage) {
     return pd;
   }
 
-  let chosen = null, chosenPage = null, chosenRiders = null;
+  let chosen = null, chosenPage = null, chosenRiders = null, chosenMed = false;
   const allRiders = [];
   // 本案保单优先：命中详情页保单号的排前面，避免先打开历史/旧保单导致取错被保人
   const orderedValid = valid.slice().sort((a, b) => {
@@ -307,7 +307,7 @@ if (polPage) {
     const rb = TARGET_POLICIES.includes(String(b.no || "").trim()) ? 1 : 0;
     return rb - ra;
   });
-  for (const v of orderedValid.slice(0, 3)) {
+  for (const v of orderedValid.slice(0, 6)) {
     const pd = await openPolicy(v.no);
     if (!pd) { missing.push("保单 " + v.no + " 打不开"); continue; }
     let riderTable = await readRiderPages(pd);
@@ -327,8 +327,12 @@ if (polPage) {
     rs.forEach((r) => allRiders.push(r));
     log("riders " + v.no + "=" + rs.length);
     const hasMedical = rs.some((r) => r.status.includes("有效") && /医疗|住院|费用补偿/.test(r.rider_name));
-    if (!chosen) { chosen = v; chosenPage = pd; chosenRiders = rs; }
-    if (hasMedical) { chosen = v; chosenPage = pd; chosenRiders = rs; break; }
+    // 272：原来找到第一张有医疗险的保单就停，别的有效保单的险种没收进来（DSH 267：0727 只收了一张、用户点名的那张不在 → R5 漏看）
+    // → 有效保单都收（最多 6 张）；选中页（后面取业务员/续期用）还是第一张有医疗险的，没有就第一张
+    if (!chosen || (hasMedical && !chosenMed)) {
+      if (chosenPage && chosenPage !== pd) await chosenPage.close().catch(() => {});
+      chosen = v; chosenPage = pd; chosenRiders = rs; chosenMed = hasMedical;
+    }
     if (chosenPage !== pd) await pd.close().catch(() => {});
   }
   if (!chosenPage && orderedValid.length) {
