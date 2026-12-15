@@ -188,6 +188,29 @@ def hukou_full_res(engine, index, cat, data, rec, turned=None):
     return rec
 
 
+def invoice_full_res(engine, index, cat, data, rec, turned=None, other_text=""):
+    """302：发票没读到总金额或票号 → 先拿这页别的那次认字结果（大图重认前的）抠，还没有就原图再认一遍，只补金额/票号/支付项，类型不动。
+    DSH 301：0694 单据-04 第一次认字读到「(小写)·…」，换成大图重认的结果后那行没了，金额合计空。"""
+    r0 = rec["识别"]
+    if r0.get("类型") != "发票" or (r0.get("金额合计") and r0.get("发票号码")):
+        return rec
+    def fill(got, how):
+        added = [k for k, v in got.items() if v not in (None, "", [], {}) and not r0.get(k)]
+        for k in added:
+            r0[k] = got[k]
+        if added:
+            r0["补读"] = (r0.get("补读") or []) + ["%s：%s" % (how, "、".join(added))]
+    if other_text:
+        fill(单据规则.invoice_fields(other_text), "前一次认字")
+    if not r0.get("金额合计"):
+        try:
+            l2, _, _ = ocr_layout(engine, data, 4000, rotate=turned)
+            fill(单据规则.invoice_fields("\n".join(l2)), "原图重认")
+        except Exception:
+            pass
+    return rec
+
+
 def list_full_res(engine, index, cat, data, rec, turned=None):
     """292：费用清单页没读到合计、也没印票号 → 原图再认一遍，补合计/小计/金额候选（DSH 290：0738 单据-07 的合计
     在原图里是整页最大的数，缩图没读到，清单对不上发票）。只补金额，类型和别的字段不动。"""
@@ -539,6 +562,7 @@ def doc_page(engine, index, cat, data):
     except Exception:
         pass
     rec = page_record(index, cat, lines, score, lay)
+    first_text = "\n".join(lines)
     if rec["识别"].get("类型") in ("未识别", "空白页") and len(lines) < 60:
         # 254/256：认不出类型、字又不多的页（心电图打印页小字多）：用大一号的图把四个方向都认一遍，能认出类型、字不比现在少就用
         #（0688 单据-32：竖排分支已转了方向、但 1024 缩图把「心电图」小字丢了；DSH 256 全分辨率转 90° 能认成检查报告）
@@ -557,6 +581,7 @@ def doc_page(engine, index, cat, data):
             rec["识别"]["类型依据"] = "大图重认（%s）" % rec["识别"].get("类型依据", "")
     rec = hukou_full_res(engine, index, cat, data, rec, turned)
     rec = list_full_res(engine, index, cat, data, rec, turned)
+    rec = invoice_full_res(engine, index, cat, data, rec, turned, first_text if first_text != "\n".join(lines) else "")
     LAST_TEXT["行"] = lines
     if flipped:
         rec["识别"]["倒置纠正"] = True
@@ -1103,6 +1128,21 @@ def _same_title_demo():
     return two[1]["识别"].get("续页") is True and two[1]["识别"].get("续页接") == 2 and not any(p["识别"].get("续页") for p in five)
 
 
+def _invoice_redo_demo():
+    """302：发票缩图没读到总金额 → 原图重认补上；类型不动。"""
+    global ocr_layout, upside_down
+    keep = (ocr_layout, upside_down)
+    def fake(engine, data, side=None, rotate=None):
+        base = ["河南省医疗住院收费票据", "票据代码：41060125", "交款人某某", "收款单位某县医院", "现金支付：12.00"]
+        return (base + ["(小写)·86.50"] if side and side >= 4000 else base), 0.95, {"竖排": 0.0, "标题": ["河南省医疗住院收费票据"]}
+    ocr_layout, upside_down = fake, (lambda *a, **k: False)
+    try:
+        r = doc_page(None, 4, "事件1-费用类", b"x")["识别"]
+    finally:
+        ocr_layout, upside_down = keep
+    return r.get("类型") == "发票" and r.get("金额合计") == 86.5 and any("原图重认" in x for x in r.get("补读") or [])
+
+
 def _list_redo_demo():
     """292：清单页缩图没读到合计 → 原图重认，原图读出的最大金额进金额候选。"""
     global ocr_layout, upside_down
@@ -1128,6 +1168,7 @@ def selftest():
     checks = [
         ("263/264：户口本登记卡页缩图没读出号码 → 原图重认（单据、身份证明两条路都走）", _hukou_redo_demo()),
         ("292：清单页没读到合计 → 原图重认补金额候选", _list_redo_demo()),
+        ("302：发票没读到总金额 → 原图重认补上（0694 单据-04）", _invoice_redo_demo()),
         ("300：同标题、没页码、只有一页带合计的相邻两页清单并成一份（0740）；每页都带合计的不并（0738）", _same_title_demo()),
         ("300：表头字读丢、只剩住院号/床号 + 16 个金额 → 也是费用清单",
          page_record(7, "事件1-费用类", ['天津市医疗', '住院号 ZY00123', '床号 12', '医师 某某', '药品1 1.00 2.00', '药品2 2.00 4.00', '药品3 3.00 6.00', '药品4 4.00 8.00', '药品5 5.00 10.00', '药品6 6.00 12.00', '药品7 7.00 14.00', '药品8 8.00 16.00'], 0.95, {"标题": []})["识别"]["类型"] == "费用清单"),
