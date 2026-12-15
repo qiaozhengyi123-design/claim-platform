@@ -1339,7 +1339,10 @@ def compare(payload):
                 r1.update({"规则": "案件分类（保额）", "状态": "通过", "说明": text})
             r1.update({"案件类型": "简易案件", "保额合计": cover_total})
         claims = inputs.get("prior_claims")
-        if isinstance(claims, list):
+        if family == "重疾":
+            # 277：用户批 0733「重大疾病不看既往病，而且重疾的保额不要和医疗的混为一谈」——重疾一次给付，不按本年度已赔多少卡
+            add("R7", "案件", "同保单年度既往赔付", "通过", "申请重疾：不看既往赔付（重疾保额和医疗分开，不混算）")
+        elif isinstance(claims, list):
             start, end = _policy_year(cover[0], inputs.get("accident_date"))
             me = _cmp_text(case_info.get("case_no"))
             same, unknown = [], []

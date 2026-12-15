@@ -299,6 +299,26 @@ function Do-Case([string]$no) {
             $got = [regex]::Match($o2.text, 'CASE=(\S+)').Groups[1].Value
             if ($o2.code -ne 0 -or $got -ne $no) { Say ('采集失败 exit=' + $o2.code + ' got=' + $got); $rec.ok = $false; return $rec }
             Say '采集 OK（4 个 JSON）'
+            # 277：用户批 0737/0723「身故理赔不需要你处理，再有打开以后什么都没得案子或者明确理赔类型是身故的，就跳过」——
+            # 采集完看理赔类型：勾了身故、或者理赔类型和保单险种都是空的（页面什么都没有），后面认图、对比、内网改动都不做
+            $ex = LatestFile $dir 'Ego-07-补采2-*.json'
+            if ($ex) {
+                try {
+                    $xj = Get-Content -LiteralPath $ex -Raw -Encoding UTF8 | ConvertFrom-Json
+                    $kinds = @($xj.claim_checked | ForEach-Object { [string]$_ })
+                    $why = ''
+                    if (($kinds -join ' ') -match '身故') { $why = '理赔类型是身故' }
+                    elseif ($kinds.Count -eq 0 -and @($xj.policies).Count -eq 0) { $why = '打开后理赔类型、保单险种都是空的' }
+                    if ($why) {
+                        Say ('跳过 ' + $no.Substring([Math]::Max(0, $no.Length - 4)) + '：' + $why + '（用户说这种不进自动初审）')
+                        $rec.ok = $true; $rec.skipped = $why
+                        # 记个标记，批量跑（-All）下一轮就不再打开它（不然没有对比结果，每轮都重跑）
+                        [IO.File]::WriteAllText((Join-Path $dir '跳过.json'), (@{ why = $why; at = (Get-Date).ToString('s') } | ConvertTo-Json), (New-Object System.Text.UTF8Encoding($false)))
+                        $rec.steps += [ordered]@{ step = 'skip'; ok = $true; msg = $why }
+                        return $rec
+                    }
+                } catch { }
+            }
             # 把整页列表并入快照（本案行置首、补分页总数），C-分页 才能核对覆盖
             $patchOut = & $Py (Join-Path $Base '07初审-补列表快照.py') --base $Base --case $no 2>&1 | Out-String
             $rec.steps += [ordered]@{ step = 'list_snapshot'; code = $LASTEXITCODE; out = $patchOut.Trim() }
@@ -469,7 +489,7 @@ try {
                 if (-not $c.case_no) { continue }
                 if ($skip -contains [string]$c.case_no) { Say ('跳过 ' + ([string]$c.case_no).Substring([Math]::Max(0, ([string]$c.case_no).Length - 4)) + '（用户说不进自动初审）'); continue }
                 $dir = Join-Path $Base ('原始\案件-' + $c.case_no)
-                $done = Test-Path -LiteralPath (Join-Path $dir '对比结果.json')
+                $done = (Test-Path -LiteralPath (Join-Path $dir '对比结果.json')) -or (Test-Path -LiteralPath (Join-Path $dir '跳过.json'))   # 277：身故/空案子跳过过的不再开
                 if ($done -and -not $Force) { continue }
                 $targets += $c.case_no
             }
