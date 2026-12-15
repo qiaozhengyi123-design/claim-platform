@@ -19,6 +19,7 @@
 import argparse
 import hashlib
 import json
+import os
 import re
 import sys
 import time
@@ -795,7 +796,7 @@ def run_docs(engine, bundle, out_dir, host, case_no, extra_pages=()):
     link_continuations(pages)
     write_manifest(out, pages)
     (out / ("单据识别-%s.json" % case_no)).write_text(json.dumps({
-        "模型": "本地 RapidOCR + 单据规则", "认图版本": recog_version(), "识别时间": datetime.now().isoformat(timespec="seconds"),
+        "模型": "本地 RapidOCR + 单据规则", "认字模型": dict(ENGINE_NOTE), "认图版本": recog_version(), "识别时间": datetime.now().isoformat(timespec="seconds"),
         "张数": len(picks), "用时秒": round(time.time() - started), "逐页": pages}, ensure_ascii=False, indent=2), encoding="utf-8")
     invoices = invoices_from([p for p in pages if "识别" in p])
     inv_file = out / ("费用发票明细-%s.json" % case_no)
@@ -973,8 +974,7 @@ def run(bundle, out_dir, host, docs=True):
     reg = ((bundle.get("registerDetail") or {}).get("data") or {}).get("registerInfoDTO") or {}
     known_name = str(reg.get("rgtantname") or "").strip()
     case_no = str(((bundle.get("registerDetail") or {}).get("data") or {}).get("registerInfoDTO", {}).get("rgtno") or "未知")
-    from rapidocr import RapidOCR
-    engine = RapidOCR()
+    engine = make_engine()
     id_ok, id_pages = run_id(engine, bundle, out_dir, host, case_no, known_name)
     docs_ok = run_docs(engine, bundle, out_dir, host, case_no, id_pages) if docs else False
     return 0 if (id_ok or docs_ok) else 3
@@ -1250,9 +1250,8 @@ def masked_lines(lines, names=()):
 
 
 def page_text(image_path, names=()):
-    from rapidocr import RapidOCR
     data = Path(image_path).read_bytes()
-    lines, score = ocr_page(RapidOCR(), data, MAX_SIDE)
+    lines, score = ocr_page(make_engine(), data, MAX_SIDE)
     kind = 单据规则.classify("\n".join(lines))
     return {"机器类型": kind, "可信度": round(score, 3), "行": [] if kind in NO_TEXT_TYPES else masked_lines(lines, names)}
 
@@ -1278,9 +1277,8 @@ def amount_lines(lines, names=()):
 
 
 def page_amounts(image_path, names=()):
-    from rapidocr import RapidOCR
     data = Path(image_path).read_bytes()
-    lines, score, _ = ocr_layout(RapidOCR(), data, MAX_SIDE)
+    lines, score, _ = ocr_layout(make_engine(), data, MAX_SIDE)
     text = "\n".join(lines)
     got = 单据规则.invoice_fields(text)
     qr = qr_decode(data)
@@ -1309,8 +1307,7 @@ def redo_docs(case_dir):
         return 3
     case_no = docs[-1].stem.replace("单据识别-", "")
     old = json.loads(docs[-1].read_text(encoding="utf-8-sig"))
-    from rapidocr import RapidOCR
-    engine = RapidOCR()
+    engine = make_engine()
     started, pages, redone = time.time(), [], 0
     for p in old.get("逐页") or []:
         img = out / "影像" / str(p.get("图片") or "")
@@ -1344,7 +1341,7 @@ def redo_docs(case_dir):
                 pass
     write_manifest(out, pages, items)
     (out / ("单据识别-%s.json" % case_no)).write_text(json.dumps({
-        "模型": "本地 RapidOCR + 单据规则（--redo 用本机图片重认）", "认图版本": recog_version(), "识别时间": datetime.now().isoformat(timespec="seconds"),
+        "模型": "本地 RapidOCR + 单据规则（--redo 用本机图片重认）", "认字模型": dict(ENGINE_NOTE), "认图版本": recog_version(), "识别时间": datetime.now().isoformat(timespec="seconds"),
         "张数": len(pages), "用时秒": round(time.time() - started), "逐页": pages}, ensure_ascii=False, indent=2), encoding="utf-8")
     invoices = invoices_from([p for p in pages if "识别" in p])
     inv_file = out / ("费用发票明细-%s.json" % case_no)
@@ -1359,6 +1356,30 @@ def redo_docs(case_dir):
     return 0
 
 
+def make_engine(model=None):
+    """294：认字引擎只在这里建，各脚本都用它（原来五处各自 RapidOCR()）。
+    model（或环境变量 CLAIM_OCR_MODEL）：空 = 现在的默认模型；v5 = PP-OCRv5 轻量版；v5server = PP-OCRv5 服务器版（更准更慢）。
+    建不起来（版本太老、模型下不来）就退回默认，并在 ENGINE_NOTE 里记原因。"""
+    from rapidocr import RapidOCR
+    model = (model if model is not None else os.environ.get("CLAIM_OCR_MODEL", "")).strip().lower()
+    ENGINE_NOTE.clear()
+    ENGINE_NOTE["模型"] = "默认"
+    if model in ("v5", "v5server"):
+        try:
+            from rapidocr import ModelType, OCRVersion
+            kind = ModelType.SERVER if model == "v5server" else ModelType.MOBILE
+            eng = RapidOCR(params={"Det.ocr_version": OCRVersion.PPOCRV5, "Rec.ocr_version": OCRVersion.PPOCRV5,
+                                   "Det.model_type": kind, "Rec.model_type": kind})
+            ENGINE_NOTE["模型"] = "PP-OCRv5-" + ("server" if model == "v5server" else "mobile")
+            return eng
+        except Exception as e:
+            ENGINE_NOTE["退回默认"] = "%s: %s" % (type(e).__name__, str(e)[:200])
+    return RapidOCR()
+
+
+ENGINE_NOTE = {}
+
+
 def recog_version():
     """280：认图代码的版本（影像识别.py + 单据规则.py 内容的指纹）。存进 单据识别-*.json；
     值守看到还在待办的案子是老版本认的，就重跑一遍（0731：老结果没有票号字段，删重复抓不到重复发票）。"""
@@ -1368,6 +1389,7 @@ def recog_version():
             h.update(f.read_bytes().replace(b"\r\n", b"\n"))
         except Exception:
             pass
+    h.update(os.environ.get("CLAIM_OCR_MODEL", "").strip().lower().encode())   # 294：换认字模型也算新版本
     return h.hexdigest()[:10]
 
 

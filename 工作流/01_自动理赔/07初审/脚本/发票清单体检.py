@@ -150,12 +150,11 @@ def match_lists(pages):
 
 
 def run(only=None, limit=0):
-    from rapidocr import RapidOCR
     import 影像识别
-    engine = RapidOCR()
+    engine = 影像识别.make_engine()
     reviews = load(REVIEW, {}) or {}
     report = {"时间": time.strftime("%Y-%m-%d %H:%M:%S"), "件数": 0, "页数": 0, "对错表": {}, "弱答案对错表": {},
-              "认错": [], "弱答案认错": [], "重复发票": [], "清单对发票": [], "用时秒": 0}
+              "认错": [], "弱答案认错": [], "重复发票": [], "清单对发票": [], "用时秒": 0, "认字模型": dict(影像识别.ENGINE_NOTE)}
     started = time.time()
     for d in case_dirs():
         tail = d.name[-4:]
@@ -235,7 +234,7 @@ def run(only=None, limit=0):
     (out / "发票清单体检.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
     bad = len(report["认错"])
     summary = {
-        "件数": report["件数"], "重认页数": report["页数"], "用时秒": report["用时秒"],
+        "件数": report["件数"], "重认页数": report["页数"], "用时秒": report["用时秒"], "认字模型": report["认字模型"],
         "对错表(答案→现在)": report["对错表"], "认错页数": bad,
         "认错": [{k: r.get(k) for k in ("尾号", "图片", "答案", "现在", "旧", "依据", "特征")} for r in report["认错"]],
         "弱答案对错表": report["弱答案对错表"],

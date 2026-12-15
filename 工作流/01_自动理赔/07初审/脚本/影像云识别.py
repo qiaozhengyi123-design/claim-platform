@@ -169,8 +169,8 @@ def run(bundle, out_dir, host, key, model, endpoint):
     if not picks:
         print("NO_EXPENSE_IMAGE")
         return 2
-    from rapidocr import RapidOCR
-    engine = RapidOCR()
+    import 影像识别
+    engine = 影像识别.make_engine()
     known = known_pii(bundle)
     masked_dir = Path(out_dir) / "影像" / "已脱敏"
     masked_dir.mkdir(parents=True, exist_ok=True)

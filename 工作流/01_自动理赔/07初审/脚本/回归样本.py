@@ -127,8 +127,7 @@ def ocr_exam(sample):
         return []
     sys.path.insert(0, str(HERE))
     import 影像识别
-    from rapidocr import RapidOCR
-    engine = RapidOCR()
+    engine = 影像识别.make_engine()
     fixes = _load(sample / "单据类型更正.json") or {}
     old = {p.get("图片"): p for p in (_load(_latest(sample, "单据识别-*.json") or sample / "_无") or {}).get("逐页") or []}
     out = []
@@ -188,8 +187,7 @@ def refresh_snapshot(sample):
     if not data or not (sample / "影像").is_dir():
         return 0
     import 影像识别
-    from rapidocr import RapidOCR
-    engine, n = RapidOCR(), 0
+    engine, n = 影像识别.make_engine(), 0
     for p in data.get("逐页") or []:
         f = sample / "影像" / str(p.get("图片") or "")
         if p.get("图片") and f.is_file():
