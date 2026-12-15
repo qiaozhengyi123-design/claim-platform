@@ -233,7 +233,7 @@ def doc_image_urls(bundle, host):
     return picks
 
 
-def page_record(index, cat, lines, score, layout=None):
+def page_record(index, cat, lines, score, layout=None, qr=""):
     text = "\n".join(lines)
     kind, why = 单据规则.classify_why(text)
     by_title = 单据规则.title_type((layout or {}).get("标题"))
@@ -244,7 +244,13 @@ def page_record(index, cat, lines, score, layout=None):
         kind, why = by_title, "标题"   # 069：有标题就按标题定（用户口径），正文关键词只在没标题时兜底
     elif odd_title and kind not in STRONG_OWN:
         kind, why = "未识别", "陌生标题"    # 072：有像标题的字但不在标题表里（如「医用高值耗材黏贴页」），不硬猜，也不当续页
-    rec = {"类型": kind, "清晰": bool(score >= CLEAR_SCORE and len(text) > 20),
+    # 268：发票/清单最后由证据条数定（单据规则.invoice_or_list），不看关键字规则谁先对上——
+    # 只在 发票/清单/认不出 之间改，标题认出别的具体类型（出院记录、检查报告…）不动
+    ni, nl, ev = 单据规则.invoice_list_evidence(text, qr)
+    verdict = 单据规则.invoice_or_list(text, qr)[0]
+    if verdict and verdict != kind and kind in ("发票", "费用清单", "未识别", "空白页"):
+        kind, why = verdict, "发票清单证据（%s）" % "、".join(ev)
+    rec = {"类型": kind, "票清证据": [ni, nl], "清晰": bool(score >= CLEAR_SCORE and len(text) > 20),
            "页码": 单据规则.page_marker(text), "有合计行": ("合计" in text or "总计" in text), "类型依据": why}
     if kind == "发票":
         rec.update(单据规则.invoice_fields(text))
@@ -510,7 +516,15 @@ def doc_page(engine, index, cat, data):
         except Exception:
             pass
     if rec["识别"].get("类型") == "发票" or "费用" in cat:
-        apply_qr(rec["识别"], qr_decode(data))
+        qr = qr_decode(data)
+        q = parse_qr(qr)
+        if rec["识别"].get("类型") != "发票" and (q.get("票据号码") or q.get("金额")) and LAST_TEXT.get("行"):
+            # 268：页上二维码解出票号/金额 = 电子票据，算一条发票证据重新定（字认糊了、标题没认出的发票靠它救回来）
+            r2 = page_record(index, cat, LAST_TEXT["行"], rec.get("可信度") or 0, None, qr=qr)
+            if r2["识别"].get("类型") == "发票":
+                keep = {k: rec["识别"][k] for k in ("转正", "转正方向", "倒置纠正") if k in rec["识别"]}
+                rec = dict(rec, 识别=dict(r2["识别"], **keep))
+        apply_qr(rec["识别"], qr)
     return rec
 
 
@@ -589,8 +603,10 @@ def link_continuations(pages):
         marker = str(r.get("页码") or "")
         m = re.match(r"第(\d+)页", marker)
         later_page = bool(m and int(m.group(1)) >= 2)
+        inv_ev = (r.get("票清证据") or [0, 0])[0]
         if r.get("类型来源") != "标题" and not r.get("陌生标题") and last and last[0] == cat and p.get("序号") == last[2] + 1 \
-                and own not in STRONG_OWN and not marker.startswith("第1页"):
+                and own not in STRONG_OWN and not marker.startswith("第1页") and not (inv_ev >= 2 and last[1] == "费用清单"):
+            # 268：有两条以上发票证据（票头、票号、二维码）的页不当清单续页——认不出的发票接在清单后面就被当成清单了
             fits = (own in ("未识别",) or own == last[1] or later_page
                     or (own == "住院病历" and last[1] in 单据规则.INPATIENT_TYPES)
                     or (last[1] == "病案首页" and (r.get("表格度") or 0) >= 0.5)
@@ -946,6 +962,10 @@ def selftest():
          and content_key("姓名 某某 婚姻 未婚 公民身份号码 410322201601013518", "未识别") == ""),
         ("245 同一张身份证拍三次 → 留最清楚的，删两张", [d["图片"] for d in find_duplicates(
             [{"图片": "身份证明-0%d.jpg" % i, "md5": str(i), "url": "u%d" % i, "内容键": "身份证人像面|X", "清晰分": sc} for i, sc in ((3, .9), (5, .97), (9, .8))], [])] == ["身份证明-03.jpg", "身份证明-09.jpg"]),
+        ("268 认不出类型、但有票头票号的页不接成清单续页；有清单表头的末页不判发票", [x["识别"]["类型"] for x in link_continuations([
+            dict(page_record(1, "事件1-费用类", ["项目名称 规格 单价 数量 金额", "西药费 12.00 3 36.00", "第1页/共2页"], .95), 序号=1),
+            dict(page_record(2, "事件1-费用类", ["某某医院", "票据代码 41060123", "交款人 某某", "票据号码 0012345678"], .95), 序号=2)])] == ["费用清单", "发票"]
+         and page_record(3, "事件1-费用类", ["国家编码 项目名称 规格 单价 数量", "第2页/共2页", "统筹基金支付 800.00", "个人账户支付 100.00", "现金支付 334.56"], .95)["识别"]["类型"] == "费用清单"),
         ("267 同一张发票两次票号差一位、金额一样 → 删一张；金额不一样不删", [d["图片"] for d in find_duplicates(
             [{"图片": "单据-0%d.jpg" % i, "md5": str(i), "url": "u%d" % i, "清晰分": sc} for i, sc in ((2, .95), (5, .9))],
             [{"图片": "单据-02.jpg", "识别": {"类型": "发票", "发票号码": "0012345678", "金额合计": 1234.5}},
