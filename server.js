@@ -10362,10 +10362,37 @@ function chushenReviewedNow(caseNo, reviews, rerun) {
   if (!rv) return false;
   return !(rerun[caseNo] && String(rv.at || '') < rerun[caseNo]);
 }
+// 325：「已登记台账」要以台账收件员真写进去为准（12-16 0764：交给填表后整包立案号是别的件，写进了别人的行，平台却一直显示已登记）。
+// 收件员写成功才把整包挪进「已处理」、退回挪进「有问题」——按这两个文件夹里这件最新的包、且包里的立案号就是这件，来判断
+function ledgerStates() {
+  const inbox = fillerConfig().inbox;
+  const out = {};
+  const scan = (sub, state) => {
+    const dir = sub ? path.join(inbox, sub) : inbox;
+    for (const f of fillerFiles(dir)) {
+      const m = /(LA\d{10,})/.exec(f.name);
+      if (!m) continue;
+      let inside = '';
+      try { inside = (/立案号=(\S+)/.exec(fs.readFileSync(path.join(dir, f.name), 'utf8')) || [])[1] || ''; } catch (e) { /* 读不了 */ }
+      const st = inside && inside !== m[1] ? 'wrong' : state;
+      const old = out[m[1]];
+      if (!old || f.mtime > old.mtime) out[m[1]] = { state: st, mtime: f.mtime };
+    }
+  };
+  scan('已处理', 'done'); scan('有问题', 'bad'); scan('', 'pending');
+  return out;
+}
+function ledgerLabel(caseNo, sent, states) {
+  if (!sent[caseNo]) return '';
+  const s = states[caseNo];
+  if (!s) return ' · 已交台账登记';
+  return { done: ' · 已登记台账', pending: ' · 台账待写入', bad: ' · 台账登记被退回', wrong: ' · ⚠️台账登记串件' }[s.state] || '';
+}
 function deskResults(id, opts = {}) {
   if (id === 'chushen') {
     const reviews = reviewAll();
     const sent = readJson(LEDGER_SENT_FILE, {});
+    const lstates = ledgerStates();
     const hidden = readJson(CHUSHEN_HIDE_FILE, {});
     const rerun = readJson(CHUSHEN_RERUN_FILE, {});
     const dirs = chushenCaseDirs().slice(0, 200);
@@ -10378,7 +10405,7 @@ function deskResults(id, opts = {}) {
       const tone = chushenTone(r, c);
       const rv = reviews[d.caseNo];
       return { key: d.caseNo, title: d.caseNo, at: new Date(d.mtime).toISOString(), tone, level: r.结论级别 || '',
-        summary: `命中 ${c.命中} · 待核 ${c.待核} · 通过 ${c.通过}` + (sent[d.caseNo] ? ' · 已登记台账' : ''), counts: c, reviewed: rv ? rv.verdict : '' };
+        summary: `命中 ${c.命中} · 待核 ${c.待核} · 通过 ${c.通过}` + ledgerLabel(d.caseNo, sent, lstates), counts: c, reviewed: rv ? rv.verdict : '' };
     });
   }
   if (id === 'filler') {
