@@ -144,6 +144,8 @@ function Process-File($f) {
     $d = Parse $t
     if ($d['立案号']) { $tail = $d['立案号'].Substring([Math]::Max(0, $d['立案号'].Length - 4)) }
     $bad = Check $d
+    # 320：文件名是哪件，整包里的立案号就得是哪件（0764.txt 里装的是 0760，写错了行）
+    if (-not $bad -and $f.BaseName -match '^LA\d{10,}$' -and $d['立案号'] -ne $f.BaseName) { $bad = '文件名是尾号' + $f.BaseName.Substring($f.BaseName.Length - 4) + '，整包立案号是尾号' + $tail }
     if ($bad) { L ('尾号' + $tail + ' 整包不全或不对（' + $bad + '），挪进 有问题'); Move-To $f '有问题'; return }
     $got = $false
     try { $got = $writeLock.WaitOne(20000) } catch [Threading.AbandonedMutexException] { $got = $true }

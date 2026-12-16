@@ -577,8 +577,13 @@ const polHolder = (() => {
   return hi >= 0 ? String(row[hi] || "").replace(/^\d+[-－—]/, "") : "";
 })();
 const checked = kindInfo.checked || [];
+// 320：插件读到的立案号和本页的不一样 = 插件读的是别的案子（用户 12-16 15:43：0764 出了结论、台账没登，整包里的立案号是 0760，写进了 0760 那行）。
+// 插件这一包都不信（出险人/地点/类型都可能是那个案子的），立案号用本页的，并记进缺项——不登记，下轮缺项重采
+const ledgerAlien = ledger["立案号"] && caseNo && String(ledger["立案号"]).trim() !== String(caseNo).trim()
+  ? "立案号对不上（插件读到尾号" + String(ledger["立案号"]).trim().slice(-4) + "）" : "";
+if (ledgerAlien) { log("登记字段：" + ledgerAlien + "，插件这包不用"); ledger = {}; }
 const ledgerFields = {
-  立案号: pick(ledger["立案号"], caseNo),
+  立案号: pick(caseNo, ledger["立案号"]),
   出险人: pick(ledger["出险人"], claimant),
   出险地点: pick(ledger["出险地点"], getv("治疗医院"), getv("医院名称"), getv("出险地点")).replace(/[。．.，,；;、]+$/, ""),
   理赔类型: pick(ledger["理赔类型"], checked.length ? (checked.length === 1 && checked[0].includes("医疗") ? "医疗" : "非医疗") : ""),
@@ -586,7 +591,7 @@ const ledgerFields = {
   投保人: pick(holder && holder.姓名, polHolder),          // 插件在投保人页取；这里用本案保单的投保人（同一页面来源）
   业务员: pick(caseAgent, agent.name, ledger["业务员"]),   // 协办人 → 合同续期页业务员编码中文名 → 插件在初审页取的
 };
-const ledgerMissing = Object.keys(ledgerFields).filter((k) => !String(ledgerFields[k] || "").trim());
+const ledgerMissing = Object.keys(ledgerFields).filter((k) => !String(ledgerFields[k] || "").trim()).concat(ledgerAlien ? [ledgerAlien] : []);
 // 051：业务员还是空，记下两个页面上有哪些字段（只记字段名，值打码），给 Claude 看业务员到底在哪个字段
 if (ledgerMissing.includes("业务员")) {
   const mask = (v) => String(v || "").replace(/[\u4e00-\u9fa5]/g, "某").replace(/\d/g, "9").slice(0, 30);

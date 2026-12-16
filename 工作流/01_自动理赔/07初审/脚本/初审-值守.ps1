@@ -50,6 +50,8 @@ function Register-Ready {
                 if (-not (Test-Path -LiteralPath (Join-Path $Base "原始\案件-$no\对比结果.json"))) { return }   # 还没出结论的先不登
                 try { $lj = Get-Content -LiteralPath $_.FullName -Raw -Encoding UTF8 | ConvertFrom-Json } catch { return }
                 if (@($lj.missing).Count -gt 0) { return }
+                # 320：整包里的立案号必须就是这件（0764 那包装的是 0760，写进了 0760 那行、0764 没登）
+                if ([string]$lj.fields.'立案号' -ne $no) { Add-Content $LocalLog "$(Get-Date -Format s) 登记跳过 尾号$($no.Substring($no.Length - 4))：整包立案号是尾号$(([string]$lj.fields.'立案号') -replace '^.*(.{4})$', '$1')" -Encoding UTF8; return }
                 $lines = LedgerLines $no $lj.fields
                 New-Item -ItemType Directory -Force -Path $inbox | Out-Null
                 [IO.File]::WriteAllText((Join-Path $inbox "$no.txt"), ($lines -join "`r`n"), (New-Object System.Text.UTF8Encoding($false)))
@@ -159,7 +161,7 @@ try {
                 # 058：立案号不像样的（比如采集失败留下的「Ego-07-登记字段-.json」）跳过——空键会让重采计数存不下来，同一件每轮都重采
                 if ($no -notmatch '^LA\d{10,}$' -or $sentMap.ContainsKey($no) -or ($retry[$no] -ge 2) -or ($listTxt -notmatch [regex]::Escape($no))) { return }
                 try { $lj = Get-Content -LiteralPath $_.FullName -Raw -Encoding UTF8 | ConvertFrom-Json } catch { return }
-                if (@($lj.missing).Count -gt 0) { $no }
+                if (@($lj.missing).Count -gt 0 -or [string]$lj.fields.'立案号' -ne $no) { $no }   # 320：整包立案号不是这件的也重采
             } | Select-Object -First 3)
         foreach ($no in $redo) {
             $retry[$no] = 1 + [int]$retry[$no]
