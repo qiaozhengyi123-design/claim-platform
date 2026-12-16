@@ -1,0 +1,33 @@
+{
+  "任务号": "309-财务机器人换新代码",
+  "执行方": "DSH（桌面会话）",
+  "执行时间": "2026-12-16 10:44~11:07",
+  "结论": "**换新代码成功、20 分钟没断过**：确认 财务机器人.js 是 307 版（listenState、restartsLastHour 都在）；关掉旧 node PID **9440**（命令行对得上）后它的 lark-cli event consume **7360 自己退出了**（没单独关；event _bus 2532 没动）；手动运行计划任务「理赔-财务机器人」→ **新 node PID 12504（10:45:38 起）**、新 lark-cli event consume **PID 8388（10:45:39 起）**；状态文件有了 listen 字段（ok true、error 空、restartsLastHour 0）；**20 分钟 5 次检查：一直在线、listen.ok=true、restartsLastHour=0、无报错、平台 /api 一直「在线」**。",
+  "T1_关旧进程": {
+    "代码版本": "财务机器人.js mtime 12/16 10:03:04；`listenState` ✓、`restartsLastHour` ✓（307 版）",
+    "关掉的": "**node 财务机器人.js PID 9440**（命令行核对一致，08:17:01 起，已 Stop-Process）",
+    "lark 监听子进程": "旧 lark-cli event consume **7360 随 9440 退出（没单独关）**；**event _bus 2532 没动**（还在）"
+  },
+  "T2_新进程": {
+    "新 node": "**PID 12504**，启动 **2026-12-16 10:45:38**（计划任务手动运行一次拉起）",
+    "新 lark 监听": "**lark-cli event consume PID 8388**，启动 10:45:39；**1 个**",
+    "状态文件原文": "{\"at\":\"2026-12-16T02:45:39.264Z\",\"ok\":true,\"pid\":12504,\"queue\":0,\"busy\":false,\"listen\":{\"ok\":true,\"error\":\"\",\"at\":\"2026-12-16T02:45:39.264Z\",\"restartsLastHour\":0}}"
+  },
+  "T3_观察20分钟": {
+    "检查5次": [
+      "10:46:25 | at 02:46:09Z | ok true pid 12504 | listen.ok true | listen.error '' | restartsLastHour 0 | API 在线 | node 12504 + lark 8388",
+      "10:51:30 | at 02:51:09Z | ok true pid 12504 | listen.ok true | error '' | restarts 0 | API 在线 | node 12504 + lark 8388",
+      "10:56:35 | at 02:56:09Z | ok true pid 12504 | listen.ok true | error '' | restarts 0 | API 在线 | node 12504 + lark 8388",
+      "11:01:43 | at 03:01:39Z | ok true pid 12504 | listen.ok true | error '' | restarts 0 | API 在线 | node 12504 + lark 8388",
+      "11:06:50 | at 03:06:39Z | ok true pid 12504 | listen.ok true | error '' | restarts 0 | API 在线 | node 12504 + lark 8388"
+    ],
+    "结论": "**20 分钟内没断过、没报错、没重连（restartsLastHour 一直 0）；平台 /api/desk 里 finbot 一直「在线」**；listen.at 始终是 02:45:39Z（同一段监听没重来过）",
+    "注意": "没发飞书测试消息；没改配置；计划任务只手动运行了一次（不算改配置）"
+  },
+  "给主脑": [
+    "①旧 node 9440 已关（命令行对得上）；旧 lark event consume 7360 随它自己退出；event _bus 2532 没动",
+    "②新 node PID 12504（10:45:38）+ 新 lark event consume 8388（10:45:39）；状态 listen.ok=true、error 空、restartsLastHour=0",
+    "③20 分钟 5 次检查全部在线：心跳 at 一直新、listen.at 没变（没重连过）、平台 /api/desk finbot 「在线」"
+  ],
+  "红线": "只关了这个授权进程（9440；7360 自行退出）；没改配置、没发飞书；反馈不写 open_id/人名/全号/金额。"
+}
