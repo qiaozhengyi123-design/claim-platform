@@ -173,6 +173,11 @@ def run(only=None, limit=0):
             continue
         fixes = load(d / "单据类型更正.json", {}) or {}
         reviewed = any(str(k).endswith(tail) for k in reviews) or (d / "批注.json").is_file()
+        # 309：「批过没改」只在用户真看过这件的单据时才当答案——跳过的件（身故/空的/用户说不进自动初审）不算（DSH 308：0723 七页弱答案
+        # 其实是手术记录、耗材明细、血压图，用户批注原话是「不要进自动初审」，根本没逐页看类型）
+        skip_note = " ".join(str(v) for k, v in reviews.items() if str(k).endswith(tail))
+        if (d / "跳过.json").is_file() or re.search(r"不要进自动初审|不进自动初审|跳过", skip_note):
+            reviewed = False
         report["件数"] += 1
         new_pages, n = [], 0
         for p in old_pages:

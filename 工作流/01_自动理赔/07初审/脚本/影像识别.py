@@ -342,7 +342,7 @@ def doc_image_urls(bundle, host):
 def page_record(index, cat, lines, score, layout=None, qr=""):
     text = "\n".join(lines)
     kind, why = 单据规则.classify_why(text)
-    by_title = 单据规则.title_type((layout or {}).get("标题"))
+    by_title = 单据规则.title_type(list((layout or {}).get("标题") or []) + 单据规则.head_titles(lines))   # 309：标题区 = 版面标题 + 最上面几行
     if by_title == "发票" and 单据规则.looks_list_not_invoice(单据规则._flat(text)):
         by_title = ""   # 267：标题区认出「票据」，正文却是清单表头、没有票头（清单页眉印着医院收费处）→ 不按标题当发票
     odd_title = "" if by_title else next((x for x in (layout or {}).get("标题") or [] if 单据规则.looks_like_title(x)), "")
