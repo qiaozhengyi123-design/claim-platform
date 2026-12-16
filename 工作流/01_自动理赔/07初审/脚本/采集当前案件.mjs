@@ -98,6 +98,11 @@ let FORCE = process.env.EGO_SPACE_ID ? parseInt(process.env.EGO_SPACE_ID, 10) : 
 if (!FORCE) {
   try { FORCE = parseInt((await readFile("C:/Users/qzy/Desktop/智能体平台总工作区/保单层与理赔层信息对比/_ego_space.txt", "utf8")).trim(), 10) || 0; } catch (e) { FORCE = 0; }
 }
+// 329：记下的空间号可能过期（ego 重启后编号会变，DSH 325：文件里是 25、实际 07初审-自动 是 4）——不存在或是别人的专用空间就不认
+if (FORCE) {
+  const sp = (await listTaskSpaces()).find((s) => s.id === FORCE);
+  if (!sp || sp.ownership !== "agent" || ["autopay-zlqr", "fin-bot"].includes(String(sp.name || ""))) { log("记下的空间 " + FORCE + " 不可用，改按页签找"); FORCE = 0; }
+}
 const WANT_ENV = String(process.env.EGO_CASE_NO || "").trim();
 let WANT = WANT_ENV;
 let DETAIL_URL = "";
@@ -137,18 +142,10 @@ for (const s of spaces) {
 
 // 兜底：页签列表里没看到详情页时，用打开步骤给出的 detail_url 在同空间/专用空间里直接导航
 if (!detail && DETAIL_URL) {
+  // 329：兜底只用初审自己的「07初审-自动」空间（原来挑「第一个有页签的空间」，_ego_space.txt 过期时会挑到
+  // 自动付款的 autopay-zlqr / 内网查采集，把别人的页面导航走——DSH 325 碰到）
   let fallbackPage = null;
-  for (const s of await listTaskSpaces()) {
-    if (s.id === 0 || s.ownership !== "agent") continue;
-    let t = null;
-    try { t = await taskSpace(s.id); } catch { continue; }
-    let tabs = [];
-    try { tabs = await t.tabs(); } catch { continue; }
-    if (!tabs.length) continue;
-    try { fallbackPage = tabs[0].label ? t.page(tabs[0].label) : await t.adopt(tabs[0].page); } catch { fallbackPage = null; }
-    if (fallbackPage) { task = t; break; }
-  }
-  if (!fallbackPage) {
+  {
     try {
       task = await taskSpace("07初审-自动");
       const tabs = await task.tabs();

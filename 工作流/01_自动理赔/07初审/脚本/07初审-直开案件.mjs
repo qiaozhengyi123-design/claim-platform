@@ -13,19 +13,9 @@ const req = JSON.parse(await readFile(REQ, "utf8"));
 const CASE = String(req.case_no || "").trim();
 if (!CASE) { console.log("NO_CASE_NO"); process.exit(2); }
 
+// 329：只用初审自己的「07初审-自动」空间（原来挑「第一个有页签的空间」，DSH 325 挑到了「内网查采集」，没打开成）
 let page = null;
-for (const s of await listTaskSpaces()) {
-  if (s.id === 0 || s.ownership !== "agent") continue;
-  if (["autopay-zlqr", "fin-bot"].includes(String(s.name || ""))) continue; // 自动付款、财务机器人的专用空间，初审不碰
-  let t = null;
-  try { t = await taskSpace(s.id); } catch { continue; }
-  let tabs = [];
-  try { tabs = await t.tabs(); } catch { continue; }
-  if (!tabs.length) continue;
-  const pg = tabs[0].label ? t.page(tabs[0].label) : await t.adopt(tabs[0].page);
-  if (pg) { page = pg; break; }
-}
-if (!page) {
+{
   const t = await taskSpace("07初审-自动");
   const tabs = await t.tabs();
   page = tabs.length ? (tabs[0].label ? t.page(tabs[0].label) : await t.adopt(tabs[0].page)) : await t.newPage();
