@@ -321,7 +321,8 @@ def invoice_or_list(text, qr=""):
     抬头「收费票据」、或票据代码+票号都读到，就是发票，只有明细页（清单表头 + 一行行金额）例外。"""
     ni, nl, why = invoice_list_evidence(text, qr)
     s = _flat(text)
-    detail = "清单表头" in why and "一行行金额" in why
+    # 319：明细页也可能没「数量/规格」列（只有 项目编码/单价/金额），有项目编码也算（DSH 319：0759 门诊票据明细页被「票据代码+票号」带成发票）
+    detail = ("清单表头" in why or "项目编码" in why) and "一行行金额" in why
     if ("收费票据" in s or ("票据代码" in why and "票号" in why)) and not detail:
         return "发票", why + ["收费票据抬头" if "收费票据" in s else "票据代码+票号"]
     # 315：全电发票（「电子发票（普通发票）」+ 20 位发票号码 + 价税合计）也是固定票头（主脑看图：0709 单据-12、0718 单据-01），
@@ -333,7 +334,7 @@ def invoice_or_list(text, qr=""):
     if nl >= 2 and ni <= 1:
         return "费用清单", why
     if ni >= 2 and nl >= 2:
-        return ("费用清单" if "清单表头" in why and "一行行金额" in why else "发票"), why
+        return ("费用清单" if detail else "发票"), why
     return "", why
 
 
@@ -852,6 +853,7 @@ def selftest():
          and page_marker("第2页 共3页\n合计\n第2页/共3页") == "第2页/共3页"),
         ("315：Page 3 of 3 后面紧跟数字", page_marker("Page 3 of 3 11277.32") == "第3页/共3页"),
         ("315：页脚单独一行 1/2", page_marker("合计 2317.12\n2/2\n打印时间：2026-12-10") == "第2页/共2页" and page_marker("年龄 6 3/12岁") == ""),
+        ("319：票据明细页（项目编码+一行行金额、没数量列）不当发票", invoice_or_list("河南省\n票据号码：9999999999\n校验码：abc123\n项目编码 项目名称 单价 金额\n250300001 CT平扫 120.00 120.00 次\n250300002 CT平扫-薄层扫描 60.00 60.00 次\n非药品项目 胶片 15.00 30.00 张")[0] == "费用清单"),
         ("317：「票据号码：…」这种字段行不算标题", title_type(["河南省", "票据号码：9999999999", "门诊清单"]) == "费用清单"
          and title_type(["票据号码：9999999999"]) == ""),
         ("315：英文页码 Page 2 of 3", page_marker("医保病人住院费用清单 Page 2 of 3") == "第2页/共3页"),
