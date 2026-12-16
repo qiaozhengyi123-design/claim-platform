@@ -192,7 +192,24 @@ def invoice_full_res(engine, index, cat, data, rec, turned=None, other_text=""):
     """302：发票没读到总金额或票号 → 先拿这页别的那次认字结果（大图重认前的）抠，还没有就原图再认一遍，只补金额/票号/支付项，类型不动。
     DSH 301：0694 单据-04 第一次认字读到「(小写)·…」，换成大图重认的结果后那行没了，金额合计空。"""
     r0 = rec["识别"]
-    if r0.get("类型") != "发票" or (r0.get("金额合计") and r0.get("发票号码")):
+    parts = [r0.get(k) for k in ("统筹支付", "个人账户支付", "现金支付")]
+    # 305：自己核一遍——三项支付加起来比总金额还多，一定有数读错了（少了不算：可能还有大病保险、医疗救助这类别的支付），原图重认
+    bad_sum = r0.get("金额合计") and all(p is not None for p in parts) and sum(parts) - r0["金额合计"] > 0.05
+    if r0.get("类型") != "发票" or (r0.get("金额合计") and r0.get("发票号码") and not bad_sum):
+        return rec
+    if bad_sum:
+        try:
+            l2, _, _ = ocr_layout(engine, data, 4000, rotate=turned)
+            got = 单据规则.invoice_fields("\n".join(l2))
+            p2 = [got.get(k) for k in ("统筹支付", "个人账户支付", "现金支付")]
+            if got.get("金额合计") and all(p is not None for p in p2) and sum(p2) - got["金额合计"] <= 0.05:
+                for k in ("金额合计", "统筹支付", "个人账户支付", "现金支付"):
+                    r0[k] = got[k]
+                r0["补读"] = (r0.get("补读") or []) + ["原图重认：三项支付加起来超过总金额，原图读的对得上，换成原图的"]
+            else:
+                r0["金额自检"] = "统筹+个人账户+现金超过总金额，原图也一样，有数读错了，人工看"
+        except Exception:
+            pass
         return rec
     def fill(got, how):
         added = [k for k, v in got.items() if v not in (None, "", [], {}) and not r0.get(k)]

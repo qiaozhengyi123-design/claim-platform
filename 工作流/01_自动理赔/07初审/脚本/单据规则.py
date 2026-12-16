@@ -208,6 +208,32 @@ def looks_list_not_invoice(s):
     return any(k in s for k in LIST_MARKS) and not any(k in s for k in INVOICE_MARKS)
 
 
+def anchor_hits(s, words):
+    """305：认固定格式的单据靠「锚字」（票据代码、收款单位、预缴金额…）。OCR 常错一个字（预缴→预版、退费→提费），
+    原来是见一个错字补一条规则。改成一条通用规则：4 个字以上的锚字允许错 1 个字（同长度、只替换），3 个字以下的要一字不差。
+    每处字只算给一个锚字（「补缴金额」不会同时算成预缴、补缴两个）。返回对上的锚字。"""
+    used, got = set(), {}
+    free = lambda i, n: not any(k in used for k in range(i, i + n))
+    for exact in (True, False):   # 先一字不差的，再错 1 字的（「补缴金额」先给补缴，不被预缴抢走）
+        for w in words:
+            n = len(w)
+            if w in got or (not exact and n < 4):
+                continue
+            hit = None
+            for i in range(len(s) - n + 1):
+                if free(i, n) and (s[i:i + n] == w if exact else sum(a != b for a, b in zip(s[i:i + n], w)) <= 1):
+                    hit = i
+                    break
+            if hit is not None:
+                used.update(range(hit, hit + n))
+                got[w] = hit
+    return [w for w in words if w in got]
+
+
+INVOICE_ANCHORS = ("票据代码", "交款人", "收款单位", "校验码", "财政部监制", "开票日期")
+SETTLE_ANCHORS = ("预缴金额", "补缴金额", "退费金额", "医院负担", "超限价", "先行自付")
+
+
 def invoice_list_evidence(text, qr=""):
     """268：发票、清单各自「硬」的证据，按条数算，不看先后顺序。
     发票格式是固定的（票头：票据代码、票据号码、交款人、收款单位、校验码、财政监制；电子票据有二维码），
@@ -218,15 +244,13 @@ def invoice_list_evidence(text, qr=""):
     inv, lst = [], []
     if qr:
         inv.append("二维码")
-    for k in ("票据代码", "交款人", "收款单位", "校验码", "财政部监制", "开票日期"):
-        if k in s:
-            inv.append(k)
+    inv += anchor_hits(s, INVOICE_ANCHORS)   # 305：锚字统一允许 OCR 错 1 个字
     if re.search(r"(票据|发票)号码[:：]?\d{8,}", s) or re.search(r"(?<!\d)\d{20}(?!\d)", s):
         inv.append("票号")
     if len(invoice_amounts(s)) >= 3:
         inv.append("三个支付金额")   # 清单末页也常有，只算一条
-    # 302：OCR 常把「预缴」认成「预版」、「退费」认成「提费/追费」（DSH 301：0694 单据-01 只命中 2 个）——按「X缴/X费金额」放宽，加「超限价」「先行自付」
-    if sum(bool(re.search(p, s)) for p in (r"预.金额", r"补缴金额", r".费金额", r"医院负担", r"超限价", r"先行自付")) >= 3 and "清单" not in s:
+    # 301/302：住院收费票据的结算栏；305 起错字由 anchor_hits 统一兜（原来按 0694 的错字写死「预.金额」「.费金额」）
+    if len(anchor_hits(s, SETTLE_ANCHORS)) >= 3 and "清单" not in s:
         inv.append("住院票结算栏")   # 301：DSH 297/299——河南住院收费票据印预缴/补缴/退费/医院负担金额（0694 单据-01 认成清单）；清单写「预交/补交」
     if "数量" in s and ("单价" in s or "规格" in s) and ("项目" in s or "名称" in s):
         lst.append("清单表头")
@@ -768,6 +792,9 @@ def selftest():
         ("124：同一个大写金额出现两次照读", invoice_fields("合计(大写)\n备注\n叁佰元整\n叁佰元整").get("金额合计") == 300.0),
         ("252：没有大写标签、整页唯一一行大写金额照读（0693 标签没认到）", invoice_fields("收费票据\n叁佰元整").get("金额合计") == 300.0),
         ("301：住院票结算栏（预缴/补缴/退费/医院负担）算一条发票证据", "住院票结算栏" in invoice_list_evidence("预缴金额 100.00 补缴金额 0.00 退费金额 20.00 医院负担金额 0.00")[2]),
+        ("305：锚字错 1 个字也认（收款单位→收款单立、财政部监制→财政部监刮），3 字的要一字不差",
+         anchor_hits("收款单立某医院财政部监刮交欺人", INVOICE_ANCHORS) == ["收款单位", "财政部监制"]),
+        ("305：同一处字不重复算（只有「补缴金额」不算成预缴+补缴两个）", anchor_hits("补缴金额100.00", SETTLE_ANCHORS) == ["补缴金额"]),
         ("302：结算栏字认错（预版/提费）也算", "住院票结算栏" in invoice_list_evidence("预版金额 100.00 补缴金额 0.00 提费金额 20.00 医院负担 0.00 超限价自费 0.00 先行自付 1.00")[2]),
         ("303：总金额读不到、三项支付都在 → 金额推算", invoice_fields("住院收费票据\n医保统筹基金支付：700.00\n个人账户支付：0.00\n现金支付：300.00").get("金额推算") == 1000.0
          and "金额推算" not in invoice_fields("住院收费票据\n(小写)1000.00\n医保统筹基金支付：700.00\n个人账户支付：0.00\n现金支付：300.00")),
