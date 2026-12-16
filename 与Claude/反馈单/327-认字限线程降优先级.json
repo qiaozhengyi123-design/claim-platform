@@ -1,0 +1,24 @@
+{
+  "任务号": "327-认字限线程降优先级",
+  "执行方": "DSH（桌面会话）",
+  "执行时间": "2026-12-16 21:18~21:35",
+  "结论": "**自测通过、但两条限制都没真生效，得再修**：①**优先级没降下来**——`make_engine()` 之后进程 PriorityClass 还是 **Normal**（in-process GetPriorityClass=32，16384 才是 BELOW_NORMAL）；复现 327 的写法 `ctypes.windll.kernel32.SetPriorityClass(ctypes.windll.kernel32.GetCurrentProcess(), 0x4000)` **返回 0（失败）**（GetCurrentProcess 伪句柄没设 restype、按 32 位 int 传被截断），设对签名后返回 1、变 16384；而 ENGINE_NOTE 不管成没成功都写「低于正常」。②**线程=8 等于没限**——参数本身有效（实测同一张图：threads=1→1.0 核/单次 11.2 秒、threads=4→3.6 核/5.5 秒、threads=12→8.9 核/5.6 秒），但 16 逻辑核的一半=8 ≈ onnxruntime 默认（约 8 物理核）；实测 threads=8 平均 6.4 核/5.0 秒/张 vs 默认 6.6 核/4.7 秒/张，基本一样。认字自测 67/67 ✓；认一页 24.9 秒（点名 0759+0706 共 10 页 249 秒）vs 324 全库平均 20.3 秒/页，略慢 2 成不算明显；自动付款 327 之后没再出 exit 1（最近一次 21:25:15 正常）；值守 21:20 轮待跑 0 件，没抓到真实认图。",
+  "T1_自测": {
+    "影像识别.py --selftest": "**67/67 通过**",
+    "ENGINE_NOTE": "{'模型': '默认', '优先级': '低于正常', '线程': 8}（没有「限线程失败」；线程 8 = os.cpu_count() 16 // 2）",
+    "注意": "ENGINE_NOTE 里的「低于正常」是写死的——实际没设上（见 T2）"
+  },
+  "T2_看效果": {
+    "优先级_没生效": "①make_engine() 后新起 python：Get-Process PriorityClass=**Normal**、BasePriority=8；②in-process 用正确签名读 GetPriorityClass=**32（NORMAL）**；③复现 327 写法：SetPriorityClass(GetCurrentProcess(), 0x4000) **返回 0（失败，last_error=0）**；改用 `GetCurrentProcess.restype=c_void_p` + `SetPriorityClass.argtypes=[c_void_p, c_uint]` 后返回 1、GetPriorityClass=16384（BELOW_NORMAL）→ **修法：给 ctypes 声明签名，或传 ctypes.c_void_p(-1)；并检查返回值再写 ENGINE_NOTE**",
+    "线程_参数有效但值等于默认": "同一张图各跑 8~12 秒：**threads=1 → 1.0 核 / 单次 11.2 秒；threads=4 → 3.6 核 / 5.5 秒；threads=12 → 8.9 核 / 5.6 秒**；**threads=8 → 6.4 核 / 5.0 秒**；**默认（不传参数）→ 6.6 核 / 4.7 秒** → 8 线程跟默认几乎一样（onnxruntime 默认约用 8 个物理核）；16 逻辑核的一半=8 等于没降。**建议改 `os.cpu_count()//4`（=4 → 约 3.6 核）或按物理核数//2（8//2=4）**，或直接把默认调小到 4",
+    "认一页用时": "点名两件体检（`发票清单体检.py --only 0759,0706`，10 页）249 秒 = **24.9 秒/页**；324 全库单块（346 页 7014 秒）= 20.3 秒/页 → 略慢 ~2 成（样本只 10 页、还含其他步骤，不算明显变慢）；",
+    "自动付款": "327 落地（21:19）之后没再出 exit 1：自动付款记录最后出错还是 17:04（321 那批），17:54 / 18:14 两条都是 OK；记录 mtime 18:15:09（只记有付费/出错），资料确认-最近一次.json mtime **21:25:15** → 21:25 轮正常",
+    "值守认图": "21:20 轮「待跑 0 件」，之后没跑认图（待办没有新件、也没轮上老件重跑）→ 没抓到真实认图的优先级/CPU 峰值（用上面的实测代替）"
+  },
+  "给主脑": [
+    "①自测 67/67；ENGINE_NOTE={'模型':'默认','优先级':'低于正常','线程':8}（无「限线程失败」）",
+    "②**优先级没生效**：327 的 SetPriorityClass(GetCurrentProcess(), 0x4000) 返回 0（伪句柄被截断）；进程仍 Normal（GetPriorityClass=32）；要设 restype/argtypes（或 c_void_p(-1)）并检查返回值；ENGINE_NOTE 别写死「低于正常」",
+    "③**线程=8 等于默认**：threads=1→1 核/11.2s、4→3.6 核/5.5s、8→6.4 核/5.0s、默认→6.6 核/4.7s → 建议改 4（cpu_count()//4 或 物理核//2）；认一页 24.9 秒/页（vs 324 全库 20.3）不算变慢；自动付款 21:25 轮正常没再 exit 1"
+  ],
+  "红线": "只读本机；没改脚本（只做了实测）；反馈不写人名/全号/金额原值。"
+}
