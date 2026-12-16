@@ -1602,17 +1602,35 @@ def make_engine(model=None):
     model = (model if model is not None else os.environ.get("CLAIM_OCR_MODEL", "")).strip().lower()
     ENGINE_NOTE.clear()
     ENGINE_NOTE["模型"] = "默认"
+    # 327：认字别把电脑吃满（DSH 321：认图/全库体检占满 CPU 时，ego 浏览器页面卡死 15 秒 → 自动付款、初审采集 exit 1）——
+    # 认字进程降到「低于正常」优先级，线程数最多用一半的核（CLAIM_OCR_THREADS 可改）
+    try:
+        if os.name == "nt":
+            import ctypes
+            ctypes.windll.kernel32.SetPriorityClass(ctypes.windll.kernel32.GetCurrentProcess(), 0x00004000)   # BELOW_NORMAL
+        ENGINE_NOTE["优先级"] = "低于正常"
+    except Exception:
+        pass
+    threads = int(os.environ.get("CLAIM_OCR_THREADS") or max(1, (os.cpu_count() or 4) // 2))
+    base = {"EngineConfig.onnxruntime.intra_op_num_threads": threads, "EngineConfig.onnxruntime.inter_op_num_threads": 1}
     if model in ("v5", "v5server"):
         try:
             from rapidocr import ModelType, OCRVersion
             kind = ModelType.SERVER if model == "v5server" else ModelType.MOBILE
-            eng = RapidOCR(params={"Det.ocr_version": OCRVersion.PPOCRV5, "Rec.ocr_version": OCRVersion.PPOCRV5,
+            eng = RapidOCR(params={**base, "Det.ocr_version": OCRVersion.PPOCRV5, "Rec.ocr_version": OCRVersion.PPOCRV5,
                                    "Det.model_type": kind, "Rec.model_type": kind})
             ENGINE_NOTE["模型"] = "PP-OCRv5-" + ("server" if model == "v5server" else "mobile")
+            ENGINE_NOTE["线程"] = threads
             return eng
         except Exception as e:
             ENGINE_NOTE["退回默认"] = "%s: %s" % (type(e).__name__, str(e)[:200])
-    return RapidOCR()
+    try:
+        eng = RapidOCR(params=base)
+        ENGINE_NOTE["线程"] = threads
+        return eng
+    except Exception as e:
+        ENGINE_NOTE["限线程失败"] = "%s: %s" % (type(e).__name__, str(e)[:200])
+        return RapidOCR()
 
 
 ENGINE_NOTE = {}
