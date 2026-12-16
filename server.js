@@ -10061,11 +10061,15 @@ const FINBOT_STATE = path.join(DATA, '财务机器人状态.json');
 function finbotInfo() {
   const cfg = { enabled: true, ...readJson(FINBOT_CFG, {}) };
   const st = readJson(FINBOT_STATE, {});
-  const alive = st.ok && Date.now() - Date.parse(st.at || 0) < 120000;
+  // 307：活着 = 心跳 2 分钟内（带 pid）；监听在重连不算死。监听连续断 3 分钟以上才算收不到消息
+  const beat = Date.now() - Date.parse(st.at || 0) < 120000 && (st.pid || st.ok);
+  const lis = st.listen || {};
+  const deaf = lis.ok === false && Date.now() - Date.parse(lis.at || 0) > 180000;
+  const alive = !!beat && !deaf;
   const log = readJson(FINBOT_LOG, []);
   const day = new Date().toISOString().slice(0, 10);
   const todayN = log.filter((e) => String(e.at || '').slice(0, 10) === day && e.no).length;
-  return { cfg, alive, error: st.error || '', log, todayN };
+  return { cfg, alive, error: st.error || lis.error || '', restarts: lis.restartsLastHour || 0, log, todayN };
 }
 
 /* ---------------------------------------------------------------- 飞书机器人模块（2026-12-02）：成员、发消息、模板、同事查补件、出问题提醒 */
@@ -10127,9 +10131,12 @@ function bujianPendingFor(senderId) {
 const watchState = { botAlerted: false, payAlerted: false, csAlerted: false, listAlerted: false, startedAt: Date.now() };
 function watchTick() {
   const fb = finbotInfo();
-  if (fb.cfg.enabled !== false && !fb.alive && !watchState.botAlerted && Date.now() - watchState.startedAt > 3 * 60000) {
-    watchState.botAlerted = feishuToSelf('⚠️ 财务查询机器人掉线了（3 分钟没心跳）：同事发消息不会有回复。计划任务「理赔-财务机器人」每分钟会自动拉起，几分钟后还不恢复就看一下工作电脑。').ok;
-  } else if (fb.alive && watchState.botAlerted) { feishuToSelf('✅ 财务查询机器人恢复在线了。'); watchState.botAlerted = false; }
+  // 307：连续 3 分钟不在线才报（原来一次没心跳就报、30 秒后又报恢复，来回刷屏）；恢复要连续在线 3 分钟才报，免得一会儿掉一会儿好
+  if (fb.alive) { watchState.botDownSince = 0; watchState.botUpSince = watchState.botUpSince || Date.now(); }
+  else { watchState.botUpSince = 0; watchState.botDownSince = watchState.botDownSince || Date.now(); }
+  if (fb.cfg.enabled !== false && !fb.alive && !watchState.botAlerted && Date.now() - watchState.botDownSince > 3 * 60000 && Date.now() - watchState.startedAt > 3 * 60000) {
+    watchState.botAlerted = feishuToSelf('⚠️ 财务查询机器人连续 3 分钟不在线：同事发消息不会有回复。' + (fb.error ? '最后的报错：' + String(fb.error).slice(0, 80) + '。' : '') + '计划任务「理赔-财务机器人」会自动拉起，还不恢复就看一下工作电脑。').ok;
+  } else if (fb.alive && watchState.botAlerted && Date.now() - watchState.botUpSince > 3 * 60000) { feishuToSelf('✅ 财务查询机器人恢复在线了（已连续在线 3 分钟）。'); watchState.botAlerted = false; }
   const ap = autopayConfig();
   const last = Date.parse(autopayState.lastAt || 0) || 0;
   const silentMin = (Date.now() - Math.max(last, watchState.startedAt)) / 60000;

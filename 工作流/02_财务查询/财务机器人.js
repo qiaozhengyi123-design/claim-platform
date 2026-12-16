@@ -230,12 +230,28 @@ function listen() {
       drain(bin);
     }
   });
-  child.stderr.on("data", () => {});
-  child.on("close", (code) => { writeJson(STATE_FILE, { at: new Date().toISOString(), ok: false, error: "监听退出 code=" + code + "，5 秒后重连" }); setTimeout(listen, 5000); });
-  child.on("error", (e) => { writeJson(STATE_FILE, { at: new Date().toISOString(), ok: false, error: e.message }); });
+  let errTail = "";
+  child.stderr.on("data", (c) => { errTail = (errTail + c.toString()).slice(-300); });
+  listenState = { ok: true, since: new Date().toISOString(), restarts: listenState.restarts || [] };
+  heartbeat();
+  child.on("close", (code) => {
+    // 307：原来这里把整个状态写成 ok:false、不带 pid——①平台把「监听重连」当成「机器人死了」，立刻报掉线、30 秒后心跳又报恢复，来回刷；
+    // ②单实例判断要 ok:true，这时计划任务再拉起一个就不退出，两个都去 lark-cli 收消息，互相顶掉，越重连越多。
+    // 现在：心跳照写（带 pid），监听状态单独记在 listen 里，带 lark-cli 最后的报错和近一小时重连次数
+    const now = Date.now();
+    const restarts = (listenState.restarts || []).filter((t) => now - t < 3600000).concat(now);
+    listenState = { ok: false, error: "监听退出 code=" + code + (errTail ? "：" + errTail.replace(/\s+/g, " ").trim().slice(-160) : "") + "，5 秒后重连", at: new Date().toISOString(), restarts };
+    heartbeat();
+    setTimeout(listen, 5000);
+  });
+  child.on("error", (e) => { listenState = { ...listenState, ok: false, error: e.message, at: new Date().toISOString() }; heartbeat(); });
 }
 
-function heartbeat() { writeJson(STATE_FILE, { at: new Date().toISOString(), ok: true, pid: process.pid, queue: queue.length, busy }); }
+let listenState = { ok: false, restarts: [] };
+function heartbeat() {
+  writeJson(STATE_FILE, { at: new Date().toISOString(), ok: true, pid: process.pid, queue: queue.length, busy,
+    listen: { ok: listenState.ok, error: listenState.error || "", at: listenState.at || listenState.since || "", restartsLastHour: (listenState.restarts || []).length } });
+}
 
 // 平台停了：机器人发现后私聊提醒管理员（平台自己停了没法报，只能机器人报）；恢复了再说一声
 let platformDownSince = 0, platformAlerted = false;
@@ -283,10 +299,16 @@ if (process.argv.includes("--selftest")) {
 
 // 单实例：已经有一个在跑（心跳 90 秒内）就不再起
 const st = readJson(STATE_FILE, {});
-if (st.ok && st.pid && st.pid !== process.pid && Date.now() - Date.parse(st.at || 0) < 90000) {
+if (st.pid && st.pid !== process.pid && Date.now() - Date.parse(st.at || 0) < 90000) {   // 307：不看 ok，只看心跳和进程在不在
   try { process.kill(st.pid, 0); console.log("已经有一个财务机器人在跑，pid=" + st.pid); process.exit(0); } catch (e) { /* 那个进程已经没了 */ }
 }
 heartbeat();
 setInterval(heartbeat, 30000);
+// 307：代码更新了自己退出，计划任务几分钟内用新代码拉起（原来要手动杀进程才换新代码）；正在查询时不退
+const BORN = (() => { try { return fs.statSync(__filename).mtimeMs; } catch (e) { return 0; } })();
+setInterval(() => {
+  let m = BORN; try { m = fs.statSync(__filename).mtimeMs; } catch (e) { /* ignore */ }
+  if (m !== BORN && !busy && !queue.length) { writeJson(STATE_FILE, { at: new Date(0).toISOString(), ok: false, error: "代码更新，退出等计划任务用新代码拉起" }); process.exit(0); }
+}, 60000);
 setInterval(() => { watchPlatform().catch(() => {}); }, 60000);
 listen();
