@@ -83,7 +83,7 @@ def layout_of(txts, boxes, w, h):
     short = sum(1 for i in items if len(i[0]) <= 6)
     return {"标题": [i[0] for i in title[:3]], "竖排": round(vertical, 2),
             "表格度": round(short / len(items), 2) if len(items) >= 15 else 0.0, "金额列合计": money_column_sum(items),
-            "合计行": row_amounts(items, r"合\s*计|总\s*计|合计金额"), "小计行": row_amounts(items, r"小\s*计")}
+            "合计行": row_amounts(items, r"合\s*计|总\s*计|合计金额"), "小计行": row_amounts(items, r"小\s*计")}   # 315 试过用 TOTAL_LABEL：表头「费用总额：」右边读到别的数（0746），退回
 
 
 def row_amounts(items, label):
@@ -186,6 +186,22 @@ def hukou_full_res(engine, index, cat, data, rec, turned=None):
     except Exception:
         pass
     return rec
+
+
+def ink_ratio(data):
+    """315：纸面上墨迹（深色像素）占多少——空白纸 < 1%，有一页字/表格的一般 5% 以上。图读不了返回 0。"""
+    import cv2
+    import numpy as np
+    try:
+        img = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_GRAYSCALE)
+        h, w = img.shape[:2]
+        k = 1000 / max(h, w)
+        if k < 1:
+            img = cv2.resize(img, (int(w * k), int(h * k)), interpolation=cv2.INTER_AREA)
+        bw = cv2.adaptiveThreshold(img, 255, cv2.ADAPTIVE_THRESH_MEAN_C, cv2.THRESH_BINARY_INV, 25, 15)
+        return float((bw > 0).mean())
+    except Exception:
+        return 0.0
 
 
 def invoice_full_res(engine, index, cat, data, rec, turned=None, other_text=""):
@@ -345,7 +361,10 @@ def page_record(index, cat, lines, score, layout=None, qr=""):
     by_title = 单据规则.title_type(list((layout or {}).get("标题") or []) + 单据规则.head_titles(lines))   # 309：标题区 = 版面标题 + 最上面几行
     if by_title == "发票" and 单据规则.looks_list_not_invoice(单据规则._flat(text)):
         by_title = ""   # 267：标题区认出「票据」，正文却是清单表头、没有票头（清单页眉印着医院收费处）→ 不按标题当发票
-    odd_title = "" if by_title else next((x for x in (layout or {}).get("标题") or [] if 单据规则.looks_like_title(x)), "")
+    # 315：最上面几行里的陌生标题也算（主脑看图：0710「一次性介入耗材使用记录单」版面标题挑成了上一张纸露出来的「有效期…」，
+    # 陌生标题没认着，被正文「规格/数量」带成了清单）
+    odd_title = "" if by_title else next((x for x in list((layout or {}).get("标题") or []) + [t for t in 单据规则.head_titles(lines) if not re.search(r"\d", t)]
+                              if 单据规则.looks_like_title(x)), "")
     if by_title:
         kind, why = by_title, "标题"   # 069：有标题就按标题定（用户口径），正文关键词只在没标题时兜底
     elif odd_title and kind not in STRONG_OWN:
@@ -354,7 +373,14 @@ def page_record(index, cat, lines, score, layout=None, qr=""):
     # 只在 发票/清单/认不出 之间改，标题认出别的具体类型（出院记录、检查报告…）不动
     ni, nl, ev = 单据规则.invoice_list_evidence(text, qr)
     verdict, ev2 = 单据规则.invoice_or_list(text, qr)
-    if verdict and verdict != kind and kind in ("发票", "费用清单", "未识别", "空白页"):
+    money_n = len(re.findall(r"(?<![\d.])\d+\.\d{2}(?![\d.])", text))   # 日期「2026.10.22」不算
+    if by_title and by_title != "费用清单" and verdict == "费用清单" and "清单表头" in ev and \
+            any(单据规则.title_type([t]) == "费用清单" for t in list((layout or {}).get("标题") or []) + 单据规则.head_titles(lines)):
+        # 315：标题区同时有别的单据标题和清单标题（主脑看图：0753 单据-22 清单第2页上面压着一张出院证，露出「出院证」三个字），
+        # 正文又是清单（表头+清单证据）→ 按清单
+        kind, why = "费用清单", "标题区有清单标题、正文是清单（%s）" % "、".join(ev)
+    if verdict and verdict != kind and kind in ("发票", "费用清单", "未识别", "空白页") \
+            and not (why == "陌生标题" and verdict == "费用清单" and money_n < 10):   # 315：陌生标题的页没几个金额，别靠表头字改成清单
         kind, why = verdict, "发票清单证据（%s）" % "、".join(ev)
     elif kind == "住院病历" and not by_title and not re.search(r"主诉|现病史|病程|查房|入院诊断|出院诊断|体格检查", text) \
             and ((verdict == "费用清单" and "清单表头" in ev and len(re.findall(r"\d+\.\d{2}(?!\d)", text)) >= 10)
@@ -366,9 +392,16 @@ def page_record(index, cat, lines, score, layout=None, qr=""):
         # 296：用户批 0746「天津市医疗住院收费票据」认成医保结算单——天津的发票上印着「个人现金支付」「结算」，
         # 被结算单的正文规则抢了。抬头是收费票据、或票据代码+票号都在，标题又不是结算单 → 发票
         kind, why = "发票", "收费票据抬头压过结算字样（%s）" % "、".join(ev2)
+    if kind == "发票" and why.startswith("正文规则") and ni == 0 and not by_title:
+        # 315：一条发票证据都没有（没票头、没票号、没二维码），只是正文里有「发票」两个字（结算小票印「扫码获取电子发票」，主脑看图：0739 单据-07）→ 不当发票
+        kind, why = ("费用清单" if nl >= 1 else "未识别"), "正文只有「发票」字样、没有票头票号"
+    if kind == "费用清单" and not by_title and why.startswith("正文规则") and money_n < 2 and "疫苗" not in text \
+            and not re.search(单据规则.TOTAL_LABEL + r"|金额|单价|费", text):   # 整数金额的门诊清单（0749「金额 4 47 30 81」）有「金额」字
+        # 315：只凭「名称/规格/数量」表头字认成清单、页上却几乎没金额（耗材条码贴纸印着产品名称/规格型号/数量，主脑看图：0746 单据-18）→ 不当清单
+        kind, why = "未识别", "有表头字但没金额"
     rec = {"类型": kind, "票清证据": [ni, nl], "清单表头": "清单表头" in ev,
-           "清单标题": any(re.search(r"清单|费用明细|汇总单|明细单", ln) and len(ln) <= 16 for ln in lines[:6]), "清晰": bool(score >= CLEAR_SCORE and len(text) > 20),
-           "页码": 单据规则.page_marker(text), "有合计行": ("合计" in text or "总计" in text), "类型依据": why}
+           "清单标题": any(re.search(r"清单|费用明细|汇总单|明细单|费用[帐账]单", ln) and len(ln) <= 16 for ln in lines[:6]), "清晰": bool(score >= CLEAR_SCORE and len(text) > 20),
+           "页码": 单据规则.page_marker(text), "有合计行": bool(re.search(r"(?<!小)合\s*计|总\s*计|费用总额|(?<!结算)(?<!预交)(?<!预缴)总\s*金\s*额", text)), "类型依据": why}   # 315：「费用总额」也算（0694）；表头的「结算总金额」不算（0740 每页表头都印）
     rec["金额个数"] = len(re.findall(r"\d+\.\d{2}(?!\d)", text))
     if kind == "费用清单" and not rec.get("清单合计") and (layout or {}).get("合计行"):
         rec["清单合计"] = layout["合计行"]   # 287：按位置读到的合计（标签同一行右边）
@@ -411,6 +444,12 @@ def page_record(index, cat, lines, score, layout=None, qr=""):
         rec["出生证明文本"] = 单据规则.hanzi_only(text)   # 278：按「姓名：」抠名字常抠不到（0728 两页都 0 个），存汉字拿已知名字去找（本机私有，不进 git）
     elif "户主" in text and 单据规则.grandchild_on_hukou(text):
         rec["孙辈"] = True   # 102：户口本被保人页常没标题、认成未识别再接成户口本续页，原来就漏了孙辈标记（12-03 批注 0543/0547 孙子辈却判通过）
+    if kind == "费用清单" and 单据规则.sheet_serial(text):
+        rec["纸号"] = 单据规则.sheet_serial(text)   # 315：一份清单几页连号（0746 天津清单右上角连号）
+    if kind in ("费用清单", "支付凭证", "医保结算单", "发票"):
+        rec["指纹"] = 单据规则.doc_fingerprint(text)[:12]   # 315：认重拍用（同合计还得同日期/同门诊号）
+    if kind == "支付凭证" and 单据规则.trade_id(text):
+        rec["交易单号"] = 单据规则.trade_id(text)
     if 单据规则.rabies(text):
         rec["狂犬"] = True   # 065：打狂犬疫苗/免疫球蛋白 = 猫抓狗咬 = 意外
     if layout:
@@ -580,7 +619,8 @@ def doc_page(engine, index, cat, data):
         pass
     rec = page_record(index, cat, lines, score, lay)
     first_text = "\n".join(lines)
-    if rec["识别"].get("类型") in ("未识别", "空白页") and len(lines) < 60:
+    if rec["识别"].get("类型") in ("未识别", "空白页") and len(lines) < 60 and not rec["识别"].get("陌生标题"):
+        # 315：有陌生标题的页（标题读得清清楚楚，只是不在标题表里，如「陪护证明」）不再大图重认——重认会被日期之类的数带成清单（0751 单据-07）
         # 254/256：认不出类型、字又不多的页（心电图打印页小字多）：用大一号的图把四个方向都认一遍，能认出类型、字不比现在少就用
         #（0688 单据-32：竖排分支已转了方向、但 1024 缩图把「心电图」小字丢了；DSH 256 全分辨率转 90° 能认成检查报告）
         best = None
@@ -596,6 +636,10 @@ def doc_page(engine, index, cat, data):
             flipped = flipped and best[5] == turned   # 换了方向，原来的「倒置纠正」就不算了
             _, rec, lines, score, lay, turned = best
             rec["识别"]["类型依据"] = "大图重认（%s）" % rec["识别"].get("类型依据", "")
+    if rec["识别"].get("类型") == "空白页" and ink_ratio(data) >= 0.03:
+        # 315：字读不出来不等于空白（主脑看图：0701 单据-05 是拍糊了的清单第 2 页，被标成「空白页」，清晰度那条就漏了）——
+        # 纸上墨迹多的按「看不清」算：未识别 + 不清晰，交给清晰度规则和人
+        rec["识别"].update({"类型": "未识别", "类型依据": "有内容但读不出字（拍糊/太小）", "清晰": False, "看不清": True})
     rec = hukou_full_res(engine, index, cat, data, rec, turned)
     rec = list_full_res(engine, index, cat, data, rec, turned)
     rec = invoice_full_res(engine, index, cat, data, rec, turned, first_text if first_text != "\n".join(lines) else "")
@@ -747,11 +791,11 @@ def link_continuations(pages):
       自己认不出（未识别）；自己认的和上一份一样；自己只认成笼统的「住院病历」而上一份是住院类单据；
       印着第 2 页及以后；上一份是病案首页且这页表格很多。
     072 批注对照教训：自己认出了别的具体类型（检查报告、医嘱单等）就别硬接；有陌生标题的页也不接。"""
-    last = None
+    last, prev_total = None, False
     for p in pages:
         r = p.get("识别")
         if not isinstance(r, dict) or not r:
-            last = None   # 下载/识别失败的页隔开，不跨过去接
+            last, prev_total = None, False   # 下载/识别失败的页隔开，不跨过去接
             continue
         cat = p.get("类别", "")
         own = r.get("类型") or "未识别"
@@ -766,6 +810,9 @@ def link_continuations(pages):
         #（DSH 280：0738 五张一页的门诊清单没印页码，被接成了一份，五张发票只对上一张）
         if own == "费用清单" and (r.get("清单表头") or r.get("清单标题")) and not later_page:
             other_doc = True   # 287：页头印着「门诊清单」这类标题的也是新一张（0738 单据-07/10 表头没「数量」，还是被接成续页）
+        if own in ("费用清单", "未识别") and prev_total and last and last[1] == "费用清单" and not later_page:
+            other_doc = True   # 315：上一页已经印了合计（一份到头了），这页又没印「第2页」 → 是另一张（主脑看图：0714 三张门诊帐单各带合计被接成一份；
+            # 0739 清单末页后面的结算小票被接成清单续页）。合计页传在前面的同一份（0740），下面 300 按同标题再并回去
         if r.get("类型来源") != "标题" and not r.get("陌生标题") and last and last[0] == cat and p.get("序号") == last[2] + 1 and not other_doc \
                 and own not in STRONG_OWN and not marker.startswith("第1页") and not (inv_ev >= 2 and last[1] == "费用清单") \
                 and last[1] != "发票" \
@@ -784,6 +831,7 @@ def link_continuations(pages):
                 r["类型来源"] = "续页（接第 %s 张图%s）" % (last[3], "，" + marker if marker else "")
                 r["续页"] = True
                 r["续页接"] = last[3]
+        prev_total = bool(r.get("有合计行"))
         kind = r.get("类型") or "未识别"
         if kind not in ("未识别", "空白页"):
             cont = bool(r.get("续页") and last)
@@ -805,6 +853,16 @@ def link_continuations(pages):
             b["续页"] = True
             b["续页接"] = a.get("续页接") or prev.get("序号")
             b["类型来源"] = "续页（同标题、没页码、只有一页带合计，接第 %s 张图）" % b["续页接"]
+    # 315：清单纸上印着连号的流水编号（0746 天津住院费用清单右上角编号连号，只有最后一页印「第5页/共5页」，
+    # 前四页各带标题被拆成了四份，用户批 07 应是 1-4）——紧挨着的两页清单纸号正好差 1 → 后一页接前一页
+    for prev, p in zip(pages, pages[1:]):
+        a, b = prev.get("识别"), p.get("识别")
+        if not (isinstance(a, dict) and isinstance(b, dict)) or a.get("类型") != "费用清单" or b.get("类型") != "费用清单" or b.get("续页"):
+            continue
+        if a.get("纸号") and b.get("纸号") and b["纸号"] == a["纸号"] + 1 and p.get("序号") == (prev.get("序号") or 0) + 1:
+            b["续页"] = True
+            b["续页接"] = a.get("续页接") or prev.get("序号")
+            b["类型来源"] = "续页（纸上流水号连号，接第 %s 张图）" % b["续页接"]
     # 281：页序传乱（第2、3页排在第1页前面）的：认不出的页印着「第k页/共N页」，前后 3 张以内有同类别、「第1页/共N页」的那份，就接到那份上
     for i, p in enumerate(pages):
         r = p.get("识别")
@@ -931,9 +989,23 @@ def content_key(text, kind, rec=None):
         m = re.search(r"[A-Z]\d{9}", flat)
         return ("出生证明|" + m.group(0)) if m else ""
     if kind == "费用清单":
+        # 315：只按「页码+合计」认重拍会把金额碰巧一样的几次看病当成一张（0694 五张门诊清单都是 21 元）——还得日期/门诊号这些也一样；
+        # 没读到日期号码就不认（宁可不删）
         totals = rec.get("清单合计") or []
         marker = str(rec.get("页码") or "")
-        return ("费用清单|%s|%s" % (marker, ",".join("%.2f" % float(x) for x in sorted(totals)))) if totals else ""
+        fp = rec.get("指纹") or []
+        # 一份清单每页表头都印着同样的日期/住院号/预交金，合计也可能印在表头——页上最大的几个金额（金额候选）也得一样才算同一页
+        #（0720 两页页码读成一样、表头总额一样，差点把第2页当重复删了）
+        cand = ",".join("%.2f" % x for x in sorted(float(v) for v in rec.get("金额候选") or [])[-3:])
+        if totals and fp and cand:
+            return "费用清单|%s|%s|%s|%s" % (marker, ",".join("%.2f" % float(x) for x in sorted(totals)), cand, ",".join(fp))
+        # 315：没印合计的那页（多页清单的第1页）重拍了也要认（主脑看图：0727 第1、2页各拍两遍，第2页认出重复、第1页没认）——
+        # 印着页码、页上最大的 3 个金额和日期/住院号都一样才算
+        if marker and fp and cand.count(",") >= 2:
+            return "费用清单|%s|候选%s|%s" % (marker, cand, ",".join(fp))
+        return ""
+    if kind == "支付凭证" and rec.get("交易单号"):
+        return "支付凭证|" + rec["交易单号"]   # 315：同一笔付款截了几张图（主脑看图：0609）
     # 246：用户担心户口本被认成身份证（认字看不到版面）——只认分类器判成「身份证」的；
     # 再加一道：页上有户口本才有的栏目（户主、户号、籍贯、婚姻、文化程度、服务处所…）就不当身份证，宁可不删
     if kind == "身份证" and not any(w in flat for w in _HUKOU_ONLY):
@@ -968,6 +1040,7 @@ def find_duplicates(manifest, pages):
         if p.get("图片") in by_name and not by_name[p["图片"]].get("清晰分"):
             score[p["图片"]] = clear_score(p.get("可信度"), 0)
     groups = {}
+    fps = {p.get("图片"): (p.get("识别") or {}).get("指纹") or [] for p in pages if isinstance(p, dict)}
     for p in pages:   # ② 同号发票
         r = p.get("识别") or {}
         no = str(r.get("发票号码") or "").strip()
@@ -989,8 +1062,33 @@ def find_duplicates(manifest, pages):
             if a not in groups or b not in groups or len(na) != len(nb) or sum(x != y for x, y in zip(na, nb)) != 1:
                 continue
             amt_a, amt_b = groups[a][0][1], groups[b][0][1]
-            if amt_a and amt_b and abs(float(amt_a) - float(amt_b)) <= 0.01:
+            # 315：连号的几张票金额一样很常见（0712 狂犬疫苗五针，票号 …241/…242/…261 各 126 元），差一位不一定是认错——
+            # 还得两张票上的日期对得上才并（读不到日期就不并，宁可不删）
+            da = {x for x in fps.get(groups[a][0][0], []) if x.isdigit()}
+            db = {x for x in fps.get(groups[b][0][0], []) if x.isdigit()}
+            if amt_a and amt_b and abs(float(amt_a) - float(amt_b)) <= 0.01 and da and db and (da == db):
                 groups[a] += [(n, amt, "同一张发票（票号差一位、金额一样，尾号%s）" % na[-4:]) for n, amt, _ in groups.pop(b)]
+    # 315：票号没读到的那张（拍斜/反光）——金额一样、票上的日期和住院号/流水号也一模一样，就是同一张
+    #（主脑看图：0700 同一张住院票拍了三遍、0746 天津住院票拍了两遍，没读到票号的那张没删）。读到的票号不一样的不并（0712 疫苗连号票）
+    same = {}
+    for p in pages:
+        r = p.get("识别") or {}
+        fp = r.get("指纹") or []
+        if r.get("类型") != "发票" or not r.get("金额合计") or p.get("图片") in done or p.get("图片") not in by_name:
+            continue
+        if not (any(x.isdigit() for x in fp) and any(not x.isdigit() for x in fp)):
+            continue   # 要有日期、也要有住院号/流水号这类号码
+        same.setdefault("%.2f|%s" % (float(r["金额合计"]), ",".join(fp)), []).append((p["图片"], str(r.get("发票号码") or "").strip()))
+    page_group = {x[0]: k for k, g in groups.items() for x in g}
+    for key, items in same.items():
+        # 读到的票号已经在同一组里（267 差一位并过的，0700 两张票号差一位）也算一个号
+        gks = {page_group.get(n) or ("发票|" + no) for n, no in items if no}
+        if len(items) < 2 or len(gks) > 1:
+            continue
+        gk = gks.pop() if gks else "同票|" + key
+        g = groups.setdefault(gk, [])
+        have = {x[0] for x in g}
+        g += [(n, None, "同一张发票（金额、日期、住院号/流水号都一样，票号没读全）") for n, _ in items if n not in have]
     for m in manifest:   # ③ 内容一样
         key = m.get("内容键")
         if key and m["图片"] not in done:
@@ -1145,6 +1243,24 @@ def _same_title_demo():
     return two[1]["识别"].get("续页") is True and two[1]["识别"].get("续页接") == 2 and not any(p["识别"].get("续页") for p in five)
 
 
+def _two_totals_demo():
+    ps = [{"序号": i, "类别": "事件1-费用类", "识别": {"类型": t, "有合计行": True, "类型来源": "正文", "金额个数": 6}}
+          for i, t in ((4, "费用清单"), (5, "费用清单"), (6, "未识别"))]
+    link_continuations(ps)
+    return not ps[1]["识别"].get("续页") and not ps[2]["识别"].get("续页")
+
+
+def _grid_page():
+    import cv2
+    import numpy as np
+    p = np.full((1000, 700, 3), 250, np.uint8)
+    for y in range(60, 950, 22):
+        cv2.line(p, (40, y), (660, y), (60, 60, 60), 1)
+        cv2.putText(p, "xx 12.50 3 37.50", (50, y + 16), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (40, 40, 40), 1)
+    p = cv2.GaussianBlur(p, (9, 9), 0)
+    return cv2.imencode(".jpg", p)[1].tobytes()
+
+
 def _invoice_redo_demo():
     """302：发票缩图没读到总金额 → 原图重认补上；类型不动。"""
     global ocr_layout, upside_down
@@ -1186,6 +1302,9 @@ def selftest():
         ("263/264：户口本登记卡页缩图没读出号码 → 原图重认（单据、身份证明两条路都走）", _hukou_redo_demo()),
         ("292：清单页没读到合计 → 原图重认补金额候选", _list_redo_demo()),
         ("302：发票没读到总金额 → 原图重认补上（0694 单据-04）", _invoice_redo_demo()),
+        ("315：前一页清单有合计、这页自己也有合计 → 不接成续页（0714 三张门诊帐单）", _two_totals_demo()),
+        ("315：墨迹量——白纸很少、满页表格很多", ink_ratio(__import__("cv2").imencode(".jpg", __import__("numpy").full((800, 600, 3), 250, __import__("numpy").uint8))[1].tobytes()) < 0.01
+         and ink_ratio(_grid_page()) >= 0.03),
         ("300：同标题、没页码、只有一页带合计的相邻两页清单并成一份（0740）；每页都带合计的不并（0738）", _same_title_demo()),
         ("300：表头字读丢、只剩住院号/床号 + 16 个金额 → 也是费用清单",
          page_record(7, "事件1-费用类", ['天津市医疗', '住院号 ZY00123', '床号 12', '医师 某某', '药品1 1.00 2.00', '药品2 2.00 4.00', '药品3 3.00 6.00', '药品4 4.00 8.00', '药品5 5.00 10.00', '药品6 6.00 12.00', '药品7 7.00 14.00', '药品8 8.00 16.00'], 0.95, {"标题": []})["识别"]["类型"] == "费用清单"),
@@ -1261,8 +1380,16 @@ def selftest():
          and page_record(3, "事件1-费用类", ["国家编码 项目名称 规格 单价 数量", "第2页/共2页", "统筹基金支付 800.00", "个人账户支付 100.00", "现金支付 334.56"], .95)["识别"]["类型"] == "费用清单"),
         ("267 同一张发票两次票号差一位、金额一样 → 删一张；金额不一样不删", [d["图片"] for d in find_duplicates(
             [{"图片": "单据-0%d.jpg" % i, "md5": str(i), "url": "u%d" % i, "清晰分": sc} for i, sc in ((2, .95), (5, .9))],
-            [{"图片": "单据-02.jpg", "识别": {"类型": "发票", "发票号码": "0012345678", "金额合计": 1234.5}},
-             {"图片": "单据-05.jpg", "识别": {"类型": "发票", "发票号码": "0012345673", "金额合计": 1234.5}}])] == ["单据-05.jpg"]
+            [{"图片": "单据-02.jpg", "识别": {"类型": "发票", "发票号码": "0012345678", "金额合计": 1234.5, "指纹": ["20261120"]}},
+             {"图片": "单据-05.jpg", "识别": {"类型": "发票", "发票号码": "0012345673", "金额合计": 1234.5, "指纹": ["20261120"]}}])] == ["单据-05.jpg"]
+         # 315：一张没读到票号、金额日期住院号都一样 → 同一张（0700）
+         and [d["图片"] for d in find_duplicates([{"图片": "单据-01.jpg", "md5": "a", "清晰分": .95}, {"图片": "单据-03.jpg", "md5": "b", "清晰分": .9}],
+            [{"图片": "单据-01.jpg", "识别": {"类型": "发票", "发票号码": "0001234567", "金额合计": 5809.42, "指纹": ["20261123", "住院:9900000001"]}},
+             {"图片": "单据-03.jpg", "识别": {"类型": "发票", "金额合计": 5809.42, "指纹": ["20261123", "住院:9900000001"]}}])] == ["单据-03.jpg"]
+         # 315：连号、金额一样、日期不一样 → 是几张票（0712 疫苗五针各 126）
+         and find_duplicates([{"图片": "单据-02.jpg", "md5": "a"}, {"图片": "单据-05.jpg", "md5": "b"}],
+            [{"图片": "单据-02.jpg", "识别": {"类型": "发票", "发票号码": "0001230041", "金额合计": 126.0, "指纹": ["20261117"]}},
+             {"图片": "单据-05.jpg", "识别": {"类型": "发票", "发票号码": "0001230061", "金额合计": 126.0, "指纹": ["20261213"]}}]) == []
          and find_duplicates([{"图片": "单据-02.jpg", "md5": "a"}, {"图片": "单据-05.jpg", "md5": "b"}],
             [{"图片": "单据-02.jpg", "识别": {"类型": "发票", "发票号码": "0012345678", "金额合计": 1234.5}},
              {"图片": "单据-05.jpg", "识别": {"类型": "发票", "发票号码": "0012345673", "金额合计": 99.0}}]) == []),

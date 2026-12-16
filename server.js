@@ -9600,11 +9600,36 @@ function labelImages(images) {
   const mk = (im) => /第(\d+)页\D*共(\d+)页/.exec(String((im._rec || {}).页码 || ''));
   for (let i = 0; i + 1 < docs.length; i++) {
     const a = docs[i], b = docs[i + 1];
-    const ma = a.map(mk), mb = b.map(mk);
-    if (ma.every(Boolean) && mb.every(Boolean) && ma[0][2] === mb[0][2] && [...ma, ...mb].every((m) => m[2] === ma[0][2])
-        && new Set([...ma, ...mb].map((m) => m[1])).size === ma.length + mb.length && images.indexOf(b[0]) === images.indexOf(a[a.length - 1]) + 1) {
-      docs.splice(i, 2, [...a, ...b].sort((x, y) => Number(mk(x)[1]) - Number(mk(y)[1])));
+    // 315：有的页没读到页码（页脚没拍进）也能并——两份里读到的页码都是同一个「共N页」、页号不重复、两份加起来不超过 N 页
+    //（主脑看图：0751 第1页单独一份、[末页(没页码) + 第2页] 一份，原来并不上，第1页标成 ?）
+    const ma = a.map(mk).filter(Boolean), mb = b.map(mk).filter(Boolean);
+    const all = [...ma, ...mb];
+    if (ma.length && mb.length && all.every((m) => m[2] === all[0][2]) && new Set(all.map((m) => m[1])).size === all.length
+        && a.length + b.length <= Number(all[0][2]) && images.indexOf(b[0]) === images.indexOf(a[a.length - 1]) + 1) {
+      const merged = [...a, ...b];
+      const pos = (x) => (mk(x) ? Number(mk(x)[1]) : 99);   // 没页码的排后面（标号时再补空号）
+      docs.splice(i, 2, merged.sort((x, y) => pos(x) - pos(y)));
       i--;
+    }
+  }
+  // 315：一份印了「共N页」的清单正好缺一页，紧挨着它有一页没读到页码的清单（页码没拍进/拍糊），就是缺的那页，并进来放到缺的位置
+  // （主脑看图：0706 第3页带「总金额」但页脚没拍进，传在最前，被标 1-1，第1、2页标成 1-2、1-3）。缺的是最后一页时，这页得有合计行。
+  for (let i = 0; i < docs.length; i++) {
+    const d = docs[i], ms = d.map(mk);
+    if (!ms.every(Boolean) || !ms.every((m) => m[2] === ms[0][2])) continue;
+    const n = Number(ms[0][2]), have = new Set(ms.map((m) => Number(m[1])));
+    if (have.size !== d.length || d.length !== n - 1) continue;
+    let miss = 1; while (have.has(miss)) miss++;
+    for (const j of [i - 1, i + 1]) {
+      const o = docs[j];
+      if (!o || o.length !== 1 || /第\d+页/.test(String((o[0]._rec || {}).页码 || ''))) continue;
+      const adj = j < i ? images.indexOf(o[0]) + 1 === images.indexOf(d[0]) : images.indexOf(d[d.length - 1]) + 1 === images.indexOf(o[0]);
+      if (!adj || (miss === n && !(o[0]._rec || {}).有合计行)) continue;
+      const merged = [...d];
+      merged.splice(miss - 1, 0, o[0]);
+      docs.splice(Math.min(i, j), 2, merged);
+      i = Math.min(i, j);
+      break;
     }
   }
   // 296：没印页码的多页清单按上传顺序排，传反了编号就反（用户批 0740：合计页标成 1-1）——只有一页带「合计」的，它排最后
@@ -9649,13 +9674,25 @@ function labelImages(images) {
     const cur = hit ? nameOf(hit) : (invs.length === 1 ? '1' : (totals.length && invs.some((v) => v.amt) ? '?' : (invs.length ? '?' : '')));
     // 249：多页清单按页上印的页码标（用户批 0688：第1页、第3页在、缺第2页 → 标 1-1、1-3，看得出缺 1-2）；只有 1 页或没印页码的按顺序往下数
     const used = (perKey[cur] = perKey[cur] || new Set());
+    // 315：先给印了页码的页编号，没读到页码的页再补空着的号——带合计的补最大的空号（合计在最后一页）
+    //（主脑看图：0751 第1页、第3页(页脚没拍进、带总金额)、第2页 这么传的，原来按先后标成 1、2、3，第3页成了 2-2）
+    const mkOf = (im) => /第(\d+)页\D*共(\d+)页/.exec(String((im._rec || {}).页码 || ''));
+    const total = Math.max(0, ...doc.map((im) => { const m = mkOf(im); return m ? Number(m[2]) : 0; }));
+    const ks = new Map();
     for (const im of doc) {
-      const mk = /第(\d+)页\D*共(\d+)页/.exec(String((im._rec || {}).页码 || ''));
-      let k = mk && Number(mk[2]) >= 2 && !used.has(Number(mk[1])) ? Number(mk[1]) : 0;
-      if (!k) { k = 1; while (used.has(k)) k++; }
-      used.add(k);
-      im.label = cur ? '费用清单' + cur + '-' + k : '费用清单' + k;
+      const mk = mkOf(im);
+      if (mk && Number(mk[2]) >= 2 && !used.has(Number(mk[1]))) { ks.set(im, Number(mk[1])); used.add(Number(mk[1])); }
     }
+    const unmarked = doc.filter((im) => !ks.has(im));
+    const totPages = unmarked.filter((im) => (im._rec || {}).有合计行);
+    for (const im of doc) {
+      if (ks.has(im)) continue;
+      let k = 0;
+      if (totPages.length === 1 && totPages[0] === im && total) { for (let j = total; j >= 1; j--) if (!used.has(j)) { k = j; break; } }
+      if (!k) { k = 1; while (used.has(k)) k++; }
+      ks.set(im, k); used.add(k);
+    }
+    for (const im of doc) im.label = cur ? '费用清单' + cur + '-' + ks.get(im) : '费用清单' + ks.get(im);
   }
   return images;
 }
