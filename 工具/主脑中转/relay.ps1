@@ -67,6 +67,26 @@ try {
         if ($why -ne [string]$s.lastFail) { L ('叫醒主脑没成（' + $wait + ' 分钟后再试）：' + $o) }
         @{ seen = $s.seen; firedAt = [string]$s.firedAt; retryAt = (Get-Date).AddMinutes($wait).AddSeconds(-10).ToString('s'); lastFail = $why } | ConvertTo-Json | Set-Content $st -Encoding UTF8
     }
+    # 313：主脑要从别的（私有）仓库拿文件——放 fetch.txt（第一行 仓库地址，第二行 桌面上的目录名）→ 这里 clone 或 pull 到 桌面\目录名，
+    #      主脑再用设备桥从桌面读（桌面是连着的目录）；内容 DELETE 目录名 → 删掉那个目录。结果写 fetch-status.txt
+    $fetch = Join-Path $PSScriptRoot 'fetch.txt'
+    if (Test-Path $fetch) {
+        $fl = @(Get-Content $fetch -Encoding UTF8 | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+        $fs = Join-Path $PSScriptRoot 'fetch-status.txt'
+        try {
+            if ($fl[0] -match '^DELETE\s+([\w\-]+)$') {
+                $d = Join-Path 'C:\Users\Administrator\Desktop' $Matches[1]
+                if (Test-Path $d) { Remove-Item $d -Recurse -Force }
+                Set-Content $fs ('DELETED ' + $d + ' ' + (Get-Date -Format s)) -Encoding UTF8
+            } elseif ($fl.Count -ge 2 -and $fl[0] -match '^https://github\.com/[\w\-]+/[\w\-\.]+$' -and $fl[1] -match '^[\w\-]+$') {
+                $d = Join-Path 'C:\Users\Administrator\Desktop' $fl[1]
+                if (Test-Path (Join-Path $d '.git')) { $o = (& $git -C $d pull -q 2>&1 | Out-String).Trim() } else { $o = (& $git clone -q $fl[0] $d 2>&1 | Out-String).Trim() }
+                $h = (& $git -C $d rev-parse --short HEAD 2>&1 | Out-String).Trim()
+                Set-Content $fs ('code=' + $LASTEXITCODE + ' head=' + $h + ' at=' + (Get-Date -Format s) + ' ' + $o) -Encoding UTF8
+            } else { Set-Content $fs ('BAD fetch.txt ' + (Get-Date -Format s)) -Encoding UTF8 }
+        } catch { Set-Content $fs ('ERR ' + $_.Exception.Message) -Encoding UTF8 }
+        Remove-Item $fetch -Force
+    }
     $dirty = G status --porcelain
     if (Test-Path $marker) {
         Start-Sleep -Seconds 3   # 等主脑最后几个文件落盘
