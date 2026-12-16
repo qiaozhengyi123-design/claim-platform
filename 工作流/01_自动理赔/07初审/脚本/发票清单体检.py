@@ -94,10 +94,32 @@ def list_docs(pages):
     i = 0
     while i + 1 < len(docs):
         a, b = docs[i], docs[i + 1]
-        ms = [mk(p) for p in a + b]
-        if all(ms) and len({m.group(2) for m in ms}) == 1 and len({m.group(1) for m in ms}) == len(ms) and pages.index(b[0]) == pages.index(a[-1]) + 1:
-            docs[i:i + 2] = [sorted(a + b, key=lambda p: int(mk(p).group(1)))]
+        # 315：没读到页码的页也能并（同 server.js）——读到的页码同属一个「共N页」、页号不重复、两份加起来不超过 N 页
+        ma, mb = [m for m in map(mk, a) if m], [m for m in map(mk, b) if m]
+        ms = ma + mb
+        if ma and mb and len({m.group(2) for m in ms}) == 1 and len({m.group(1) for m in ms}) == len(ms) \
+                and len(a) + len(b) <= int(ms[0].group(2)) and pages.index(b[0]) == pages.index(a[-1]) + 1:
+            docs[i:i + 2] = [sorted(a + b, key=lambda p: int(mk(p).group(1)) if mk(p) else 99)]
             continue
+        i += 1
+    # 315：一份印了「共N页」正好缺一页，紧挨着一页没读到页码的单页清单 → 就是缺的那页（同 server.js；0706 末页页脚没拍进）
+    i = 0
+    while i < len(docs):
+        d = docs[i]
+        ms = [mk(p) for p in d]
+        if all(ms) and len({m.group(2) for m in ms}) == 1 and len({m.group(1) for m in ms}) == len(d) == int(ms[0].group(2)) - 1:
+            n = int(ms[0].group(2))
+            miss = next(k for k in range(1, n + 1) if str(k) not in {m.group(1) for m in ms})
+            for j in (i - 1, i + 1):
+                if not 0 <= j < len(docs) or len(docs[j]) != 1 or re.search(r"第\d+页", str((docs[j][0].get("识别") or {}).get("页码") or "")):
+                    continue
+                o = docs[j][0]
+                adj = pages.index(o) + 1 == pages.index(d[0]) if j < i else pages.index(d[-1]) + 1 == pages.index(o)
+                if not adj or (miss == n and not (o.get("识别") or {}).get("有合计行")):
+                    continue
+                docs[min(i, j):min(i, j) + 2] = [d[:miss - 1] + [o] + d[miss - 1:]]
+                i = min(i, j)
+                break
         i += 1
     return docs
 
@@ -275,6 +297,13 @@ def selftest():
                       {"图片": "l1", "识别": {"类型": "费用清单", "清单合计": [50.0]}},
                       {"图片": "l2", "识别": {"类型": "费用清单", "清单合计": [7.0], "金额候选": [100.0, 50.0, 30.0]}}])
     checks = [
+        ("315：同 server.js——没页码带合计的末页并进缺一页的那份（0706）；第1页单独、[末页+第2页]并成一份（0751）",
+         [x["图片"] for x in list_docs([{"图片": "a", "识别": {"类型": "费用清单", "有合计行": True, "清单合计": [9.0]}},
+                                     {"图片": "b", "识别": {"类型": "费用清单", "页码": "第1页/共3页"}},
+                                     {"图片": "c", "识别": {"类型": "费用清单", "页码": "第2页/共3页", "续页": True}}])[0]] == ["b", "c", "a"]
+         and [x["图片"] for x in list_docs([{"图片": "b", "识别": {"类型": "费用清单", "页码": "第1页/共3页"}},
+                                         {"图片": "a", "识别": {"类型": "费用清单", "有合计行": True}},
+                                         {"图片": "c", "识别": {"类型": "费用清单", "页码": "第2页/共3页"}}])[0]] == ["b", "c", "a"]),
         ("类型归四类", [bucket(x) for x in ("发票", "费用清单1-2", "医保结算单", "出院小结", "门诊收费票据")] == ["发票", "费用清单", "医保结算单", "其他", "发票"]),
         ("清单两页接成一份、合计对上两张发票的和", m[0] == (["单据-03.jpg", "单据-04.jpg"], "对上连着 2 张发票的和（发票1~2）")),
         ("对不上的列出来", m[1] == (["单据-05.jpg"], "合计对不上任何发票")),
