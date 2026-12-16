@@ -31,6 +31,41 @@ function LedgerLines($no, $f) {
     return @('CLAIM_ASSISTANT_V1') + @($vals.Keys | ForEach-Object { "$_=" + ([string]$vals[$_] -replace '\s', '') })
 }
 
+# 314：登记台账不再等一整轮跑完——用户 12-16「平台里案子都给结论了，清单上没登记」（DSH 310：一轮要把 5 件新案 + 认图版本变了要重跑的
+# 老件全跑完，才在最后统一交给填表；今天规则改了好几次、一轮跑很久，powershell 中途崩了就一件都不登）。
+# 现在每分钟（不管这一轮跑没跑完）扫一遍：近 3 天的件，7 项齐了、对比结果出了（有结论了）、还没登记过 → 交给填表程序。只有这一处往收件夹写。
+function Register-Ready {
+    if (-not $register) { return @() }
+    $rl = Join-Path $env:TEMP 'chushen-ledger.lock'
+    if ((Test-Path $rl) -and ((Get-Date) - (Get-Item $rl).LastWriteTime).TotalMinutes -lt 5) { return @() }
+    Set-Content $rl (Get-Date -Format o)
+    $out = @()
+    try {
+        $sm = @{}
+        try { (Get-Content $Sent -Raw -Encoding UTF8 | ConvertFrom-Json).PSObject.Properties | ForEach-Object { $sm[$_.Name] = $_.Value } } catch {}
+        Get-ChildItem -Path (Join-Path $Base '原始') -Filter 'Ego-07-登记字段-*.json' -Recurse -ErrorAction SilentlyContinue |
+            Where-Object { $_.LastWriteTime -ge (Get-Date).Date.AddDays(-2) } | ForEach-Object {
+                $no = $_.BaseName -replace '^Ego-07-登记字段-', ''
+                if ($no -notmatch '^LA\d{10,}$' -or $sm.ContainsKey($no)) { return }
+                if (-not (Test-Path -LiteralPath (Join-Path $Base "原始\案件-$no\对比结果.json"))) { return }   # 还没出结论的先不登
+                try { $lj = Get-Content -LiteralPath $_.FullName -Raw -Encoding UTF8 | ConvertFrom-Json } catch { return }
+                if (@($lj.missing).Count -gt 0) { return }
+                $lines = LedgerLines $no $lj.fields
+                New-Item -ItemType Directory -Force -Path $inbox | Out-Null
+                [IO.File]::WriteAllText((Join-Path $inbox "$no.txt"), ($lines -join "`r`n"), (New-Object System.Text.UTF8Encoding($false)))
+                $sm[$no] = (Get-Date -Format s)
+                $out += $no
+            }
+        if ($out.Count) {
+            $sm | ConvertTo-Json | Set-Content $Sent -Encoding UTF8
+            Add-Content $LocalLog "$(Get-Date -Format s) 交给填表程序 $($out.Count) 件：$((($out | ForEach-Object { $_.Substring($_.Length - 4) }) -join '、'))" -Encoding UTF8
+        }
+    } catch { Add-Content $LocalLog "$(Get-Date -Format s) 登记台账出错：$($_.Exception.Message)" -Encoding UTF8 }
+    finally { Remove-Item $rl -ErrorAction SilentlyContinue }
+    return $out
+}
+$null = Register-Ready
+
 # 064：计划任务每分钟叫一次。没人点「立即跑一轮」（平台放的标记）、离上次开跑又不到间隔，就直接退出
 $Flag = Join-Path $Root '数据\立即跑一轮-初审.flag'
 $Stamp = Join-Path $Root '数据\自动初审-上次开跑.txt'
@@ -104,14 +139,7 @@ try {
                     try { $lj = Get-Content -LiteralPath $lf -Raw -Encoding UTF8 | ConvertFrom-Json } catch {}
                 }
                 if (@($lj.missing).Count -gt 0) { $item.ledger = '采集漏了 ' + (@($lj.missing) -join '、') + '（重采一次还缺），没登记' }
-                else {
-                    $f = $lj.fields
-                    $lines = LedgerLines $no $f
-                    New-Item -ItemType Directory -Force -Path $inbox | Out-Null
-                    [IO.File]::WriteAllText((Join-Path $inbox "$no.txt"), ($lines -join "`r`n"), (New-Object System.Text.UTF8Encoding($false)))
-                    $sentMap[$no] = (Get-Date -Format s)
-                    $item.ledger = '已交给填表程序'
-                }
+                else { $item.ledger = '待登记' }   # 314：统一由 Register-Ready 交给填表程序（下面马上跑一次）
             }
         }
         $done += $item
@@ -141,23 +169,10 @@ try {
         $retry.Remove('')
         $retry | ConvertTo-Json | Set-Content $RetryFile -Encoding UTF8
     }
-    # 051：今天跑过但当时没登记的件（比如当时缺业务员、后来手动重采补齐了），7 项齐了也补交给填表程序
-    if ($register) {
-        Get-ChildItem -Path (Join-Path $Base '原始') -Filter 'Ego-07-登记字段-*.json' -Recurse -ErrorAction SilentlyContinue |
-            Where-Object { $_.LastWriteTime -ge (Get-Date).Date.AddDays(-2) } | ForEach-Object {   # 055：今天 → 近 3 天
-                $no = $_.BaseName -replace '^Ego-07-登记字段-', ''
-                if ($no -notmatch '^LA\d{10,}$' -or $sentMap.ContainsKey($no)) { return }
-                try { $lj = Get-Content -LiteralPath $_.FullName -Raw -Encoding UTF8 | ConvertFrom-Json } catch { return }
-                if (@($lj.missing).Count -gt 0) { return }
-                $f = $lj.fields
-                $lines = LedgerLines $no $f
-                New-Item -ItemType Directory -Force -Path $inbox | Out-Null
-                [IO.File]::WriteAllText((Join-Path $inbox "$no.txt"), ($lines -join "`r`n"), (New-Object System.Text.UTF8Encoding($false)))
-                $sentMap[$no] = (Get-Date -Format s)
-                $done += [ordered]@{ case_no = $no; ok = $true; ledger = '补登：已交给填表程序' }
-            }
-    }
-    $sentMap | ConvertTo-Json | Set-Content $Sent -Encoding UTF8
+    # 051 的补登并进 Register-Ready（314）：这一轮新跑完的、早先缺项后来补齐的，都在这里交
+    $reg = @(Register-Ready)
+    foreach ($it in $done) { if ($reg -contains [string]$it.case_no) { $it.ledger = '已交给填表程序' } }
+    $done += @($reg | Where-Object { -not (@($done | ForEach-Object { [string]$_.case_no }) -contains $_) } | ForEach-Object { [ordered]@{ case_no = $_; ok = $true; ledger = '补登：已交给填表程序' } })
     $tail = (($out -split "`r?`n") | Where-Object { $_.Trim() } | Select-Object -Last 1)
     $body = @{ at = $started; ok = $true; result = "$tail"; cases = $done } | ConvertTo-Json -Compress -Depth 4
     try {
