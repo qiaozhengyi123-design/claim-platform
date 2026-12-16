@@ -1,0 +1,12 @@
+{
+  "任务号": "330",
+  "下发方": "Claude",
+  "执行方": "DSH",
+  "优先级": "328 之后，顺手",
+  "目标": "按 327 实测修：设优先级时声明 ctypes 签名、看返回值和 GetPriorityClass 再记 ENGINE_NOTE（设不上就记「没设上」）；线程默认改成 逻辑核/4（16 核→4）。",
+  "步骤": [
+    {"编号": "T1", "名称": "验", "做法": "影像识别.py --selftest（67/67）；新起 python：import 影像识别 as m; m.make_engine(); print(m.ENGINE_NOTE) 应是 优先级=低于正常、线程=4；同进程 Get-Process 看 PriorityClass=BelowNormal。", "产出": "ENGINE_NOTE + PriorityClass"},
+    {"编号": "T2", "名称": "看真实一轮", "做法": "下一次值守真认图时（或点名 2 件 --only）看认字 python 的 PriorityClass、CPU 占用（应 ~4 核以内）、同时段自动付款正常否、每页用时。", "产出": "实测"},
+    {"编号": "T3", "名称": "写结果并推", "做法": "写 与Claude\\反馈单\\330-认字优先级修正.json；commit + push。", "产出": "反馈单 330"}
+  ]
+}

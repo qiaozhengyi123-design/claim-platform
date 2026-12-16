@@ -1604,14 +1604,20 @@ def make_engine(model=None):
     ENGINE_NOTE["模型"] = "默认"
     # 327：认字别把电脑吃满（DSH 321：认图/全库体检占满 CPU 时，ego 浏览器页面卡死 15 秒 → 自动付款、初审采集 exit 1）——
     # 认字进程降到「低于正常」优先级，线程数最多用一半的核（CLAIM_OCR_THREADS 可改）
+    # 330：DSH 327 实测——不声明签名时 GetCurrentProcess 的伪句柄被截断、设优先级返回 0 没生效；一半的核（16 逻辑核→8）≈ onnxruntime 默认，等于没限。
+    # 改：声明签名、看返回值再记；线程默认 = 逻辑核 / 4（16 核→4：实测 3.6 核、单张 5.5 秒 vs 不限 6.6 核、4.7 秒）
     try:
         if os.name == "nt":
             import ctypes
-            ctypes.windll.kernel32.SetPriorityClass(ctypes.windll.kernel32.GetCurrentProcess(), 0x00004000)   # BELOW_NORMAL
-        ENGINE_NOTE["优先级"] = "低于正常"
-    except Exception:
-        pass
-    threads = int(os.environ.get("CLAIM_OCR_THREADS") or max(1, (os.cpu_count() or 4) // 2))
+            k32 = ctypes.windll.kernel32
+            k32.GetCurrentProcess.restype = ctypes.c_void_p
+            k32.SetPriorityClass.argtypes = [ctypes.c_void_p, ctypes.c_uint]
+            k32.GetPriorityClass.argtypes = [ctypes.c_void_p]
+            ok = k32.SetPriorityClass(k32.GetCurrentProcess(), 0x00004000)   # BELOW_NORMAL
+            ENGINE_NOTE["优先级"] = "低于正常" if ok and k32.GetPriorityClass(k32.GetCurrentProcess()) == 0x00004000 else "没设上"
+    except Exception as e:
+        ENGINE_NOTE["优先级"] = "没设上：%s" % type(e).__name__
+    threads = int(os.environ.get("CLAIM_OCR_THREADS") or max(1, (os.cpu_count() or 4) // 4))
     base = {"EngineConfig.onnxruntime.intra_op_num_threads": threads, "EngineConfig.onnxruntime.inter_op_num_threads": 1}
     if model in ("v5", "v5server"):
         try:
