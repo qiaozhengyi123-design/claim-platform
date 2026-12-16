@@ -401,7 +401,9 @@ def looks_like_title(line):
 def title_type(titles):
     """标题区的几行字 → 类型；认不出返回空串。只看标题，不看正文。
     315：标题中间夹的括号注一律去掉再对（主脑看图：0677「疾病（住院）证明」对不上「疾病证明」）。"""
-    titles = list(titles or []) + [re.sub(r"[（(][^）)]{1,8}[）)]", "", x or "") for x in (titles or [])]
+    # 317：「票据号码：9999…」「校验码：…」这种「字段名：值」的行不是标题（DSH 317：0759 门诊清单页上这行带「票据」把整页认成了发票）
+    titles = [x for x in (titles or []) if not re.search(r"[:：]\s*[\w\-*]{2,}", str(x or ""))]
+    titles = titles + [re.sub(r"[（(][^）)]{1,8}[）)]", "", x or "") for x in titles]
     for line in titles or []:
         t = _flat(line)
         for kind, keys in TITLE_RULES:
@@ -850,6 +852,8 @@ def selftest():
          and page_marker("第2页 共3页\n合计\n第2页/共3页") == "第2页/共3页"),
         ("315：Page 3 of 3 后面紧跟数字", page_marker("Page 3 of 3 11277.32") == "第3页/共3页"),
         ("315：页脚单独一行 1/2", page_marker("合计 2317.12\n2/2\n打印时间：2026-12-10") == "第2页/共2页" and page_marker("年龄 6 3/12岁") == ""),
+        ("317：「票据号码：…」这种字段行不算标题", title_type(["河南省", "票据号码：9999999999", "门诊清单"]) == "费用清单"
+         and title_type(["票据号码：9999999999"]) == ""),
         ("315：英文页码 Page 2 of 3", page_marker("医保病人住院费用清单 Page 2 of 3") == "第2页/共3页"),
         ("315：标题夹括号注（疾病（住院）证明）", title_type(["某医院", "疾病（住院）证明"]) == "诊断证明"),
         ("315：费用总额下一格是整数", list_totals("门诊结算清单\n费用总额\n21\n项目 规格 价格 数量") == [21.0]),
