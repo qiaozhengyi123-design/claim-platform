@@ -9379,14 +9379,14 @@ function fillerWatch() {
   } else if (!stuck.length) fillerState.stuckAlerted = '';
 }
 function chushenHandleReport(body) {
-  const cases = Array.isArray(body.cases) ? body.cases.map((c) => ({ case_no: String(c.case_no || ''), ok: !!c.ok, ledger: String(c.ledger || ''), gone: !!c.gone })) : [];
+  const cases = Array.isArray(body.cases) ? body.cases.map((c) => ({ case_no: String(c.case_no || ''), ok: !!c.ok, ledger: String(c.ledger || ''), gone: !!c.gone, rerun: !!c.rerun })) : [];
   const entry = { at: String(body.at || nowIso()), ok: body.ok !== false, result: String(body.result || '').slice(0, 300), cases };
   const log = readJson(CHUSHEN_LOG_FILE, []);
   log.push(entry);
   writeJson(CHUSHEN_LOG_FILE, log.slice(-500));
   // 058：后台重采/补登不算「跑完 N 件」，只有新跑的件或有漏项才发飞书（昨晚每 10 分钟发一次就是因为把重采也算进去了）
   const gone = cases.filter((c) => c.gone).length;   // 066：已不在待办的不算失败，也不算「跑完」
-  const fresh = cases.filter((c) => !c.gone && !/^缺项重采|^补登/.test(c.ledger));
+  const fresh = cases.filter((c) => !c.gone && !c.rerun && !/^缺项重采|^补登/.test(c.ledger));   // 322：认图代码改了重跑的老件也不算
   const backfill = cases.filter((c) => /^补登/.test(c.ledger)).length;
   const failed = fresh.filter((c) => !c.ok).length;
   const missed = fresh.filter((c) => /采集漏了|没取到/.test(c.ledger));
@@ -10187,7 +10187,9 @@ function watchTick() {
     watchState.payAlerted = feishuToSelf('⚠️ 自动付款 20 分钟没报结果：计划任务 claims-autopay-watch 可能没在跑（电脑锁屏/休眠也会停）。没付的件会在恢复后接着付。').ok;
   } else if (watchState.payAlerted && watchState.payUpSince && Date.now() - watchState.payUpSince > 15 * 60000) { feishuToSelf('✅ 自动付款恢复了（已连续正常 15 分钟）。'); watchState.payAlerted = false; }
   const cl = readJson(CHUSHEN_LOG_FILE, []);
-  const csLast = Math.max(Date.parse((cl[cl.length - 1] || {}).at || 0) || 0, watchState.startedAt);
+  // 322：一轮在跑、每跑完一件都会更新进度文件——进度在动就不算「没报结果」（原来只看一轮跑完的报告，一轮跑久了就误报 40 分钟没结果，随后又报「恢复」）
+  let progM = 0; try { progM = fs.statSync(path.join(CHUSHEN_BASE, '自动初审-进度.json')).mtimeMs; } catch (e) { /* 没有 */ }
+  const csLast = Math.max(Date.parse((cl[cl.length - 1] || {}).at || 0) || 0, progM, watchState.startedAt);
   const csSilent = (Date.now() - csLast) / 60000;
   if (chushenConfig().enabled && csSilent > 40 && !watchState.csAlerted) {
     watchState.csAlerted = feishuToSelf('⚠️ 自动初审 40 分钟没报结果：计划任务 claims-chushen-watch 可能没在跑，或卡在某一件上（电脑锁屏/休眠也会停）。').ok;
@@ -10195,7 +10197,11 @@ function watchTick() {
   // 117：值守在跑、07 列表却超过 60 分钟没刷出新的（ego lite 浏览器挂了/内网掉登录），白天提醒一次，恢复了再说一声。只发乔正一
   const listAge = chushenListAgeMin();
   const hr = new Date().getHours();
-  if (chushenConfig().enabled && csSilent <= 40 && listAge > CHUSHEN_LIST_STALE_MIN && hr >= 8 && hr < 21 && !watchState.listAlerted &&
+  // 322：列表只在每轮开头刷。一轮跑得久（认图代码改了、老件重跑）列表自然旧——只有「列表之后又开过一轮、还是没刷出新列表」才是真刷不出来
+  let roundAt = 0; try { roundAt = fs.statSync(path.join(DATA, '自动初审-上次开跑.txt')).mtimeMs; } catch (e) { /* 没有 */ }
+  const listM = listAge === null ? 0 : Date.now() - listAge * 60000;
+  const refreshFailed = roundAt - listM > 5 * 60000 && Date.now() - roundAt > 5 * 60000;
+  if (chushenConfig().enabled && csSilent <= 40 && listAge > CHUSHEN_LIST_STALE_MIN && refreshFailed && hr >= 8 && hr < 21 && !watchState.listAlerted &&
       Date.now() - watchState.startedAt > 15 * 60000) {
     watchState.listAlerted = notifyQiaoOnly(`⚠️ 自动初审的 07 列表已经 ${Math.round(listAge / 60 * 10) / 10} 小时没刷新：值守每轮都在跑，但刷不出列表、一直用旧清单，新案不会初审。多半是 ego lite 浏览器挂了或内网掉了登录，请打开 ego lite（需要的话重新登录内网），之后下一轮会自动接着跑。`).ok;
   } else if (listAge !== null && listAge <= CHUSHEN_LIST_STALE_MIN && watchState.listAlerted) { notifyQiaoOnly('✅ 07 列表又能刷新了，自动初审接着跑。'); watchState.listAlerted = false; }

@@ -512,7 +512,9 @@ try {
             }
             if ($stale.Count) {
                 Say ('老版本认图、还在待办的 ' + $stale.Count + ' 件排在后面重跑')
-                $room = if ($MaxCases -gt 0) { [Math]::Max(0, $MaxCases - $targets.Count) } else { $stale.Count }
+                # 322：老件重跑一轮最多 1 件、有新案的轮次不排——重跑一件要整件进内网重采重认，排满一轮会跑一个多小时，
+                # 列表刷不了、新案等着、和自动付款抢 ego（用户 12-16 下午：40 分钟没结果/列表 1.9 小时没刷新/付款 exit 1 轮番报）
+                $room = if ($targets.Count -gt 0) { 0 } else { 1 }
                 foreach ($s in @($stale | Select-Object -First $room)) {
                     [IO.File]::WriteAllText((Join-Path (Join-Path $Base ('原始\案件-' + $s)) '重跑版本.json'), (@{ ver = $ver; at = (Get-Date).ToString('s') } | ConvertTo-Json), (New-Object System.Text.UTF8Encoding($false)))
                     $targets += $s

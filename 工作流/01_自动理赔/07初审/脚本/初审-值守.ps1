@@ -128,6 +128,9 @@ try {
     foreach ($r in $cases) {
         $no = [string]$r.case_no
         $item = [ordered]@{ case_no = $no; ok = [bool]$r.ok; ledger = ''; gone = [bool]$r.gone }
+        # 322：这一轮是「认图代码改了、老件重跑」的（不是新案）——平台发飞书时不算进「跑完 N 件」
+        $rv = Join-Path $Base "原始\案件-$no\重跑版本.json"
+        $item.rerun = [bool]((Test-Path -LiteralPath $rv) -and ((Get-Item -LiteralPath $rv).LastWriteTime -ge ([datetime]::Parse($started)).AddMinutes(-1)))
         if ($r.gone) { $item.ledger = '已不在待办（可能已办走），跳过' }
         if ($r.ok -and $register) {
             $lf = Join-Path $Base ("原始\案件-$no\Ego-07-登记字段-$no.json")
