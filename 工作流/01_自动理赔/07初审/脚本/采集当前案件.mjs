@@ -186,6 +186,12 @@ const getv = (label, nth = 0) => {
   return hits[nth] ? (hits[nth].values[0] || "") : "";
 };
 const caseNo = getv("立案号");
+// 331：页上的立案号必须就是要采的这件（DSH 328：采集跑到了自动付款空间的页上，立案号空、7 项全缺，一键只报「采集失败 got=」）——
+// 不是就明说退出，不往下采、不落盘
+if (!caseNo || (WANT && caseNo.trim() !== WANT)) {
+  console.log("CASE_MISMATCH want=" + (WANT ? WANT.slice(-4) : "?") + " page=" + (caseNo ? caseNo.trim().slice(-4) : "空") + " url=" + String(detail.url()).slice(0, 120));
+  process.exit(8);
+}
 const tables = await detail.evaluate(TABLE_FN);
 const buttons = await detail.evaluate(() => {
   const t = (e) => ((e.innerText || e.textContent || "") + "").replace(/\s+/g, " ").trim();

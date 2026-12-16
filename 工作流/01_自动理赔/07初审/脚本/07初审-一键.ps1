@@ -297,7 +297,7 @@ function Do-Case([string]$no) {
             $o2 = Ego $CapMjs
             $rec.steps += [ordered]@{ step = 'capture'; code = $o2.code; out = $o2.text }
             $got = [regex]::Match($o2.text, 'CASE=(\S+)').Groups[1].Value
-            if ($o2.code -ne 0 -or $got -ne $no) { Say ('采集失败 exit=' + $o2.code + ' got=' + $got); $rec.ok = $false; return $rec }
+            if ($o2.code -ne 0 -or $got -ne $no) { $why = (($o2.text -split "`n") | Where-Object { $_ -match 'CASE_MISMATCH|NO_CURRENT_DETAIL_PAGE|登记字段 \d/7' } | Select-Object -Last 2) -join ' | '; Say ('采集失败 exit=' + $o2.code + ' got=' + $got + ' ' + $why); $rec.ok = $false; return $rec }   # 331：带上采集自己说的原因
             Say '采集 OK（4 个 JSON）'
             # 277：用户批 0737/0723「身故理赔不需要你处理，再有打开以后什么都没得案子或者明确理赔类型是身故的，就跳过」——
             # 采集完看理赔类型：勾了身故、或者理赔类型和保单险种都是空的（页面什么都没有），后面认图、对比、内网改动都不做
