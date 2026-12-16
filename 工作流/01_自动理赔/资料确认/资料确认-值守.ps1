@@ -31,14 +31,17 @@ try {
     $code = "globalThis.EGO_ARGS={mode:'pay',max:'all',space:'autopay-zlqr'};await import('file:///$js')"
     $out = & ego-browser nodejs -e $code 2>&1 | Out-String
     $exit = $LASTEXITCODE
-    $last = (($out -split "`r?`n") | Where-Object { $_.Trim() } | Select-Object -Last 1)
+    $nonEmpty = @(($out -split "`r?`n") | Where-Object { $_.Trim() })
+    $last = ($nonEmpty | Select-Object -Last 1)
+    # 321：出错时最后一行常只有「ego's nodejs process exited with code 1」，把最后 8 行一起报上去才看得出错在哪
+    $detail = if ($exit -ne 0) { (($nonEmpty | Select-Object -Last 8) -join ' | ') } else { '' }
     $paid = @()
     $stuck = @()
     try {
         $rep = Get-Content $Report -Raw -Encoding UTF8 | ConvertFrom-Json
         if ([datetime]$rep.at -ge ([datetime]$started).AddSeconds(-5)) { if ($rep.paid) { $paid = @($rep.paid) }; if ($rep.stuck) { $stuck = @($rep.stuck) } }
     } catch {}
-    $body = @{ at = $started; ok = ($exit -eq 0); result = "$last"; paid = $paid; stuck = $stuck; trigger = '计划任务' } | ConvertTo-Json -Compress
+    $body = @{ at = $started; ok = ($exit -eq 0); result = "$last"; detail = "$detail"; paid = $paid; stuck = $stuck; trigger = '计划任务' } | ConvertTo-Json -Compress
     try {
         Invoke-RestMethod -Uri 'http://127.0.0.1:8772/api/autopay/report' -Method Post -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($body)) -TimeoutSec 60 | Out-Null
     } catch {

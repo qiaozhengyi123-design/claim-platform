@@ -9406,6 +9406,8 @@ function autopayConfig() {
 function autopayHandleResult(entry) {
   // 计划任务每轮报上来的结果：记日志（没件的不记）、付了发飞书、出错一小时最多提醒一次
   autopayState.lastAt = entry.at;
+  autopayState.lastSeen = Date.now();   // 321：按「收到报告的时间」算有没有在跑（entry.at 是开跑时间，一轮跑 10 分钟就会被当成 15 分钟没报）
+  autopayState.failStreak = entry.ok ? 0 : (autopayState.failStreak || 0) + 1;
   autopayState.lastResult = entry.result;
   const paid = [...new Set(entry.paid || [])];   // 同一件只算一次
   entry.paid = paid;
@@ -9418,9 +9420,10 @@ function autopayHandleResult(entry) {
   if (paid.length) {
     const sent = feishuToSelf(`💰 资料确认自动付款：付了 ${paid.length} 件\n${paid.join('\n')}`);
     if (!sent.ok) autopayLog({ at: nowIso(), trigger: 'notify', ok: false, result: '飞书通知没发出去：' + sent.error, paid: [] });
-  } else if (!entry.ok && Date.now() - autopayState.lastErrorNotifiedAt > 60 * 60000) {
+  } else if (!entry.ok && autopayState.failStreak >= 2 && Date.now() - autopayState.lastErrorNotifiedAt > 60 * 60000) {
+    // 321：连着两轮出错才提醒（偶尔一轮 ego 没连上，下一轮就好了，不用打扰），一小时最多一次；报错带上前面几行（最后一行常只是「exited with code 1」）
     autopayState.lastErrorNotifiedAt = Date.now();
-    feishuToSelf(`⚠️ 资料确认自动付款出错（${String(entry.result || '').slice(0, 80)}），工作台里看详情；没付的件下一轮会接着付`);
+    feishuToSelf(`⚠️ 资料确认自动付款连着 ${autopayState.failStreak} 轮出错（${String(entry.detail || entry.result || '').slice(-160)}），工作台里看详情；没付的件下一轮会接着付`);
   }
 }
 function autopayLog(entry) {
@@ -9459,6 +9462,7 @@ function autopayRunOnce(trigger) {
       const ok = exitCode === 0;
       const entry = { at: started, trigger, ok, result: tag.slice(0, 200), paid };
       autopayState.lastAt = started;
+      autopayState.lastSeen = Date.now();
       autopayState.lastResult = tag;
       // 没件就不记（每 5 分钟一条会把记录刷满），只记付了的和出错的
       if (paid.length || !ok) autopayLog(entry);
@@ -10175,11 +10179,13 @@ function watchTick() {
     watchState.botAlerted = feishuToSelf('⚠️ 财务查询机器人连续 3 分钟不在线：同事发消息不会有回复。' + (fb.error ? '最后的报错：' + String(fb.error).slice(0, 80) + '。' : '') + '计划任务「理赔-财务机器人」会自动拉起，还不恢复就看一下工作电脑。').ok;
   } else if (fb.alive && watchState.botAlerted && Date.now() - watchState.botUpSince > 3 * 60000) { feishuToSelf('✅ 财务查询机器人恢复在线了（已连续在线 3 分钟）。'); watchState.botAlerted = false; }
   const ap = autopayConfig();
-  const last = Date.parse(autopayState.lastAt || 0) || 0;
+  // 321：按平台收到报告的时间算（原来按开跑时间，一轮跑得久就误报）；20 分钟没报才提醒，恢复要连着正常报 15 分钟才说（原来报了马上「恢复」、过会又报，来回刷屏）
+  const last = autopayState.lastSeen || Date.parse(autopayState.lastAt || 0) || 0;
   const silentMin = (Date.now() - Math.max(last, watchState.startedAt)) / 60000;
-  if (ap.enabled && ap.runner !== 'platform' && silentMin > 15 && !watchState.payAlerted) {
-    watchState.payAlerted = feishuToSelf('⚠️ 自动付款 15 分钟没报结果：计划任务 claims-autopay-watch 可能没在跑（电脑锁屏/休眠也会停）。没付的件会在恢复后接着付。').ok;
-  } else if (silentMin <= 15 && watchState.payAlerted) { feishuToSelf('✅ 自动付款恢复了。'); watchState.payAlerted = false; }
+  if (silentMin <= 10) watchState.payUpSince = watchState.payUpSince || Date.now(); else watchState.payUpSince = 0;
+  if (ap.enabled && ap.runner !== 'platform' && silentMin > 20 && !watchState.payAlerted) {
+    watchState.payAlerted = feishuToSelf('⚠️ 自动付款 20 分钟没报结果：计划任务 claims-autopay-watch 可能没在跑（电脑锁屏/休眠也会停）。没付的件会在恢复后接着付。').ok;
+  } else if (watchState.payAlerted && watchState.payUpSince && Date.now() - watchState.payUpSince > 15 * 60000) { feishuToSelf('✅ 自动付款恢复了（已连续正常 15 分钟）。'); watchState.payAlerted = false; }
   const cl = readJson(CHUSHEN_LOG_FILE, []);
   const csLast = Math.max(Date.parse((cl[cl.length - 1] || {}).at || 0) || 0, watchState.startedAt);
   const csSilent = (Date.now() - csLast) / 60000;
@@ -11738,7 +11744,7 @@ const server = http.createServer(async (req, res) => {
     }
     if (pathname === '/api/autopay/report' && req.method === 'POST') {
       const body = await readBody(req);
-      autopayHandleResult({ at: String(body.at || nowIso()), trigger: String(body.trigger || '计划任务'), ok: !!body.ok, result: String(body.result || '').slice(0, 300), paid: Array.isArray(body.paid) ? body.paid.map(String) : [], stuck: Array.isArray(body.stuck) ? body.stuck.map(String) : [] });
+      autopayHandleResult({ at: String(body.at || nowIso()), trigger: String(body.trigger || '计划任务'), ok: !!body.ok, result: String(body.result || '').slice(0, 300), detail: String(body.detail || '').slice(-600), paid: Array.isArray(body.paid) ? body.paid.map(String) : [], stuck: Array.isArray(body.stuck) ? body.stuck.map(String) : [] });
       return sendJson(res, 200, { ok: true });
     }
 
