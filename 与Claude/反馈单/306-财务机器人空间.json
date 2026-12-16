@@ -1,0 +1,40 @@
+{
+  "任务号": "306-财务机器人空间",
+  "执行方": "DSH（桌面会话）",
+  "执行时间": "2026-12-16 10:30~10:45",
+  "结论": "**机器人本身没坏**：计划任务 Ready、node 财务机器人.js 在跑（PID 9440）、心跳 10:24:53 ok=True、lark-cli event consume 在跑、记录里 26 条零失败、最近一次财务查询 12-11 成功（查到 1 条）。**fin-bot 空间没有的原因：ego lite 今天 08:15 重启过（空间只存内存、重启就清），而 12-11 之后机器人再没收到过财务查询的号（记录最后一条是 12-14 17:54 的「补件 3 件」）→ 重启后没人再走到 taskSpace('fin-bot')，空间就没建**。我手动用最近那个号跑了一次 财务查询.mjs：**FIN_RESULT ok=true**，跑完 **fin-bot 空间出现了**。",
+  "T1_机器人在不在跑": {
+    "计划任务": "「理赔-财务机器人」**State=Ready**；上次运行 2026-12-16 10:22:01、**上次结果码 0**、下次 10:27:00、漏跑 0；动作 wscript.exe 财务机器人.vbs；**以 qzy 用户 Interactive / Limited 跑**",
+    "node 进程": "**有**：PID 9440「…\\node.exe …\\工作流\\02_财务查询\\财务机器人.js」",
+    "心跳文件": "数据\\财务机器人状态.json：**mtime 10:24:53**；{at: 2026-12-16T02:24:53Z, ok: true, pid: 9440, queue: 0, busy: false}（pid 对得上）",
+    "配置": "数据\\财务机器人.json：**enabled=true、allowAll=false、allow 4 人**；**没有 egoCmd 键**（代码里默认 ego-browser）"
+  },
+  "T2_有没有收到过消息": {
+    "记录最近5条": [
+      "12-11 09:59 UTC | 查到 0 条（ok=true）",
+      "12-11 10:01 UTC | 查到 1 条（ok=true）",
+      "12-11 10:08 UTC | 查到 1 条（ok=true）",
+      "12-11 14:14 UTC | 查到 1 条（ok=true）",
+      "12-14 17:54 UTC | 补件 3 件（kind=补件）"
+    ],
+    "失败情况": "**26 条记录零失败**（ok=False/error/没查成 都没有）",
+    "机器人日志": "**没有单独的机器人日志文件**（vbs 隐藏窗口起 node，没重定向输出；只有 记录.json 和 状态.json）；所以没有「最近 50 行错误」可报",
+    "lark-cli": "**1.0.100**（lark-cli.exe --version 正常）；**event consume 在跑**：lark-cli.exe event consume im.message.receive_v1 --as bot（PID 7360），另有 event _bus（PID 2532）",
+    "关键": "**最后一条财务查询是 12-11 14:14（UTC 06:14），12-14 17:54 之后就没有任何新记录了**——不是报错，是没消息进来"
+  },
+  "T3_ego这边": {
+    "ego-browser 版本": "**0.6.5.30**（chromium 158.0.8127.89 / node v26.13.0）",
+    "空间列表（手动跑之前）": "**没有 fin-bot**；只有 \"\"（空名）、**autopay-zlqr**、**07初审-自动**（3 个）",
+    "手动跑之后": "**fin-bot 出现了**（4 个：\"\"、autopay-zlqr、07初审-自动、fin-bot）",
+    "egoCmd 能不能找到": "ego-browser.exe 在 C:\\Users\\qzy\\.local\\share\\ego\\active_version_dir\\ego-browser.exe，**用户 PATH 里有**（长度 290）；计划任务是 qzy 用户 Interactive 跑，vbs 起 node 继承 qzy 环境 → 找得到",
+    "空间为什么没了": "**ego lite 今天 08:15 重启过**（ego 进程 StartTime 2026-12-16 08:15）；ego 目录（~/.local/share/ego）只有 active_version_dir/ego-skills/lite_running_version，**没有空间持久化文件** → 空间只存进程内存，重启就清；12-11 的 fin-bot 随之没了，之后没有财务查询再建"
+  },
+  "T4_手动试一次": "用记录里最近查过的那个号、日期 2026-12-16 跑 财务查询.mjs（只点查询、不点导出）：**FIN_RESULT ok=true**（field=保单号/投保单号，返回了表头，不再写行内容）；**跑完 fin-bot 空间出现了**（[3 \"fin-bot\" ready: p1 新标签页]）",
+  "给主脑": [
+    "①机器人没坏：任务 Ready/上次结果0、node PID 9440、心跳 10:24:53 ok=true、event consume 在跑、记录 26 条零失败",
+    "②fin-bot 没了的根因：**ego lite 今天 08:15 重启（空间只在内存）+ 12-11 之后再没收到财务查询号**（最后记录 12-14 17:54 补件 3 件）→ 重启后没人走到 taskSpace('fin-bot')",
+    "③我手动跑 财务查询.mjs（最近那个号、2026-12-16）：**FIN_RESULT ok=true**，**fin-bot 空间出现了**——查询链路通",
+    "④没有机器人日志文件（vbs 隐藏窗口）；lark-cli 1.0.100、event consume 在跑；ego-browser 0.6.5.30 在用户 PATH 里"
+  ],
+  "红线": "只读本机（没改配置、没重启计划任务、没发飞书；手动查询只点了「查询」，没点导出）；反馈不写人名/全号/金额/行内容。"
+}
