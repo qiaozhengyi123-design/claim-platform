@@ -1,0 +1,26 @@
+{
+  "任务号": "330-认字优先级修正",
+  "执行方": "DSH（桌面会话）",
+  "执行时间": "2026-12-16 21:33~21:45",
+  "结论": "**330 生效了 ✓**：`ENGINE_NOTE = {'模型':'默认','优先级':'低于正常','线程':4}`；实测真正干活的认字 python 进程 **PriorityClass=BelowNormal、BasePriority=6**（327 时是 Normal）；CPU 从 8 线程时 ~6.4 核降到 **~3.5 核（≤4 核 ✓）**；每页用时 26.0 秒（vs 327 测 8 线程 24.9 秒，差不多）；同时段自动付款正常（21:40 轮 OK、记录里最后出错还是 17:04，没有新 exit 1）。注：`Scripts\\python.exe` 是个启动器，它自己 Normal、真正的认字子进程才变成 BelowNormal——看得到子进程才对。",
+  "T1_验": {
+    "影像识别.py --selftest": "**67/67 通过**",
+    "ENGINE_NOTE": "**{'模型': '默认', '优先级': '低于正常', '线程': 4}**（16 逻辑核 // 4 = 4）",
+    "PriorityClass": "新起 python 做 `make_engine()` 后：**真正认字的子进程 python PriorityClass=BelowNormal、BasePriority=6**（327 时是 Normal/8）；in-process GetPriorityClass=16384（BELOW_NORMAL）✓；**注意：python.exe 启动器本身还是 Normal**（它只是壳），要看它起的那个 python 子进程",
+    "代码核对": "影像识别.py 1614-1617 行：声明 `k32.SetPriorityClass.argtypes=[c_void_p,c_uint]` / `k32.GetPriorityClass.argtypes=[c_void_p]`，设完看返回值 + GetPriorityClass 再写 `ENGINE_NOTE[\"优先级\"]`（设不上写「没设上」）；1620 行线程 `max(1, (os.cpu_count() or 4)//4)`（可被 CLAIM_OCR_THREADS 改）"
+  },
+  "T2_看真实一轮": {
+    "点名2件体检": "`发票清单体检.py --only 0759,0706`（10 页）：**墙钟 266 秒、用时 260 秒 → 26.0 秒/页**；结果 **件2 页10 认错0 弱认错0 重复发票组0 清单对不上1 没发票金额可对0**（对不上 1 = 0759-06 没读到合计，和 324 一致）",
+    "认字进程优先级": "体检期间看到：启动器 python（PID 24304）Normal，**真正认字的 python 子进程（PID 34512）PriorityClass=BelowNormal、BasePriority=6** ✓",
+    "CPU": "32 秒时 worker CPU=111.5 秒 → **平均约 3.5 核**（≤4 核 ✓；327 实测 8 线程约 6.4 核、默认 6.6 核）",
+    "每页用时": "4 线程 26.0 秒/页 vs 327（8 线程）24.9 秒/页 → 基本持平（慢 ~4%）；和 324 全库 20.3 秒/页 比是样本不同（那 346 页单块、无 CPU 抢占）",
+    "同时段自动付款": "正常：资料确认-最近一次.json mtime **21:40:10**（21:40 轮 OK 跑完）；自动付款记录里最后出错还是 17:04（321 那批），没有新的 exit 1",
+    "值守": "这段时间 待办待跑 0 件，值守没认图；用点名 2 件代替"
+  },
+  "给主脑": [
+    "①T1：自测 67/67；ENGINE_NOTE={'模型':'默认','优先级':'低于正常','线程':4}；worker python PriorityClass=BelowNormal/BasePriority=6（启动器壳进程仍 Normal，正常）",
+    "②T2：点名 0759+0706（10 页）266 秒、26.0 秒/页（vs 327 8 线程 24.9 秒/页，基本持平）；worker CPU ~3.5 核（≤4 核）；同时段自动付款 21:40 轮正常、无新 exit 1",
+    "③4 线程 / 优先级都按 330 的改法生效了"
+  ],
+  "红线": "只读本机；反馈不写人名/全号/金额原值。"
+}
