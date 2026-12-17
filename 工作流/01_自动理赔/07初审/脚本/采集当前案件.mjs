@@ -262,6 +262,20 @@ let holder = {}, insured = {}, policyNo = "", riders = [], io = [], claims = [],
 const polPage = await openEntry(detail, "保单信息及保全信息");
 const diagPol = { 保单信息页打开: !!polPage, 有效保单数: 0, 选中保单页打开: false, 续期页签找到: false };   // 052 诊断用
 if (polPage) {
+  // 336：这张保单表要 ~8 秒才出行（表头 2 秒就出来了），原来只等 ~5 秒就读 → 0 行 → 有效保单 0 → 不开保单详情 → 业务员取不到（0800）。
+  // 等到表里有行、且行数两次一样（最多 20 秒）；真没有保单的空案等满 20 秒照样往下走
+  let lastRows = -1;
+  for (let i = 0; i < 40; i++) {
+    const n = await polPage.evaluate(() => {
+      const vis = (e) => { const r = e.getBoundingClientRect(); return !!(e.offsetWidth || e.offsetHeight || r.width || r.height); };
+      const tb = [...document.querySelectorAll(".el-table")].filter(vis)[0];
+      return tb ? tb.querySelectorAll(".el-table__body tbody tr").length : 0;
+    }).catch(() => 0);
+    if (n > 0 && n === lastRows) break;
+    lastRows = n;
+    await polPage.waitForTimeout(500);
+  }
+  diagPol.保单表行数 = Math.max(lastRows, 0);
   const pt = await polPage.evaluate(TABLE_FN);
   const table = pt[0];
   const hi = table.headers.findIndex((h) => h.includes("投保人"));
