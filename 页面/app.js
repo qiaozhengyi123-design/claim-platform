@@ -1269,6 +1269,7 @@
       </header>
       ${wf.kind === 'finbot' ? `<div class="fs-tabs"><button class="fs-tab on" data-tab="log">查询记录</button><button class="fs-tab" data-tab="send">发消息</button><button class="fs-tab" data-tab="members">成员</button></div>` : ''}
       <div class="wf-actions">${actions}<span class="wf-hint">双击一条结果看详情</span></div>
+      ${wf.kind === 'chushen' ? '<div class="fs-tabs" id="csCls" title="332：按用户定的五类资料审查标准分的类"></div>' : ''}
       <div class="wf-list" id="deskResultList"><div class="desk-empty">加载中…</div></div>
       <div class="fs-pane hidden" id="fsPane"></div>`;
     $$('.fs-tab', box).forEach((tab) => {
@@ -1312,11 +1313,23 @@
       };
     });
     let showAll = false;
+    let clsFilter = '';   // 332：只看某一类（简易意外医疗/普通意外医疗/简易住院医疗/普通住院医疗/重疾/未分类）
     const load = async () => {
       let items = [], hiddenN = 0;
       try { const r = await api('/api/desk/results?id=' + encodeURIComponent(wf.id) + (showAll ? '&all=1' : '')); items = r.items || []; hiddenN = r.hiddenN || 0; } catch (error) { items = []; }
       const listBox = $('#deskResultList');
       if (!listBox || deskOpen !== wf) return;
+      const clsBox = $('#csCls', box);
+      if (clsBox) {
+        const order = ['简易意外医疗', '普通意外医疗', '简易住院医疗', '普通住院医疗', '重疾', '未分类'];
+        const n = {}; items.forEach((it) => { if (it.cls) n[it.cls] = (n[it.cls] || 0) + 1; });
+        if (clsFilter && !n[clsFilter]) clsFilter = '';
+        clsBox.innerHTML = `<button class="fs-tab ${clsFilter ? '' : 'on'}" data-cls="">全部 ${items.length}</button>` +
+          order.filter((k) => n[k]).map((k) => `<button class="fs-tab ${clsFilter === k ? 'on' : ''}" data-cls="${k}">${k} ${n[k]}</button>`).join('');
+        clsBox.classList.toggle('hidden', !Object.keys(n).length);
+        $$('[data-cls]', clsBox).forEach((t) => { t.onclick = (e) => { e.stopPropagation(); clsFilter = t.dataset.cls; load(); }; });
+        if (clsFilter) items = items.filter((it) => it.cls === clsFilter);
+      }
       const allBtn = $('[data-act="csall"]', box);
       if (allBtn) { allBtn.textContent = showAll ? '只看没批阅的' : `显示已批阅/已清（${hiddenN}）`; allBtn.classList.toggle('hidden', !showAll && !hiddenN); }
       const clrBtn = $('[data-act="csclear"]', box);
@@ -1325,6 +1338,7 @@
           <span class="wf-dot"></span>
           <span class="wf-row-title">${escapeHtml(it.title)}</span>
           <span class="wf-row-sum">${escapeHtml(it.summary || '')}</span>
+          ${it.cls ? `<span class="wf-chip">${escapeHtml(it.cls)}</span>` : ''}
           ${it.reviewed ? `<span class="wf-chip tone-ok" title="${it.reviewed === 'wrong' ? '你批的是：结论不对' : '你批的是：结论对'}">✓ 已批阅</span>` : it.level ? `<span class="wf-chip tone-${it.tone}">${escapeHtml(it.level)}</span>` : ''}
           <span class="wf-row-time">${escapeHtml(relTime(it.at))}</span>
         </div>`).join('') : `<div class="desk-empty">${icon('clock', 22, 1.5)}<span>${wf.kind === 'autopay' ? '还没付过件（没件的轮次不记）' : wf.kind === 'chushen' && !showAll ? '都批完了 👍 新跑的件会出现在这里' : '还没有结果'}</span></div>`;

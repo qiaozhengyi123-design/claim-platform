@@ -34,8 +34,10 @@ checks = []
 r = run(FEE + [{"类型": "门诊病历", "事故经过": "意外"}], kind="意外伤害医疗", self_pay=800)
 checks.append(("意外门诊：发票/清单/门诊病历/事故证明齐", [st(r, c) for c in ("C-材料-发票", "C-材料-清单", "C-材料-病历", "C-材料-事故证明")] == ["通过"] * 4))
 checks.append(("意外门诊：没住院就不查住院病历", "C-材料-住院病历" not in r))
+r = run(FEE + [{"类型": "门诊病历", "事故经过": "交通"}], kind="意外伤害医疗", self_pay=6000)
+checks.append(("交通事故（普通意外）：要认定书和三方批单，记待核", st(r, "C-材料-事故证明") == "待核" and "电话核实" in r["C-材料-事故证明"]["说明"]))
 r = run(FEE + [{"类型": "门诊病历", "事故经过": "交通"}], kind="意外伤害医疗", self_pay=800)
-checks.append(("交通事故：要认定书和三方批单，记待核", st(r, "C-材料-事故证明") == "待核" and "电话核实" in r["C-材料-事故证明"]["说明"]))
+checks.append(("332 简易意外不看认定书和受伤经过", st(r, "C-材料-事故证明") == "通过" and "简易意外医疗不看" in r["C-材料-事故证明"]["说明"]))
 r = run(FEE + [{"类型": "入院记录", "事故经过": ""}], kind="意外伤害医疗", self_pay=800)
 checks.append(("选了意外但病历没写受伤经过→提示腰突类选错", st(r, "C-材料-事故证明") == "待核" and "腰突" in r["C-材料-事故证明"]["说明"]))
 checks.append(("意外且住了院→要住院病历，已见入院记录", st(r, "C-材料-住院病历") == "通过"))
@@ -537,6 +539,43 @@ checks.append(("179 不再出 事件日期先后/重号/发票病历对应", not
 checks.append(("179 结构检查只留异常的", all(x["状态"] != "通过" for x in r179["规则"] if x["编号"].startswith("S-") or x["编号"] == "C-分页")))
 
 passed = 0
+
+# 332：五类资料审查标准（规则\资料标准.json）
+def run5(pages, kind="", self_pay=None, extra=None, invoices=()):
+    inputs = dict({"age": 30, "id_type": "身份证"}, **(extra or {}))
+    if kind:
+        inputs["medical_kind"] = kind
+    if self_pay is not None:
+        inputs["self_pay"] = self_pay
+    payload = {"规则输入": inputs, "理赔层": [], "单据识别": {"逐页": [dict({"清晰": True}, **p) for p in pages]},
+               "影像": {"分类明细": [{"分类": "身份证明类", "页数": 2}, {"分类": "转账银行卡/存折", "页数": 1}]}}
+    if invoices:
+        payload["发票证据"] = {"发票": list(invoices)}
+    out = E.compare(payload)
+    return out["资料类别"], {r["编号"]: r for r in out["规则"]}
+
+BLUR = {"清晰": False, "本地字数": 0}
+c, r = run5(FEE + [dict(BLUR, 类型="门诊病历", 图片="病历1")], kind="意外伤害医疗", self_pay=800)
+checks.append(("332 简易意外：门诊病历看不清不卡", c == "简易意外医疗" and st(r, "C-单据-清晰") == "通过"))
+c, r = run5([dict(BLUR, 类型="发票", 图片="票1"), {"类型": "费用清单"}, {"类型": "门诊病历"}], kind="意外伤害医疗", self_pay=800)
+checks.append(("332 简易意外：发票看不清待核", c == "简易意外医疗" and st(r, "C-单据-清晰") == "待核"))
+c, r = run5(FEE + [{"类型": "门诊病历"}, {"类型": "出院小结"}], kind="意外伤害医疗", self_pay=800)
+checks.append(("332 不超4500但住了院的意外 → 普通意外", c == "普通意外医疗"))
+c, r = run5(FEE + [{"类型": "门诊病历"}, {"类型": "医保结算单"}], kind="意外伤害医疗", self_pay=800)
+checks.append(("332 简易意外「必须没有」医保结算单，出现了算普通意外", c == "普通意外医疗"))
+c, r = run5(FEE + [{"类型": "出院小结"}], kind="住院医疗", self_pay=3000)
+checks.append(("332 简易住院：有出院记录就齐", c == "简易住院医疗" and st(r, "C-材料-出院记录") == "通过" and st(r, "C-材料-住院病历") == "通过"))
+c, r = run5(FEE + [{"类型": "门诊病历"}], kind="住院医疗", self_pay=3000)
+checks.append(("332 简易住院：缺出院记录命中、住院病历全套非必须", st(r, "C-材料-出院记录") == "命中" and st(r, "C-材料-住院病历") == "通过"))
+c, r = run5(FEE + [{"类型": "入院记录"}, {"类型": "病案首页"}], kind="住院医疗", self_pay=6000)
+checks.append(("332 普通住院：有住院病历没认出出院记录 → 待核", c == "普通住院医疗" and st(r, "C-材料-出院记录") == "待核"))
+c, r = run5(FEE + [{"类型": "出院小结"}, {"类型": "入院记录"}, dict(BLUR, 类型="检查报告", 图片="报告1")], kind="住院医疗", self_pay=6000)
+checks.append(("332 普通住院：检查报告看不清不卡", st(r, "C-单据-清晰") == "通过"))
+c, r = run5([{"类型": "出院小结"}, {"类型": "入院记录"}, dict(BLUR, 类型="检查报告", 图片="报告1")], extra={"claim_checked": ["疾病"]})
+checks.append(("332 重疾：检查报告看不清待核", c == "重疾" and st(r, "C-单据-清晰") == "待核"))
+c, r = run5(FEE + [{"类型": "门诊病历"}], kind="意外伤害医疗")
+checks.append(("332 没金额分不了类 → 未分类、走老规则", c == "未分类"))
+
 for name, ok in checks:
     print(("  ✓ " if ok else "  ✗ ") + name)
     passed += bool(ok)

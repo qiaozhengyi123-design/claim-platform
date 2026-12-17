@@ -898,6 +898,40 @@ try:
 except Exception:
     CRITICAL = {"病种": [], "证据关键词": {}}
 
+# 332：五类资料审查标准（用户 12-17 定的表：规则\资料审查标准-五类.xlsx → 规则\资料标准.json）。
+# 简易意外医疗/普通意外医疗/简易住院医疗/普通住院医疗/重疾 五类，每类每种资料「要不要」「清晰要求」不一样；
+# 材料齐全性和清晰度按这张表放宽或卡住，不再一处处单写特例（187/296 那些）
+try:
+    STANDARD = json.loads(rule_file("资料标准.json").read_text(encoding="utf-8"))
+except Exception:
+    STANDARD = {"资料": {}}
+MATERIAL_OF_TYPE = {t: k for k, row in (STANDARD.get("资料") or {}).items() for t in row.get("单据类型") or []}
+# 已有的材料规则各管表里哪一行资料
+MATERIAL_OF_RULE = {"C-材料-发票": "发票", "C-材料-清单": "费用清单", "C-材料-病历": "门诊病历", "C-材料-住院病历": "住院病历全套",
+                    "C-材料-事故证明": "受伤经过", "C-医保-分割单": "医保结算单", "C-材料-关系": "关系证明", "C-材料-身份": "证件"}
+
+
+def material_class(family, kind, case_type, hospitalized, seen_types=()):
+    """332：按用户表的定义分五类；缺金额或分不出意外/疾病就返回 ""（未分类，按老规则审）。
+    简易意外 = 意外、医疗、金额不超 4500、没住院；表上简易意外「必须没有」的资料（出院记录、住院病历、医保结算单）出现了也不算简易意外。"""
+    if not STANDARD.get("资料"):   # 表没读到就别分类，按老规则审
+        return ""
+    if family == "重疾":
+        return "重疾"
+    if case_type not in ("简易案件", "普通案件") or kind not in ("意外伤害医疗", "住院医疗"):
+        return ""
+    simple = case_type == "简易案件"
+    if kind == "住院医疗":
+        return "简易住院医疗" if simple else "普通住院医疗"
+    banned = {t for k, row in (STANDARD.get("资料") or {}).items()
+              if (row.get("简易意外医疗") or {}).get("要不要") == "必须没有" for t in row.get("单据类型") or []}
+    return "简易意外医疗" if simple and not hospitalized and not (banned & set(seen_types)) else "普通意外医疗"
+
+
+def material_need(cls, material):
+    """这一类对这种资料的要求：{"要不要":..,"清晰":..}；表里没有返回 {}。"""
+    return ((STANDARD.get("资料") or {}).get(material) or {}).get(cls) or {}
+
 
 def critical_kind(diagnoses):
     """诊断文字 → 病种条目（重疾证据.json 里的一项）；对不上返回 None。"""
@@ -1857,6 +1891,7 @@ def compare(payload):
             put("C-材料-事故证明", "事故证明", "待核", "病历没逐页识别，无法确认受伤经过")
 
     # 5. 医保：住院发票医保报了就行；没报要分割单；都没有就电话核实（门诊发票一般医保不报，不查）
+    pooled_no_sheet = False   # 332：医保报了却没见结算单
     inpatient_invoices = [inv for inv in invoice_records if isinstance(inv, dict) and inv.get("住院")]
     if not inpatient_invoices and hospitalized:
         inpatient_invoices = [inv for inv in invoice_records if isinstance(inv, dict)]
@@ -1871,6 +1906,7 @@ def compare(payload):
             add("C-医保-分割单", "材料", "医保报销或分割单", "通过", "有医保结算单 %d 页%s（金额不用核）" % (doc_types["医保结算单"], "，有红章" if stamps else "（看有没有红章）"))
         elif pooled > 0:
             add("C-医保-分割单", "材料", "医保报销或分割单", "通过", "发票上显示医保已报销（没见单独的医保结算单）")
+            pooled_no_sheet = True
         elif seen("分割单"):
             add("C-医保-分割单", "材料", "医保报销或分割单", "通过", "医保没报，有分割单")
         elif seen("医保结算单"):
@@ -2069,17 +2105,74 @@ def compare(payload):
             elif hukou_pages >= 2:
                 r4.update({"状态": "通过", "说明": "户口本 %d 页，被保人是子女辈（不是孙辈）" % hukou_pages})
 
-    # 187：住院/意外医疗里检查报告、医嘱单看不清没关系，只有申请重疾才要检查报告（用户批 0689/0688/0669）
-    if family != "重疾" and docs.get("模糊类型"):
+    # 332：按五类资料审查标准（规则\资料标准.json）放宽/补齐材料、定清晰度；分不出类的按老规则（187/296）
+    cls = material_class(family, kind, material_case_type, hospitalized, [t for t, n in doc_types.items() if n])
+    accident_text = "".join(docs.get("事故经过") or [])
+
+    def cond_ok(material):
+        if material in ("出院记录", "住院病历全套"):
+            return hospitalized
+        if material.startswith("交通事故"):
+            return "交通" in accident_text
+        return True
+
+    if cls:
+        for r in rules:
+            mat = MATERIAL_OF_RULE.get(r["编号"])
+            need = material_need(cls, mat).get("要不要") if mat else None
+            if not need or r["状态"] == "通过":
+                continue
+            if need in ("不看", "必须没有") or (need == "条件" and mat in ("出院记录", "住院病历全套") and not cond_ok(mat)):
+                r.update({"状态": "通过", "说明": "%s不看%s（原：%s）" % (cls, mat, r["说明"])})
+            elif need == "有最好":
+                r.update({"状态": "通过", "说明": "%s：%s非必须，没有不卡（原：%s）" % (cls, mat, r["说明"])})
+        if pooled_no_sheet and material_need(cls, "医保结算单").get("要不要") in ("必须", "条件"):
+            # 用户表：住院医保报销了就要医保结算单（要红章）
+            ms = next(r for r in rules if r["编号"] == "C-医保-分割单")
+            ms.update({"状态": "待核", "说明": "%s：发票上显示医保已报销，要盖红章的医保结算单，影像里没认出" % cls})
+        if docs["页数"]:
+            codes = {r["编号"] for r in rules}
+            need_of = lambda m: material_need(cls, m).get("要不要")
+            if need_of("出院记录") == "必须" or (need_of("出院记录") == "条件" and hospitalized):
+                if seen("出院小结"):
+                    put("C-材料-出院记录", "出院记录", "通过", "已见：" + seen_text(["出院小结"]))
+                elif seen("入院记录", "病案首页", "住院病历"):
+                    put("C-材料-出院记录", "出院记录", "待核", "%s要出院记录：见到 %s，没认出出院记录（也叫出院小结），人工看一眼"
+                        % (cls, seen_text(seen("入院记录", "病案首页", "住院病历"))))
+                else:
+                    put("C-材料-出院记录", "出院记录", "命中", "%s要出院记录（出院小结），缺" % cls)
+            if "C-材料-住院病历" not in codes and need_of("住院病历全套") == "必须":
+                if seen("入院记录", "病案首页", "住院病历"):
+                    put("C-材料-住院病历", "住院病历", "通过", "已见（逐页识别）：" + seen_text(seen("入院记录", "病案首页", "住院病历")))
+                else:
+                    put("C-材料-住院病历", "住院病历", "命中", "%s要住院病历全套（入院记录、病案首页、病程记录等），缺" % cls)
+            if "C-材料-重疾" not in codes and need_of("检查报告") == "必须" and not seen("检查报告", "病理报告"):
+                put("C-材料-检查报告", "检查报告", "待核", "%s要检查报告（按条款对病种看要哪种），影像里没认出检查报告" % cls)
+
+    # 187：住院/意外医疗里检查报告、医嘱单看不清没关系，只有申请重疾才要检查报告（用户批 0689/0688/0669）——没分出类时用
+    relaxed = []
+    if cls and docs.get("模糊类型"):
+        keep = []
+        for n, t in zip(docs["模糊页"], docs["模糊类型"]):
+            req = material_need(cls, MATERIAL_OF_TYPE.get(t, ""))
+            (relaxed if req and (req.get("清晰") == "不卡" or req.get("要不要") in ("不看", "必须没有")) else keep).append((n, t))
+        docs = dict(docs, 模糊页=[n for n, _ in keep], 模糊类型=[t for _, t in keep])
+    elif family != "重疾" and docs.get("模糊类型"):
         pairs = [(n, t) for n, t in zip(docs["模糊页"], docs["模糊类型"]) if t not in ("检查报告", "医嘱单")]
         docs = dict(docs, 模糊页=[n for n, _ in pairs], 模糊类型=[t for _, t in pairs])
     # 187：简易的住院医疗，出院记录完整清晰就算通过（用户批 0680）
     simple_case = _is_simple(rules)
-    if docs["页数"] and docs["模糊页"] and simple_case and hospitalized and seen("出院小结") \
+    if not cls and docs["页数"] and docs["模糊页"] and simple_case and hospitalized and seen("出院小结") \
             and "出院小结" not in (docs.get("模糊类型") or []):
         docs = dict(docs, 模糊页=[], 简易住院放行=True)
     if docs["页数"]:
-        if docs.get("简易住院放行"):
+        relaxed_note = ("（%s不卡清晰度的：%s）" % (cls, "、".join(sorted({t for _, t in relaxed})))) if relaxed else ""
+        if cls:
+            add("C-单据-清晰", "材料", "影像清晰度", "待核" if docs["模糊页"] else "通过",
+                (("%d 页看不清：%s" % (len(docs["模糊页"]), "、".join(docs["模糊页"][:5]))) if docs["模糊页"] else "%s要卡清晰的资料都能看清" % cls)
+                + relaxed_note
+                + ("（%d 页识别标看不清、本地认出 ≥%d 字，按能看清算）" % (len(docs["本地能读页"]), LOCAL_READABLE_CHARS) if docs["本地能读页"] else ""))
+        elif docs.get("简易住院放行"):
             add("C-单据-清晰", "材料", "影像清晰度", "通过", "简易住院医疗：出院记录清晰完整就行，其他页偏模糊不卡")
         elif (rabies or obvious_injury) and hospitalized:
             # 296：用户批 0740「只有门诊才是有就行，这个涉及住院……最基本需要出院记录」
@@ -2189,4 +2282,5 @@ def compare(payload):
         "结论": conclusion,
         "结论级别": level,
         "发票分析": invoice_analysis,
+        "资料类别": cls or "未分类",
     }

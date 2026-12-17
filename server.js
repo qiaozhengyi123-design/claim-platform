@@ -10405,7 +10405,7 @@ function deskResults(id, opts = {}) {
       const tone = chushenTone(r, c);
       const rv = reviews[d.caseNo];
       return { key: d.caseNo, title: d.caseNo, at: new Date(d.mtime).toISOString(), tone, level: r.结论级别 || '',
-        summary: `命中 ${c.命中} · 待核 ${c.待核} · 通过 ${c.通过}` + ledgerLabel(d.caseNo, sent, lstates), counts: c, reviewed: rv ? rv.verdict : '' };
+        summary: `命中 ${c.命中} · 待核 ${c.待核} · 通过 ${c.通过}` + ledgerLabel(d.caseNo, sent, lstates), counts: c, reviewed: rv ? rv.verdict : '', cls: r.资料类别 || '' };
     });
   }
   if (id === 'filler') {
