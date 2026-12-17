@@ -31,37 +31,46 @@ function LedgerLines($no, $f) {
     return @('CLAIM_ASSISTANT_V1') + @($vals.Keys | ForEach-Object { "$_=" + ([string]$vals[$_] -replace '\s', '') })
 }
 
-# 314：登记台账不再等一整轮跑完——用户 12-16「平台里案子都给结论了，清单上没登记」（DSH 310：一轮要把 5 件新案 + 认图版本变了要重跑的
-# 老件全跑完，才在最后统一交给填表；今天规则改了好几次、一轮跑很久，powershell 中途崩了就一件都不登）。
-# 现在每分钟（不管这一轮跑没跑完）扫一遍：近 3 天的件，7 项齐了、对比结果出了（有结论了）、还没登记过 → 交给填表程序。只有这一处往收件夹写。
+# 314：登记台账不再等一整轮跑完（每分钟扫一遍，不管这一轮跑没跑完）。
+# 335：也不再等出结论——用户 12-17「只要把案件上需要填表的信息获取到就填，而不是所有图片认完出结果再填」。
+# 采集一写出 7 项（登记字段），下一分钟就交给填表程序，案件类型先用初审页上的；认完图出了结论、R1 判的简易/普通和登的不一样，
+# 再交一包改正（收件员按立案号找到同一行覆盖，不会多出一行）。页面上没有案件类型的，才等结论出来再登。只有这一处往收件夹写。
+$TypeSent = Join-Path $Root '数据\台账登记-案件类型.json'
 function Register-Ready {
     if (-not $register) { return @() }
     $rl = Join-Path $env:TEMP 'chushen-ledger.lock'
     if ((Test-Path $rl) -and ((Get-Date) - (Get-Item $rl).LastWriteTime).TotalMinutes -lt 5) { return @() }
     Set-Content $rl (Get-Date -Format o)
-    $out = @()
+    $out = @(); $fix = @()
     try {
-        $sm = @{}
+        $sm = @{}; $tm = @{}
         try { (Get-Content $Sent -Raw -Encoding UTF8 | ConvertFrom-Json).PSObject.Properties | ForEach-Object { $sm[$_.Name] = $_.Value } } catch {}
+        try { (Get-Content $TypeSent -Raw -Encoding UTF8 | ConvertFrom-Json).PSObject.Properties | ForEach-Object { $tm[$_.Name] = [string]$_.Value } } catch {}
         Get-ChildItem -Path (Join-Path $Base '原始') -Filter 'Ego-07-登记字段-*.json' -Recurse -ErrorAction SilentlyContinue |
             Where-Object { $_.LastWriteTime -ge (Get-Date).Date.AddDays(-2) } | ForEach-Object {
                 $no = $_.BaseName -replace '^Ego-07-登记字段-', ''
-                if ($no -notmatch '^LA\d{10,}$' -or $sm.ContainsKey($no)) { return }
-                if (-not (Test-Path -LiteralPath (Join-Path $Base "原始\案件-$no\对比结果.json"))) { return }   # 还没出结论的先不登
+                if ($no -notmatch '^LA\d{10,}$') { return }
+                $hasRes = Test-Path -LiteralPath (Join-Path $Base "原始\案件-$no\对比结果.json")
+                if ($sm.ContainsKey($no) -and -not ($hasRes -and $tm.ContainsKey($no))) { return }   # 登过了，又不用改正
                 try { $lj = Get-Content -LiteralPath $_.FullName -Raw -Encoding UTF8 | ConvertFrom-Json } catch { return }
-                if (@($lj.missing).Count -gt 0) { return }
+                if (@($lj.missing | Where-Object { $_ -ne '案件类型' }).Count -gt 0) { return }   # 案件类型缺了可以等 R1 补
                 # 320：整包里的立案号必须就是这件（0764 那包装的是 0760，写进了 0760 那行、0764 没登）
-                if ([string]$lj.fields.'立案号' -ne $no) { Add-Content $LocalLog "$(Get-Date -Format s) 登记跳过 尾号$($no.Substring($no.Length - 4))：整包立案号是尾号$(([string]$lj.fields.'立案号') -replace '^.*(.{4})$', '$1')" -Encoding UTF8; return }
+                if ([string]$lj.fields.'立案号' -ne $no) { if (-not $sm.ContainsKey($no)) { Add-Content $LocalLog "$(Get-Date -Format s) 登记跳过 尾号$($no.Substring($no.Length - 4))：整包立案号是尾号$(([string]$lj.fields.'立案号') -replace '^.*(.{4})$', '$1')" -Encoding UTF8 }; return }
                 $lines = LedgerLines $no $lj.fields
+                $type = [string](@($lines | Where-Object { $_ -like '案件类型=*' })[0]) -replace '^案件类型=', ''
+                if (-not $type) { return }   # 页面上没案件类型、也还没结论 → 等结论
+                if ($sm.ContainsKey($no) -and $tm[$no] -eq $type) { return }   # 出了结论，案件类型跟登的一样
                 New-Item -ItemType Directory -Force -Path $inbox | Out-Null
                 [IO.File]::WriteAllText((Join-Path $inbox "$no.txt"), ($lines -join "`r`n"), (New-Object System.Text.UTF8Encoding($false)))
-                $sm[$no] = (Get-Date -Format s)
-                $out += $no
+                if ($sm.ContainsKey($no)) { $fix += ($no.Substring($no.Length - 4) + '：' + $tm[$no] + '→' + $type) } else { $out += $no }
+                $sm[$no] = (Get-Date -Format s); $tm[$no] = $type
             }
-        if ($out.Count) {
+        if ($out.Count -or $fix.Count) {
             $sm | ConvertTo-Json | Set-Content $Sent -Encoding UTF8
-            Add-Content $LocalLog "$(Get-Date -Format s) 交给填表程序 $($out.Count) 件：$((($out | ForEach-Object { $_.Substring($_.Length - 4) }) -join '、'))" -Encoding UTF8
+            $tm | ConvertTo-Json | Set-Content $TypeSent -Encoding UTF8
         }
+        if ($out.Count) { Add-Content $LocalLog "$(Get-Date -Format s) 交给填表程序 $($out.Count) 件：$((($out | ForEach-Object { $_.Substring($_.Length - 4) }) -join '、'))" -Encoding UTF8 }
+        if ($fix.Count) { Add-Content $LocalLog "$(Get-Date -Format s) 出了结论、案件类型改正 $($fix.Count) 件：$($fix -join '；')" -Encoding UTF8 }
     } catch { Add-Content $LocalLog "$(Get-Date -Format s) 登记台账出错：$($_.Exception.Message)" -Encoding UTF8 }
     finally { Remove-Item $rl -ErrorAction SilentlyContinue }
     return $out
