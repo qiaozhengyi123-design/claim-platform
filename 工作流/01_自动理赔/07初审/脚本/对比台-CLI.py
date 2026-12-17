@@ -680,6 +680,7 @@ def build_result(payload):
         "待核项": outcome["待核项"],
         "结论": outcome["结论"],
         "结论级别": outcome["结论级别"],
+        "资料类别": outcome.get("资料类别") or "未分类",   # 332：五类资料审查标准分的类，工作台按它筛
     }
     if payload.get("影像"):
         result["影像"] = payload["影像"]
