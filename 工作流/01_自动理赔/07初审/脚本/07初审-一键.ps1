@@ -150,6 +150,18 @@ function Step-Check() {
     return $true
 }
 
+# 333：判定版本 = 判断用的代码和规则表（规则引擎/单据规则/对比台 + 仓库 07初审\规则\*.json）的指纹。
+# 改了规则 → 待办里老结论在本地用新规则重判（不进内网、不认图，一件几秒），不用等案子重跑
+function Rule-Version() {
+    try {
+        $fs = @(@('规则引擎.py', '单据规则.py', '对比台-CLI.py') | ForEach-Object { Join-Path $Base $_ } | Where-Object { Test-Path -LiteralPath $_ })
+        $rd = 'C:\Users\qzy\Desktop\智能体平台总工作区\工作区\理赔助手\自动理赔平台\工作流\01_自动理赔\07初审\规则'
+        if (Test-Path -LiteralPath $rd) { $fs += @(Get-ChildItem -LiteralPath $rd -File -Filter '*.json' | Sort-Object Name | ForEach-Object { $_.FullName }) }
+        return (($fs | ForEach-Object { (Get-FileHash -LiteralPath $_ -Algorithm MD5).Hash.Substring(0, 8) }) -join '')
+    } catch { return '' }
+}
+$RuleVer = Rule-Version
+
 function Do-Compare([string]$CaseNo) {
     $dir = Join-Path $Base ('原始\案件-' + $CaseNo)
     if (-not (Test-Path -LiteralPath $dir)) { return [pscustomobject]@{ ok = $false; msg = '无案件目录' } }
@@ -174,6 +186,7 @@ function Do-Compare([string]$CaseNo) {
     try { $o = & $Py @cliArgs 2>&1 | Out-String; $code = $LASTEXITCODE } finally { Pop-Location }
     $resPath = Join-Path $dir '对比结果.json'
     if ($code -eq 0 -and (Test-Path -LiteralPath $resPath)) {
+        if ($RuleVer) { try { [IO.File]::WriteAllText((Join-Path $dir '判定版本.txt'), $RuleVer, (New-Object System.Text.UTF8Encoding($false))) } catch {} }
         $r = Get-Content -LiteralPath $resPath -Raw -Encoding utf8 | ConvertFrom-Json
         $s = $r.统计
         return [pscustomobject]@{ ok = $true; msg = ('规则 {0}：命中 {1}、通过 {2}、待核 {3}、缺项 {4}' -f $s.规则总数, $s.命中, $s.通过, $s.待核, $s.缺项); ruleTotal = $s.规则总数; hit = $s.命中; pass = $s.通过; pending = $s.待核; missing = $s.缺项; conclusion = $r.结论 }
@@ -472,6 +485,7 @@ try {
     }
     # ---------- 2. 定案件范围 ----------
     $targets = @()
+    $rejudge = @()
     if ($All) {
         $lf = NewestList
         if (-not $lf) {
@@ -489,6 +503,7 @@ try {
             $ver = ''
             try { $ver = ((& $OcrPy (Join-Path $Base '影像识别.py') --version 2>$null) | Select-Object -Last 1).Trim() } catch {}
             $stale = @()
+            $rejudge = @()
             foreach ($c in $lst.cases) {
                 if (-not $c.case_no) { continue }
                 if ($skip -contains [string]$c.case_no) { Say ('跳过 ' + ([string]$c.case_no).Substring([Math]::Max(0, ([string]$c.case_no).Length - 4)) + '（用户说不进自动初审）'); continue }
@@ -505,6 +520,11 @@ try {
                         $tried = ''
                         try { $tried = [string](Get-Content -LiteralPath $mk -Raw -Encoding UTF8 | ConvertFrom-Json).ver } catch {}
                         if ($old -ne $ver -and $tried -ne $ver) { $stale += $c.case_no }
+                    }
+                    if ($RuleVer -and -not $sk -and (Test-Path -LiteralPath (Join-Path $dir '对比结果.json'))) {
+                        $jv = ''
+                        try { $jv = (Get-Content -LiteralPath (Join-Path $dir '判定版本.txt') -Raw -Encoding UTF8).Trim() } catch {}
+                        if ($jv -ne $RuleVer) { $rejudge += $c.case_no }
                     }
                     continue
                 }
@@ -534,6 +554,17 @@ try {
         $idx++
         try { & $prog $idx $no } catch {}
         try { $results += Do-Case $no } catch { Say ('案件 ' + $no + ' 中断：' + $_.Exception.Message); $results += [pscustomobject]@{ case_no = $no; ok = $false; msg = $_.Exception.Message } }
+    }
+    # 333：规则改过、还在待办的老结论本地重判（一轮最多 20 件；认图版本也过期的那件会整件重跑，不在这重判）
+    $rj = @($rejudge | Where-Object { $targets -notcontains $_ } | Select-Object -First 20)
+    if ($rj.Count) {
+        Say ('规则改过，待办里 ' + $rejudge.Count + ' 件老结论本地重判，本轮 ' + $rj.Count + ' 件')
+        $rjOk = 0
+        foreach ($no in $rj) {
+            if (-not (Step-Check)) { break }
+            try { $c2 = Do-Compare $no; if ($c2.ok) { $rjOk++ } else { Say ('重判 ' + $no.Substring([Math]::Max(0, $no.Length - 4)) + ' 失败：' + $c2.msg) } } catch { Say ('重判中断：' + $_.Exception.Message) }
+        }
+        Say ('重判完 ' + $rjOk + '/' + $rj.Count + ' 件')
     }
     try { [ordered]@{ running = $false; total = $targets.Count; pendingAll = [Math]::Max(0, $pendingAll - $targets.Count); at = (Get-Date).ToString('o') } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $Base '自动初审-进度.json') -Encoding utf8 } catch {}
     $run.results = $results
