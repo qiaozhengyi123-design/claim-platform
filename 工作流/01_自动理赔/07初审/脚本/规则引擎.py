@@ -1592,10 +1592,14 @@ def compare(payload):
                     pages.append("%s 和 %s 同号（尾号 %s）%s" % (
                         d["重复"], d["先见"], d["尾号"],
                         "金额一样，像同一张重拍/重复上传" if d.get("金额一样") else "但金额不一样，先看是不是票号认错"))
-            add("C-发票重复-1", "案件", "发票号码查重", "命中",
-                "发现 %d 张疑似重复（尾号 %s），只算一张%s" % (
-                    len(duplicates), "、".join(invoice_analysis["重复尾号"]),
-                    ("：" + "；".join(pages[:5])) if pages else ""))
+            # 341：用户批 0680/0783/0780/0799/0804/0831——同号、金额也一样就是重复上传的同一张，删了只算一张就行，别再提示；
+            # 只有同号但金额不一样（可能票号认错）才待核
+            odd = [d for d in invoice_analysis.get("重复页") or [] if d.get("先见") and d.get("重复") and not d.get("金额一样")]
+            add("C-发票重复-1", "案件", "发票号码查重", "待核" if odd else "通过",
+                ("同号但金额不一样 %d 张，先看是不是票号认错" % len(odd) if odd else
+                 "重复上传的同一张发票 %d 张（尾号 %s），只算一张，内网重复的那张自动删" % (
+                     len(duplicates), "、".join(invoice_analysis["重复尾号"])))
+                + (("：" + "；".join(pages[:5])) if pages else ""))
         else:
             add("C-发票重复-1", "案件", "发票号码查重", "通过",
                 "%d 张，无重复" % invoice_analysis["张数"])
