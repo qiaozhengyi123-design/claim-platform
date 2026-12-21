@@ -44,7 +44,21 @@ async function main() {
   let gone = [];
   try { gone = JSON.parse(await readFile(BASE + "/原始/案件-" + WANT + "/已删重复影像.json", "utf8")).图片 || []; } catch { /* 还没删过 */ }
   dupList = dupList.filter((d) => keyOf(d.url) && keyOf(d.同于url) && !gone.includes(d.图片));   // 344：删过的不再删
-  if (!dupList.length) return "DEL_SKIP 没有带下载地址的重复页";
+  // 347：老的 重复影像.json 没写 同于类别（344 之前认的）——从 影像清单.json 补上，要留的那张在别的类别里就不用在本类找
+  //（DSH 344：0798/0817/0804 都是「要留的找不到」、只跳过不删）
+  try {
+    const man = JSON.parse(await readFile(BASE + "/原始/案件-" + WANT + "/影像清单.json", "utf8")).图片 || [];
+    const catOf = Object.fromEntries(man.map((m) => [m.图片, m.类别 || ""]));
+    for (const d of dupList) {
+      if (!d.同于类别 && catOf[d.同于]) d.同于类别 = catOf[d.同于];
+      if (!d.类别 && catOf[d.图片]) d.类别 = catOf[d.图片];
+    }
+  } catch { /* 没清单就照旧 */ }
+  // 要留的在杂项类别（事故证明/其他材料）、要删的在正经类别：不删（别把发票类里那张删了、留事故证明里那张）
+  const junk = (c) => /事故|其他材料/.test(String(c || ""));
+  const wrongWay = dupList.filter((d) => d.同于类别 && d.同于类别 !== d.类别 && junk(d.同于类别) && !junk(d.类别));
+  dupList = dupList.filter((d) => !wrongWay.includes(d));
+  if (!dupList.length) return wrongWay.length ? "DEL_SKIP 要留的都在事故证明/其他材料里，正经类别那张不删：" + wrongWay.map((d) => d.图片).join("、") : "DEL_SKIP 没有带下载地址的重复页（或都已删过）";
 
   // 找这件的初审详细页（只在 agent 空间里找；空间 0 是用户自己的；付款/财务空间不碰）
   let page = null, task = null;
