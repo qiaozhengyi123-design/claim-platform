@@ -10478,6 +10478,7 @@ function deskDetail(id, key) {
     try {
       const doc = readJson(path.join(d.dir, `单据识别-${key}.json`), null);
       const fix = readJson(path.join(d.dir, '单据类型更正.json'), {});
+      const delDup = new Set((readJson(path.join(d.dir, '已删重复影像.json'), {}).图片) || []);   // 344：内网已删掉的重复页
       images = ((doc && doc.逐页) || []).map((p) => {
         const rec = p.识别 || {};
         const machine = rec.类型 || (p.错误 ? '识别出错' : '未识别');
@@ -10487,7 +10488,7 @@ function deskDetail(id, key) {
         // 167：只有真存了转正的图（影像\\转正-原名）才显示它、才标「已转正」；老结果只记了「认字时转过」，图没转，不标（用户：说转正了其实没转正）
         const up = p.图片 ? '转正-' + p.图片 : '';
         const view = up && fs.existsSync(path.join(d.dir, '影像', up)) ? up : '';
-        const tag = [rec.续页 ? '续页' : '', view ? '已转正' : ''].filter(Boolean).join('、');   // 069
+        const tag = [rec.续页 ? '续页' : '', view ? '已转正' : '', delDup.has(p.图片 || '') ? '内网已删（重复）' : ''].filter(Boolean).join('、');   // 069；344
         return { n: p.序号, type: mine || machine, machine, fixed: !!mine, tag, name: (note && note.name) || '', clear: !!mine || (rec.清晰 !== false && !p.错误), tone: bad ? 'bad' : 'ok', file: p.图片 || '', view, _rec: rec };
       });
       labelImages(images);

@@ -1058,16 +1058,23 @@ def clear_score(score, n_lines):
     return round(float(score or 0) + min(int(n_lines or 0), 200) / 2000.0, 4)
 
 
+def _junk_cat(cat):
+    """344：杂项类别（事故证明、能够证明事故性质的其他材料）——重复时优先删这里的。"""
+    return 1 if re.search(r"事故|其他材料", str(cat or "")) else 0
+
+
 def find_duplicates(manifest, pages):
     """194：重复页（用户 12-12：完全一样的图 + 同号发票都在内网自动删）。
     ① md5 一样 = 同一张图传了几次（留第一张）；② 发票号码一样（金额也一样或认不出金额）= 同一张发票传了几次；
     ③ 245：同一张身份证/户口本页/出生证明/费用清单重拍重扫（内容键一样）——用户 12-14 授权；②③ 每组留最清楚的那张。"""
     dup, first_md5 = [], {}
     by_name = {m["图片"]: m for m in manifest}
-    for m in manifest:
+    # 344：同一张图传在几个类别里（发票又在事故证明/其他材料里传一遍，用户批 0776），留在正经类别里那张、删杂项类别里的
+    order = sorted(manifest, key=lambda m: _junk_cat(m.get("类别")))
+    for m in order:
         keep = first_md5.setdefault(m["md5"], m)
         if keep is not m:
-            dup.append(dict(m, 同于=keep["图片"], 同于url=keep.get("url", ""), 依据="完全一样的图"))
+            dup.append(dict(m, 同于=keep["图片"], 同于url=keep.get("url", ""), 同于类别=keep.get("类别", ""), 依据="完全一样的图"))
     done = {d["图片"] for d in dup}
     score = {m["图片"]: float(m.get("清晰分") or 0) for m in manifest}
     for p in pages:
@@ -1131,11 +1138,12 @@ def find_duplicates(manifest, pages):
         names = list(dict.fromkeys(x[0] for x in g))
         if len(names) < 2:
             continue
-        keep = max(names, key=lambda n: (score.get(n, 0), -names.index(n)))
+        keep = max(names, key=lambda n: (not _junk_cat(by_name[n].get("类别")), score.get(n, 0), -names.index(n)))
         for n in names:
             if n != keep and n not in done:
                 done.add(n)
-                dup.append(dict(by_name[n], 同于=keep, 同于url=by_name[keep].get("url", ""), 依据=g[0][2] + "（留最清楚的 %s）" % keep))
+                dup.append(dict(by_name[n], 同于=keep, 同于url=by_name[keep].get("url", ""), 同于类别=by_name[keep].get("类别", ""),
+                                依据=g[0][2] + "（留最清楚的 %s）" % keep))
     return dup
 
 
@@ -1156,14 +1164,17 @@ def local_manifest(case_dir):
     out = Path(case_dir)
     old = {}
     try:
-        old = {m["图片"]: m.get("url", "") for m in json.loads((out / "影像清单.json").read_text(encoding="utf-8-sig")).get("图片", [])}
+        old = {m["图片"]: m for m in json.loads((out / "影像清单.json").read_text(encoding="utf-8-sig")).get("图片", [])}
     except Exception:
         pass
     items = []
     for f in sorted((out / "影像").glob("*.jpg")):
         if f.name.startswith("转正-") or not re.match(r"(身份证明|单据)-\d+\.jpg$", f.name):
             continue
-        items.append({"图片": f.name, "类别": ID_CATEGORY if f.name.startswith("身份证明") else "", "url": old.get(f.name, ""), "md5": hashlib.md5(f.read_bytes()).hexdigest()})
+        o = old.get(f.name) or {}
+        # 344：类别也从上回的清单接（原来单据都写空，重认后重复页的类别是空，删重复时「表格里没找到这一类」）
+        items.append({"图片": f.name, "类别": ID_CATEGORY if f.name.startswith("身份证明") else o.get("类别", ""), "url": o.get("url", ""),
+                      "md5": hashlib.md5(f.read_bytes()).hexdigest()})
     return items
 
 
@@ -1355,6 +1366,10 @@ def selftest():
          and page_record(1, "事件1-费用类", ["医疗保险结算单", "统筹支付 800.00", "个人现金支付 200.00", "结算 合计 1000.00"], 0.95,
                          {"标题": ["医疗保险结算单"]})["识别"]["类型"] == "医保结算单"),
         ("266/281：红章——鲜红、淡粉红的圆章都认得出，红字标题、灰底黑字不算", _stamp_demo()),
+        ("344 同一张发票在费用类和事故证明里各传一张：删事故证明那张、记要留的类别",
+         [(d["图片"], d["同于"], d["同于类别"]) for d in find_duplicates(
+             [{"图片": "单据-02.jpg", "类别": "事件1-事故证明", "md5": "a", "url": "u2"},
+              {"图片": "单据-05.jpg", "类别": "事件1-费用类", "md5": "a", "url": "u5"}], [])] == [("单据-02.jpg", "单据-05.jpg", "事件1-费用类")]),
         ("338/339 大字：字号大的单据名排前面、机构名/宣传字/正文小字不算",
          big_lines([("某县人民医院", 200, 600, 20, 70), ("出院记录", 300, 500, 90, 140), ("宣传标语一行", 100, 700, 150, 180),
                     ("姓名", 50, 100, 300, 320), ("性别", 150, 200, 300, 320), ("年龄", 250, 300, 300, 320), ("科室", 350, 400, 300, 320),
