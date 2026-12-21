@@ -283,9 +283,11 @@ if (polPage) {
   const si = table.headers.findIndex((h) => h.includes("保单状态"));
   const ni = table.headers.findIndex((h) => h.includes("保单号"));
   const valid = [];
-  table.rows.forEach((r, i) => { if (String(r[si] || "").includes("有效")) valid.push({ i, no: r[ni] }); });
-  log("有效保单=" + valid.length);
-  diagPol.有效保单数 = valid.length;
+  // 346：现在「失效/中止/满期」的保单也打开收险种（用户批 0827：保单现在失效了，但出险那时是有效的；原来只开「有效」的，
+  // 4 张保单只收了 1 张，住院医疗那张没收到 → R5 待核）。退保/终止的不收。有效的排前面（业务员从第一张取）
+  table.rows.forEach((r, i) => { const st = String(r[si] || ""); if (/有效|失效|中止|满期/.test(st)) valid.push({ i, no: r[ni], live: st.includes("有效") }); });
+  log("有效保单=" + valid.filter((v) => v.live).length + " 失效/中止/满期保单=" + valid.filter((v) => !v.live).length);
+  diagPol.有效保单数 = valid.filter((v) => v.live).length;
 
   async function openPolicy(no) {
     const rc = await polPage.evaluate((targetNo) => {
@@ -340,7 +342,7 @@ if (polPage) {
   const orderedValid = valid.slice().sort((a, b) => {
     const ra = TARGET_POLICIES.includes(String(a.no || "").trim()) ? 1 : 0;
     const rb = TARGET_POLICIES.includes(String(b.no || "").trim()) ? 1 : 0;
-    return rb - ra;
+    return rb - ra || (b.live ? 1 : 0) - (a.live ? 1 : 0);
   });
   for (const v of orderedValid.slice(0, 6)) {
     const pd = await openPolicy(v.no);
@@ -381,7 +383,7 @@ if (polPage) {
       if (rtb && rtb.rows.length) {
         const gi = (n) => rtb.headers.findIndex((x) => x.includes(n));
         const iN = gi("险种名称"), iS = gi("险种状态"), iA = gi("生效日期"), iE = gi("保险止期"), iC = gi("险种编码"), iAm = gi("保额");
-        rs = rtb.rows.map((r) => ({ policy_no: valid[0].no, rider_code: iC >= 0 ? r[iC] || "" : "", rider_name: r[iN] || "", status: r[iS] || "", amount: iAm >= 0 ? r[iAm] || "" : "", start: String(r[iA] || "").slice(0, 10), end: String(r[iE] || "").slice(0, 10) }));
+        rs = rtb.rows.map((r) => ({ policy_no: orderedValid[0].no, rider_code: iC >= 0 ? r[iC] || "" : "", rider_name: r[iN] || "", status: r[iS] || "", amount: iAm >= 0 ? r[iAm] || "" : "", start: String(r[iA] || "").slice(0, 10), end: String(r[iE] || "").slice(0, 10) }));
         rs.forEach((r) => { r.period = r.start + " 至 " + r.end; });
       }
       chosen = orderedValid[0]; chosenPage = pd; chosenRiders = rs.length ? rs : (chosenRiders || []);
