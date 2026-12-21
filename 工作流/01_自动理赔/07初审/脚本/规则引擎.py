@@ -1745,7 +1745,7 @@ def compare(payload):
         return "、".join("%s %d 页" % (t, doc_types[t]) for t in types)
 
     has_images = bool(image_items) or bool(docs["页数"])
-    hospitalized = (bool(seen(*INPATIENT_TYPES))
+    hospitalized = (bool(seen(*INPATIENT_TYPES, "住院证"))   # 338：住院证/入院证说明住了院（不算住院病历全套）
                     or any("住院" in _cmp_text(row.get("treatment_status")) for row in event_rows)
                     or any(isinstance(inv, dict) and inv.get("住院") for inv in invoice_records))
     # 067：理赔层（出险原因、事件名）写了猫抓狗咬/划伤割伤裂伤摔伤/缝针这类，直接按意外（用户批文：看意外大多从理赔层就能判断）

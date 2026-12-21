@@ -81,9 +81,32 @@ def layout_of(txts, boxes, w, h):
     title = [i for i in items if (i[3] + i[4]) / 2 < 0.22 * h and abs((i[1] + i[2]) / 2 - w / 2) < 0.3 * w]
     title.sort(key=lambda i: i[3])
     short = sum(1 for i in items if len(i[0]) <= 6)
-    return {"标题": [i[0] for i in title[:3]], "竖排": round(vertical, 2),
+    return {"标题": [i[0] for i in title[:3]], "大字": big_lines(items, h), "竖排": round(vertical, 2),
             "表格度": round(short / len(items), 2) if len(items) >= 15 else 0.0, "金额列合计": money_column_sum(items),
             "合计行": row_amounts(items, r"合\s*计|总\s*计|合计金额"), "小计行": row_amounts(items, r"小\s*计")}   # 315 试过用 TOTAL_LABEL：表头「费用总额：」右边读到别的数（0746），退回
+
+
+INSTITUTION_END = re.compile(r"(医院|院|中心|卫生所|诊所|门诊部|卫生站|服务站|公司|局)$")
+
+
+def big_lines(items, h, ratio=1.3, top=0.45, n=4):
+    """338：用户 12-21 的思路——单据名字比正文字号大。横排字的框高 ≈ 字号；比本页正文（框高中位数）大 1.3 倍以上、
+    在上半页（上 45%）、2~24 个字的行算「大字」，按字号从大到小排，最多 4 行。医院/中心这种机构名（也常是大字）不算。
+    按位置挑的「标题」会挑到别的行（宣传字、上一张纸露出来的字），大字先看。"""
+    horiz = [(t, y1 - y0) for t, x0, x1, y0, y1 in items if (x1 - x0) >= (y1 - y0) and len(_flat_cn(t)) >= 2]
+    if len(horiz) < 5:
+        return []
+    hs = sorted(x[1] for x in horiz)
+    med = hs[len(hs) // 2] or 1.0
+    big = [(t, y1 - y0) for t, x0, x1, y0, y1 in items
+           if (x1 - x0) >= (y1 - y0) and (y0 + y1) / 2 < top * h and 2 <= len(_flat_cn(t)) <= 24
+           and (y1 - y0) >= ratio * med and not INSTITUTION_END.search(_flat_cn(t))]
+    big.sort(key=lambda x: -x[1])
+    return [t for t, _ in big[:n]]
+
+
+def _flat_cn(t):
+    return re.sub(r"\s+", "", str(t or ""))
 
 
 def row_amounts(items, label):
@@ -358,12 +381,14 @@ def doc_image_urls(bundle, host):
 def page_record(index, cat, lines, score, layout=None, qr=""):
     text = "\n".join(lines)
     kind, why = 单据规则.classify_why(text)
-    by_title = 单据规则.title_type(list((layout or {}).get("标题") or []) + 单据规则.head_titles(lines))   # 309：标题区 = 版面标题 + 最上面几行
+    # 338：标题区 = 大字（按字号从大到小，用户 12-21）+ 版面标题 + 最上面几行；title_type 按这个顺序先对上谁算谁
+    big = list((layout or {}).get("大字") or [])
+    by_title = 单据规则.title_type(big + list((layout or {}).get("标题") or []) + 单据规则.head_titles(lines))
     if by_title == "发票" and 单据规则.looks_list_not_invoice(单据规则._flat(text)):
         by_title = ""   # 267：标题区认出「票据」，正文却是清单表头、没有票头（清单页眉印着医院收费处）→ 不按标题当发票
     # 315：最上面几行里的陌生标题也算（主脑看图：0710「一次性介入耗材使用记录单」版面标题挑成了上一张纸露出来的「有效期…」，
     # 陌生标题没认着，被正文「规格/数量」带成了清单）
-    odd_title = "" if by_title else next((x for x in list((layout or {}).get("标题") or []) + [t for t in 单据规则.head_titles(lines) if not re.search(r"\d", t)]
+    odd_title = "" if by_title else next((x for x in big + list((layout or {}).get("标题") or []) + [t for t in 单据规则.head_titles(lines) if not re.search(r"\d", t)]
                               if 单据规则.looks_like_title(x)), "")
     if by_title:
         kind, why = by_title, "标题"   # 069：有标题就按标题定（用户口径），正文关键词只在没标题时兜底
@@ -375,7 +400,7 @@ def page_record(index, cat, lines, score, layout=None, qr=""):
     verdict, ev2 = 单据规则.invoice_or_list(text, qr)
     money_n = len(re.findall(r"(?<![\d.])\d+\.\d{2}(?![\d.])", text))   # 日期「2026.10.22」不算
     if by_title and by_title != "费用清单" and verdict == "费用清单" and "清单表头" in ev and \
-            any(单据规则.title_type([t]) == "费用清单" for t in list((layout or {}).get("标题") or []) + 单据规则.head_titles(lines)):
+            any(单据规则.title_type([t]) == "费用清单" for t in big + list((layout or {}).get("标题") or []) + 单据规则.head_titles(lines)):
         # 315：标题区同时有别的单据标题和清单标题（主脑看图：0753 单据-22 清单第2页上面压着一张出院证，露出「出院证」三个字），
         # 正文又是清单（表头+清单证据）→ 按清单
         kind, why = "费用清单", "标题区有清单标题、正文是清单（%s）" % "、".join(ev)
@@ -460,6 +485,8 @@ def page_record(index, cat, lines, score, layout=None, qr=""):
         rec["类型来源"] = "标题" if by_title else "正文"
         if layout.get("标题"):
             rec["标题"] = layout["标题"][0][:30]
+        if big:
+            rec["大字"] = big[0][:30]   # 338：本页字号最大的那行（诊断用）
         if odd_title:
             rec["陌生标题"] = odd_title[:30]
         rec["表格度"] = layout.get("表格度", 0.0)
@@ -603,7 +630,7 @@ def doc_page(engine, index, cat, data):
         best = None
         for turn in (0, 2):
             l2, s2, y2 = ocr_layout(engine, data, side, rotate=turn)
-            good = s2 * len(l2) * (1.5 if 单据规则.title_type(y2["标题"]) else 1.0)
+            good = s2 * len(l2) * (1.5 if 单据规则.title_type(y2.get("大字", []) + y2["标题"]) else 1.0)
             if best is None or good > best[0]:
                 best = (good, l2, s2, y2, turn)
         # 238：竖排占七成以上就是横着拍的，直接用转过来里认得好的那个（0637 费用清单 37/38 竖框 0.8，原来横着认分数也不低，没转）
@@ -1325,6 +1352,13 @@ def selftest():
          and page_record(1, "事件1-费用类", ["医疗保险结算单", "统筹支付 800.00", "个人现金支付 200.00", "结算 合计 1000.00"], 0.95,
                          {"标题": ["医疗保险结算单"]})["识别"]["类型"] == "医保结算单"),
         ("266/281：红章——鲜红、淡粉红的圆章都认得出，红字标题、灰底黑字不算", _stamp_demo()),
+        ("338 大字：字号大的单据名排前面、机构名不算、正文小字不算",
+         big_lines([("某县人民医院", 200, 600, 20, 70), ("出院记录", 300, 500, 90, 140), ("宣传标语一行", 100, 700, 150, 180),
+                    ("姓名", 50, 100, 300, 320), ("性别", 150, 200, 300, 320), ("年龄", 250, 300, 300, 320), ("科室", 350, 400, 300, 320),
+                    ("入院日期", 450, 560, 330, 350), ("出院日期", 50, 160, 360, 380)], 1100) == ["出院记录", "宣传标语一行"]),
+        ("338 大字：行太少不判", big_lines([("出院记录", 0, 200, 0, 60), ("姓名", 0, 50, 100, 120)], 1100) == []),
+        ("338 大字排前：大字是出院证、版面标题是宣传字 → 出院小结",
+         page_record(1, "医疗类", ["健康中国", "出院证", "姓名 某某", "诊断 某某"], 0.9, {"标题": ["健康中国"], "大字": ["出院证"], "竖排": 0, "表格度": 0})["识别"]["类型"] == "出院小结"),
         ("版面：上方中间那行是标题", layout_of(["某县人民医院", "住院病案首页", "姓名", "性别"], [[[300, 20], [500, 20], [500, 50], [300, 50]], [[320, 60], [480, 60], [480, 90], [320, 90]], [[50, 300], [100, 300], [100, 320], [50, 320]], [[150, 300], [200, 300], [200, 320], [150, 320]]], 800, 1100)["标题"] == ["某县人民医院", "住院病案首页"]),
         ("版面：竖排多=图横着", layout_of(["门诊收费票据", "现金支付"], [[[10, 10], [40, 10], [40, 300], [10, 300]], [[60, 10], [90, 10], [90, 200], [60, 200]]], 800, 1100)["竖排"] == 1.0),
         ("续页：病案首页下一张认不出→病案首页续页；认出别的具体类型的不接", _link_demo() == ["病案首页", "病案首页", "检查报告", "发票", "费用清单", "门诊病历"]),
