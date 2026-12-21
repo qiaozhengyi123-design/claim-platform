@@ -322,6 +322,16 @@ def selftest():
     return 0 if all(ok for _, ok in checks) else 1
 
 
+def daytime_full_blocked(only):
+    """339：用户 12-21——白天别跑全量（全库体检/批量重认会把电脑占满、拖慢自动付款）。规定了 DSH 也会过段时间忘，
+    所以写进代码：每天 08:00~18:00 不带 --only 的全量直接拒绝，不留开关；要白天跑全量得用户发话、主脑改这里。"""
+    import time as _t
+    if only or not (8 <= _t.localtime().tm_hour < 18):
+        return False
+    print("DAYTIME_BLOCK 白天 08:00~18:00 不跑全量（会拖慢自动付款）。18:00 以后再跑，或只跑点名的：--only 立案号")
+    return True
+
+
 def main(argv):
     if "--selftest" in argv:
         return selftest()
@@ -335,6 +345,8 @@ def main(argv):
         return 2
     only = set(argv[argv.index("--only") + 1].split(",")) if "--only" in argv else None
     limit = int(argv[argv.index("--limit") + 1]) if "--limit" in argv else 0
+    if daytime_full_blocked(only):
+        return 3
     return run(only, limit)
 
 
