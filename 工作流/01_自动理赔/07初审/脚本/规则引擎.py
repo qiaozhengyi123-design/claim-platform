@@ -289,6 +289,9 @@ def _rider_fits(name, family=""):
     return any(w in name for w in MEDICAL_WORDS)
 
 
+LIVE_STATUS = ("有效", "满期", "失效")   # 343：出险时在保看保期；退保/终止中途停掉的不算
+
+
 def _covering_medical(policies, accident_date, family=""):
     """178：出险那天在保的全部医疗类险种（规则同 check_medical_policy：有效/满期、名称像医疗、保期盖住出险日期）。
     187：按 _claim_family 只取对应那类（疾病、意外各算各的保额，用户批 0691/0677）。"""
@@ -300,7 +303,7 @@ def _covering_medical(policies, accident_date, family=""):
     for item in policies or []:
         status = str(item.get("status") or item.get("状态") or item.get("保单状态") or "")
         name = str(item.get("rider_name") or item.get("险种名称") or item.get("险种") or "")
-        if ("有效" not in status and "满期" not in status) or not _rider_fits(name, family):
+        if not any(w in status for w in LIVE_STATUS) or not _rider_fits(name, family):
             continue
         start, end = _policy_dates(item)
         try:
@@ -358,7 +361,9 @@ def check_medical_policy(policies, accident_date, fallback_date=None,
     医疗案件若事件日期早于保单生效，允许按案件立案日期复核一次，并在结果里标注。
     134：状态是采集当天的状态。出险那年在保、现在已「满期」（保期到了自然结束）的险种也算，
     只要保期覆盖出险日期（用户批 0623/0625：续保后旧一年那条显示满期，新一年那条从出险后才生效）；
-    退保/失效/终止这类中途停掉的仍不算。
+    退保/终止这类中途停掉的仍不算。
+    343：「失效」也算——只要出险日期在这条险种的保期里（用户批 0827：出险 10-28，险种现在失效了，但出险期间保单是有效的）。
+    采集拿不到失效日期，按保期判；说明里写「现已失效」。
     """
     try:
         accident = _parse_date(accident_date)
@@ -368,7 +373,7 @@ def check_medical_policy(policies, accident_date, fallback_date=None,
     effective = []
     for item in policies or []:
         status = str(item.get("status") or item.get("状态") or item.get("保单状态") or "")
-        if "有效" not in status and "满期" not in status:
+        if not any(w in status for w in LIVE_STATUS):
             continue
         name = str(item.get("rider_name") or item.get("险种名称") or item.get("险种") or "")
         if not _rider_fits(name, family):
@@ -379,18 +384,21 @@ def check_medical_policy(policies, accident_date, fallback_date=None,
         if family:
             # 187：申请的是哪类就找哪类（用户批 0692/0690/0686/0674…：疾病找住院医疗、意外找意外伤害医疗、重疾找重大疾病）
             others = [str(i.get("rider_name") or i.get("险种名称") or i.get("险种") or "") for i in policies or []
-                      if any(w in str(i.get("status") or i.get("状态") or i.get("保单状态") or "") for w in ("有效", "满期"))]
+                      if any(w in str(i.get("status") or i.get("状态") or i.get("保单状态") or "") for w in LIVE_STATUS)]
             return {"通过": False, "原因": "无对应险种", "问题": ["申请的是%s，没找到有效的「%s」类险种%s" % (
                 {"重疾": "重疾", "意外": "意外", "疾病": "疾病"}[family], FAMILY_LABEL[family],
                 "（有效险种：%s）" % "、".join(others[:6]) if others else "")], "医疗险种": []}
         return {"通过": False, "原因": "无医疗类", "问题": ["没有有效医疗类险种"], "医疗险种": []}
 
     # 187：几条都盖住出险日期时取最新一年的（用户批 0676：有最新的 2026-09-07~2027-09-07）
+    # 343：有住院医疗的先取住院医疗（用户批 0830：有住院医疗优先读住院医疗的保额），同类里再取最新一年
     def _start_key(item):
+        name = str(item.get("rider_name") or item.get("险种名称") or item.get("险种") or "")
         try:
-            return _parse_date(_policy_dates(item)[0])
+            d = _parse_date(_policy_dates(item)[0])
         except Exception:
-            return date.min
+            d = date.min
+        return ("住院" in name and "医疗" in name, d)
     effective.sort(key=_start_key, reverse=True)
     for item in effective:
         name = str(item.get("rider_name") or item.get("险种名称") or item.get("险种") or "")
@@ -398,8 +406,9 @@ def check_medical_policy(policies, accident_date, fallback_date=None,
         start, end = _policy_dates(item)
         try:
             if start and end and _parse_date(start) <= accident <= _parse_date(end):
-                if "满期" in str(item.get("status") or item.get("状态") or item.get("保单状态") or ""):
-                    name += "，现已满期、出险时在保"
+                st = str(item.get("status") or item.get("状态") or item.get("保单状态") or "")
+                if "满期" in st or "失效" in st:
+                    name += "，现已%s、出险日期在保期内" % ("满期" if "满期" in st else "失效")
                 return {
                     "通过": True,
                     "问题": [],
@@ -1342,7 +1351,7 @@ def compare(payload):
                     # 190：意外医疗责任常附在主险「××意外伤害保险」里，不单列险种（用户批 0531：点开主险详情附加了意外伤害医疗）
                     main = [str(i.get("险种名称") or i.get("rider_name") or "") for i in inputs["policies"]
                             if "意外" in str(i.get("险种名称") or i.get("rider_name") or "")
-                            and any(w in str(i.get("保单状态") or i.get("状态") or i.get("status") or "") for w in ("有效", "满期"))]
+                            and any(w in str(i.get("保单状态") or i.get("状态") or i.get("status") or "") for w in LIVE_STATUS)]
                     if main:
                         text = "没有单列的意外伤害医疗险种，但有「%s」：意外医疗责任可能附在主险里，点开主险详情看保障责任" % "、".join(main[:3])
                 add("R5", "保单层", "医疗险种覆盖出险日期", "待核", text)
@@ -1368,6 +1377,10 @@ def compare(payload):
 
     # ---- 178：保额（用户 12-11：有效险种保额 4500 以下直接判简易）、同保单年度既往赔付（赔了多少、超没超保额） ----
     cover = _covering_medical(inputs.get("policies"), inputs.get("accident_date"), family)
+    # 343：有住院医疗就只读住院医疗的保额（用户批 0830），不跟别的医疗险种混加
+    inpat = [c for c in cover if "住院" in str(c.get("险种名称") or c.get("rider_name") or "") and "医疗" in str(c.get("险种名称") or c.get("rider_name") or "")]
+    if inpat:
+        cover = inpat
     if cover and len(cover) > 1:   # 187：同类几条都盖住时，保单年度按最新一年那条算（用户批 0690）
         def _ck(c):
             try:
