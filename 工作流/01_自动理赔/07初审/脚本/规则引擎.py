@@ -1895,7 +1895,6 @@ def compare(payload):
             put("C-材料-事故证明", "事故证明", "待核", "病历没逐页识别，无法确认受伤经过")
 
     # 5. 医保：住院发票医保报了就行；没报要分割单；都没有就电话核实（门诊发票一般医保不报，不查）
-    pooled_no_sheet = False   # 332：医保报了却没见结算单
     inpatient_invoices = [inv for inv in invoice_records if isinstance(inv, dict) and inv.get("住院")]
     if not inpatient_invoices and hospitalized:
         inpatient_invoices = [inv for inv in invoice_records if isinstance(inv, dict)]
@@ -1910,7 +1909,6 @@ def compare(payload):
             add("C-医保-分割单", "材料", "医保报销或分割单", "通过", "有医保结算单 %d 页%s（金额不用核）" % (doc_types["医保结算单"], "，有红章" if stamps else "（看有没有红章）"))
         elif pooled > 0:
             add("C-医保-分割单", "材料", "医保报销或分割单", "通过", "发票上显示医保已报销（没见单独的医保结算单）")
-            pooled_no_sheet = True
         elif seen("分割单"):
             add("C-医保-分割单", "材料", "医保报销或分割单", "通过", "医保没报，有分割单")
         elif seen("医保结算单"):
@@ -2130,10 +2128,6 @@ def compare(payload):
                 r.update({"状态": "通过", "说明": "%s不看%s（原：%s）" % (cls, mat, r["说明"])})
             elif need == "有最好":
                 r.update({"状态": "通过", "说明": "%s：%s非必须，没有不卡（原：%s）" % (cls, mat, r["说明"])})
-        if pooled_no_sheet and material_need(cls, "医保结算单").get("要不要") in ("必须", "条件"):
-            # 用户表：住院医保报销了就要医保结算单（要红章）
-            ms = next(r for r in rules if r["编号"] == "C-医保-分割单")
-            ms.update({"状态": "待核", "说明": "%s：发票上显示医保已报销，要盖红章的医保结算单，影像里没认出" % cls})
         if docs["页数"]:
             codes = {r["编号"] for r in rules}
             need_of = lambda m: material_need(cls, m).get("要不要")
