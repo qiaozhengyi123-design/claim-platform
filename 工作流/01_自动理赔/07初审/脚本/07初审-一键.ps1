@@ -45,6 +45,7 @@ $StmtMjs = Join-Path $Base '07初审-传情况说明.mjs'
 $ApiMjs = Join-Path $Base '接口拉取_只读.mjs'
 $ApiPy = Join-Path $Base '接口对比.py'
 $OcrScript = Join-Path $Base '影像识别.py'
+$env:CLAIM_OCR_CALLER = '一键'   # 354：白天只有一键（值守跑新件）能认字，影像识别.make_engine 认这个
 $CloudScript = Join-Path $Base '影像云识别.py'
 # 装了 rapidocr 的那个 python（010 反馈：C:\Users\qzy\Tools\rapidocr，DSH 自带 python 没有 rapidocr）。找不到就跳过 OCR
 $OcrPy = 'C:\Users\qzy\Tools\rapidocr\Scripts\python.exe'
@@ -506,6 +507,7 @@ try {
             try { $ver = ((& $OcrPy (Join-Path $Base '影像识别.py') --version 2>$null) | Select-Object -Last 1).Trim() } catch {}
             $stale = @()
             $rejudge = @()
+            $refetch = ''
             foreach ($c in $lst.cases) {
                 if (-not $c.case_no) { continue }
                 if ($skip -contains [string]$c.case_no) { Say ('跳过 ' + ([string]$c.case_no).Substring([Math]::Max(0, ([string]$c.case_no).Length - 4)) + '（用户说不进自动初审）'); continue }
@@ -532,6 +534,38 @@ try {
                 }
                 $targets += $c.case_no
             }
+            # 362：已不在待办、还留在本机的件也重判——工作台上能看到，旧说法（基本通过但信息不全）会一直挂着（DSH 350：18 条）；待办的排前面
+            if ($RuleVer) {
+                foreach ($d in @(Get-ChildItem -LiteralPath (Join-Path $Base '原始') -Directory -Filter '案件-*' -ErrorAction SilentlyContinue)) {
+                    $no = $d.Name.Substring(3)
+                    if (-not $no -or $rejudge -contains $no -or $targets -contains $no) { continue }
+                    if ((Test-Path -LiteralPath (Join-Path $d.FullName '跳过.json')) -or -not (Test-Path -LiteralPath (Join-Path $d.FullName '对比结果.json'))) { continue }
+                    $jv = ''
+                    try { $jv = (Get-Content -LiteralPath (Join-Path $d.FullName '判定版本.txt') -Raw -Encoding UTF8).Trim() } catch {}
+                    if ($jv -ne $RuleVer) { $rejudge += $no }
+                }
+            }
+            # 363：险种没采全的（一直在加载/明细表为空/打不开/没读全）自动补采：不重新认图，没有新案的轮次才做、一轮 1 件、隔 30 分钟、最多 3 次
+            if (-not $targets.Count) {
+                foreach ($c in $lst.cases) {
+                    $no = [string]$c.case_no
+                    if (-not $no -or $skip -contains $no) { continue }
+                    $dir = Join-Path $Base ('原始\案件-' + $no)
+                    $xf = LatestFile $dir 'Ego-07-补采2-*.json'
+                    if (-not $xf -or (Test-Path -LiteralPath (Join-Path $dir '跳过.json'))) { continue }
+                    $miss = ''
+                    try { $miss = @((Get-Content -LiteralPath $xf -Raw -Encoding UTF8 | ConvertFrom-Json).missing) -join '；' } catch {}
+                    if ($miss -notmatch '险种表|险种明细|保单 \S+ 打不开') { continue }
+                    $mk = Join-Path $dir '险种补采.json'
+                    $n = 0; $at = [datetime]::MinValue
+                    try { $m = Get-Content -LiteralPath $mk -Raw -Encoding UTF8 | ConvertFrom-Json; $n = [int]$m.n; $at = [datetime]$m.at } catch {}
+                    if ($n -ge 3 -or ((Get-Date) - $at).TotalMinutes -lt 30) { continue }
+                    [IO.File]::WriteAllText($mk, (@{ n = $n + 1; at = (Get-Date).ToString('s'); why = $miss } | ConvertTo-Json), (New-Object System.Text.UTF8Encoding($false)))
+                    Say ('险种没采全，补采 ' + $no.Substring([Math]::Max(0, $no.Length - 4)) + '（第 ' + ($n + 1) + ' 次，不重新认图）：' + $miss)
+                    $targets += $no; $refetch = $no
+                    break
+                }
+            }
             if ($stale.Count) {
                 Say ('老版本认图、还在待办的 ' + $stale.Count + ' 件排在后面重跑')
                 # 322：老件重跑一轮最多 1 件、有新案的轮次不排——重跑一件要整件进内网重采重认，排满一轮会跑一个多小时，
@@ -555,16 +589,18 @@ try {
     foreach ($no in $targets) {
         $idx++
         try { & $prog $idx $no } catch {}
+        $keep = $SkipImages; if ($refetch -and $no -eq $refetch) { $SkipImages = $true }
         try { $results += Do-Case $no } catch { Say ('案件 ' + $no + ' 中断：' + $_.Exception.Message); $results += [pscustomobject]@{ case_no = $no; ok = $false; msg = $_.Exception.Message } }
+        $SkipImages = $keep
     }
     # 333：规则改过、还在待办的老结论本地重判（一轮最多 20 件；认图版本也过期的那件会整件重跑，不在这重判）
     $rj = @($rejudge | Where-Object { $targets -notcontains $_ } | Select-Object -First 20)
     if ($rj.Count) {
-        Say ('规则改过，待办里 ' + $rejudge.Count + ' 件老结论本地重判，本轮 ' + $rj.Count + ' 件')
+        Say ('规则改过，' + $rejudge.Count + ' 件老结论本地重判，本轮 ' + $rj.Count + ' 件')
         $rjOk = 0
         foreach ($no in $rj) {
             if (-not (Step-Check)) { break }
-            try { $c2 = Do-Compare $no; if ($c2.ok) { $rjOk++ } else { Say ('重判 ' + $no.Substring([Math]::Max(0, $no.Length - 4)) + ' 失败：' + $c2.msg) } } catch { Say ('重判中断：' + $_.Exception.Message) }
+            try { $c2 = Do-Compare $no; if ($c2.ok) { $rjOk++ } else { try { [IO.File]::WriteAllText((Join-Path (Join-Path $Base ('原始\案件-' + $no)) '判定版本.txt'), $RuleVer, (New-Object System.Text.UTF8Encoding($false))) } catch {}; Say ('重判 ' + $no.Substring([Math]::Max(0, $no.Length - 4)) + ' 失败：' + $c2.msg) } } catch { Say ('重判中断：' + $_.Exception.Message) }
         }
         Say ('重判完 ' + $rjOk + '/' + $rj.Count + ' 件')
     }

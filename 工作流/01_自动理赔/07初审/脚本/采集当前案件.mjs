@@ -21,6 +21,36 @@ const TABLE_FN = () => {
     rows: [...x.querySelectorAll(".el-table__body tbody tr")].map((tr) => [...tr.querySelectorAll("td")].map(t)),
   }));
 };
+// 363：看页面是不是「加载中」（用户 12-22：又识别不到有效险种，问能不能看到加载中这个状态）。
+// 原来险种表只按死时间等（20 秒左右），网页慢一点就读成空。现在：还在转圈就一直等，转圈停了、表里有行且两次一样才读；
+// 转圈停了还没行，再多等 IDLE_MS（请求刚发出、圈还没转起来也算在这里）。所有等待加起来不超过 WAIT_BUDGET（一键 480 秒强停）
+const IDLE_MS = 20000;
+const WAIT_BUDGET = 200000;
+let waited = 0;
+const LOAD_FN = (needHeader) => {
+  const vis = (e) => { const cs = getComputedStyle(e); return cs.display !== "none" && cs.visibility !== "hidden" && !!(e.offsetWidth || e.offsetHeight || e.getClientRects().length); };
+  const t = (e) => ((e.innerText || e.textContent || "") + "").replace(/\s+/g, " ").trim();
+  const tb = [...document.querySelectorAll(".el-table")].filter(vis).find((x) => !needHeader || [...x.querySelectorAll(".el-table__header th")].map(t).includes(needHeader));
+  return {
+    busy: document.readyState !== "complete" || [...document.querySelectorAll(".el-loading-mask,.el-loading-spinner,.el-button.is-loading,.el-icon-loading,#nprogress .bar")].some(vis),
+    rows: tb ? tb.querySelectorAll(".el-table__body tbody tr").length : 0,
+  };
+};
+async function waitTable(pg, needHeader, maxMs = 90000) {
+  const t0 = Date.now();
+  let last = -1, idle = t0, same = t0, saw = false, s = { busy: false, rows: 0 };
+  while (Date.now() - t0 < maxMs && waited + (Date.now() - t0) < WAIT_BUDGET) {
+    s = await pg.evaluate(LOAD_FN, needHeader).catch(() => ({ busy: true, rows: 0 }));
+    if (s.busy) { saw = true; idle = Date.now(); }
+    if (s.rows !== last) { last = s.rows; same = Date.now(); }
+    else if (s.rows > 0 && (!s.busy || Date.now() - same > 8000)) break;   // 表早就有行、8 秒没变：转的是页面别处的圈，不陪它等
+    if (!s.busy && !s.rows && Date.now() - idle > IDLE_MS) break;
+    await pg.waitForTimeout(500);
+  }
+  const ms = Date.now() - t0;
+  waited += ms;
+  return { 行: s.rows, 还在加载: s.busy, 见过转圈: saw, 毫秒: ms };
+}
 // 读险种表：翻完所有分页，返回 {headers, rows}
 async function readRiderPages(pg) {
   // 298：翻页按钮要用险种表自己的那条分页（DSH 296：原来取页面上第一个分页条，0743 那张保单险种正好 20 条、像只读了第 1 页，
@@ -68,10 +98,11 @@ async function readRiderPages(pg) {
     }
     const first = (d.rows[0] || []).join("|");
     if (!(await pg.evaluate(nextFn))) break;
-    for (let w = 0; w < 10; w++) {   // 等表换页（第一行变了）
+    for (let w = 0; w < 100; w++) {   // 等表换页（第一行变了）；363：还在转圈就接着等（最多 30 秒），原来 3 秒就读、慢的时候整页漏掉
       await pg.waitForTimeout(300);
       const d2 = await pg.evaluate(pickFn);
-      if (d2 && (d2.rows[0] || []).join("|") !== first) break;
+      if (d2 && d2.rows.length && (d2.rows[0] || []).join("|") !== first) break;
+      if (w >= 9 && !(await pg.evaluate(LOAD_FN, "险种名称")).busy) break;
     }
   }
   return { headers: headers || [], rows: all, total };
@@ -264,18 +295,10 @@ const diagPol = { 保单信息页打开: !!polPage, 有效保单数: 0, 选中�
 if (polPage) {
   // 336：这张保单表要 ~8 秒才出行（表头 2 秒就出来了），原来只等 ~5 秒就读 → 0 行 → 有效保单 0 → 不开保单详情 → 业务员取不到（0800）。
   // 等到表里有行、且行数两次一样（最多 20 秒）；真没有保单的空案等满 20 秒照样往下走
-  let lastRows = -1;
-  for (let i = 0; i < 40; i++) {
-    const n = await polPage.evaluate(() => {
-      const vis = (e) => { const r = e.getBoundingClientRect(); return !!(e.offsetWidth || e.offsetHeight || r.width || r.height); };
-      const tb = [...document.querySelectorAll(".el-table")].filter(vis)[0];
-      return tb ? tb.querySelectorAll(".el-table__body tbody tr").length : 0;
-    }).catch(() => 0);
-    if (n > 0 && n === lastRows) break;
-    lastRows = n;
-    await polPage.waitForTimeout(500);
-  }
-  diagPol.保单表行数 = Math.max(lastRows, 0);
+  // 363：改成看转圈——还在加载就接着等
+  const wp = await waitTable(polPage, "");
+  diagPol.保单表等待 = wp;
+  diagPol.保单表行数 = wp.行;
   const pt = await polPage.evaluate(TABLE_FN);
   const table = pt[0];
   const hi = table.headers.findIndex((h) => h.includes("投保人"));
@@ -323,15 +346,6 @@ if (polPage) {
         const el = els.find((x) => t(x) === "保单详情") || els[0];
         if (el) el.click();
       });
-      for (let i = 0; i < 24; i++) {
-        const has = await pd.evaluate(() => [...document.querySelectorAll(".el-table")].some((t) => {
-          const hs = [...t.querySelectorAll(".el-table__header th")].map((x) => ((x.innerText || "") + "").trim());
-          return hs.includes("险种名称") && t.querySelectorAll(".el-table__body tbody tr").length > 0;
-        }));
-        if (has) break;
-        await pd.waitForTimeout(500);
-      }
-      await pd.waitForTimeout(800);
     }
     return pd;
   }
@@ -345,15 +359,22 @@ if (polPage) {
     return rb - ra || (b.live ? 1 : 0) - (a.live ? 1 : 0);
   });
   for (const v of orderedValid.slice(0, 6)) {
-    const pd = await openPolicy(v.no);
-    if (!pd) { missing.push("保单 " + v.no.slice(-4) + " 打不开"); continue; }
-    let riderTable = await readRiderPages(pd);
-    for (let i = 0; i < 12 && (!riderTable || !riderTable.rows.length); i++) {
-      await pd.waitForTimeout(500);
+    // 363：等加载完再读；读到空的、或「共 N 条」没读全的，关掉重开一次
+    let pd = null, riderTable = null, w = null, tries = 0;
+    for (; tries < 2; tries++) {
+      if (pd) await pd.close().catch(() => {});
+      pd = await openPolicy(v.no);
+      if (!pd) continue;
+      w = await waitTable(pd, "险种名称");
       riderTable = await readRiderPages(pd);
+      if (riderTable.rows.length && !(riderTable.total != null && riderTable.rows.length < riderTable.total)) break;
+      if (waited >= WAIT_BUDGET) break;
     }
-    if (!riderTable || !riderTable.rows.length) {
-      missing.push("保单 " + v.no.slice(-4) + " 险种明细表为空（保单详情页无行）");
+    if (!pd) { missing.push("保单 " + v.no.slice(-4) + " 打不开"); continue; }
+    (diagPol.险种表等待 = diagPol.险种表等待 || []).push({ 保单: v.no.slice(-4), 重开: Math.min(tries, 1), 读到: riderTable.rows.length, 共: riderTable.total, ...w });
+    log("险种表 " + v.no.slice(-4) + " " + JSON.stringify(diagPol.险种表等待.at(-1)));
+    if (!riderTable.rows.length) {
+      missing.push("保单 " + v.no.slice(-4) + (w.还在加载 ? " 险种表一直在加载（最后一次等了 " : " 险种明细表为空（页面没在加载，等了 ") + Math.round(w.毫秒 / 1000) + " 秒，重开过 " + Math.min(tries, 1) + " 次）");
       await pd.close().catch(() => {});
       continue;
     }
@@ -378,6 +399,7 @@ if (polPage) {
   if (!chosenPage && orderedValid.length) {
     const pd = await openPolicy(orderedValid[0].no);
     if (pd) {
+      await waitTable(pd, "险种名称", 30000);
       const rtb = await readRiderPages(pd);
       let rs = [];
       if (rtb && rtb.rows.length) {

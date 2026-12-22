@@ -925,7 +925,8 @@ def _problem_kind(rule):
     code = str(rule.get("编号") or "")
     st = rule.get("状态")
     if code == "R5":
-        return "没有相关险种"
+        # 362：险种没采到（DSH 350：0844/0817 保单表是空的）不能说成「没有相关险种」——那是信息没取全
+        return "客户信息不完整" if re.search(r"缺输入|不是列表|无法判定", str(rule.get("说明") or "")) else "没有相关险种"
     # 351：用户 12-22——同保单年度赔过不算疑点，只看保额用没用完；用完了单列「保额已用完」；保额/既往赔案没取到算信息不完整
     if code == "R7":
         return "保额已用完" if st == "命中" else "客户信息不完整"
