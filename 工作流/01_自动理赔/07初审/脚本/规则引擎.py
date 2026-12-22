@@ -1704,7 +1704,12 @@ def compare(payload):
         if holder_same is False:
             hcode = _cmp_text(holder_policy.get("职业代码"))
             if hcode and occupation_info(hcode):
-                fix.append({"谁": "投保人", "代码": hcode, "名称": _cmp_text(holder_policy.get("职业名称")) or str(occupation_info(hcode).get("工作内容", ""))})
+                # 348：投保人和被保人是同一个人、保单上被保人那栏没职业代码（只写了名称）→ 理赔层两个框都是这个人，
+                # 按投保人那栏的代码改（用户批 0824「直接改成保单层的」；0733/0710 同样）。被保人有自己的代码就不按投保人改
+                hn, inn = _cmp_text(holder_policy.get("姓名")), _cmp_text(insured_policy.get("姓名"))
+                same_person = bool(hn) and hn == inn and not _cmp_text(insured_policy.get("职业代码"))
+                fix.append({"谁": "投保人", "代码": hcode, "名称": _cmp_text(holder_policy.get("职业名称")) or str(occupation_info(hcode).get("工作内容", "")),
+                            "同一人": same_person})
             else:
                 status = "待核"
                 detail += "；投保人保单职业%s不在现行职业表，人工看" % ("代码 " + hcode if hcode else "没有代码")

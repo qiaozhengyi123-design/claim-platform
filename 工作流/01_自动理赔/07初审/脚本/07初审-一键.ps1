@@ -393,6 +393,8 @@ function Do-Case([string]$no) {
                 $res = Get-Content -LiteralPath (Join-Path $dir '对比结果.json') -Raw -Encoding UTF8 | ConvertFrom-Json
                 $occ = @($res.'规则' | Where-Object { $_.'编号' -eq 'C-职业-1' })[0]
                 $fx = @($occ.'改职业' | Where-Object { $_.'谁' -eq '被保人' })[0]
+                # 348：投保人和被保人是同一个人（保单上被保人那栏没职业代码）→ 按投保人那栏的代码改（用户批 0824）
+                if (-not $fx) { $fx = @($occ.'改职业' | Where-Object { $_.'谁' -eq '投保人' -and $_.'同一人' -eq $true })[0] }
                 if ($fx) { $code = [string]$fx.'代码' }
             } catch { }
             if ($code) {
