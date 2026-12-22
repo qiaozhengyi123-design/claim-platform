@@ -10479,6 +10479,9 @@ function deskDetail(id, key) {
       const doc = readJson(path.join(d.dir, `单据识别-${key}.json`), null);
       const fix = readJson(path.join(d.dir, '单据类型更正.json'), {});
       const delDup = new Set((readJson(path.join(d.dir, '已删重复影像.json'), {}).图片) || []);   // 344：内网已删掉的重复页
+      // 349：认出是重复、内网还没删的页（用户 12-22：重复没删时会出来两张「费用清单1-1」，不是用户改错了）——不参与编号，标「重复」
+      const dupOf = {};
+      ((readJson(path.join(d.dir, '重复影像.json'), {}).重复) || []).forEach((x) => { if (x && x.图片 && x.同于) dupOf[x.图片] = x.同于; });
       images = ((doc && doc.逐页) || []).map((p) => {
         const rec = p.识别 || {};
         const machine = rec.类型 || (p.错误 ? '识别出错' : '未识别');
@@ -10488,10 +10491,15 @@ function deskDetail(id, key) {
         // 167：只有真存了转正的图（影像\\转正-原名）才显示它、才标「已转正」；老结果只记了「认字时转过」，图没转，不标（用户：说转正了其实没转正）
         const up = p.图片 ? '转正-' + p.图片 : '';
         const view = up && fs.existsSync(path.join(d.dir, '影像', up)) ? up : '';
-        const tag = [rec.续页 ? '续页' : '', view ? '已转正' : '', delDup.has(p.图片 || '') ? '内网已删（重复）' : ''].filter(Boolean).join('、');   // 069；344
+        const f0 = p.图片 || '';
+        const tag = [rec.续页 ? '续页' : '', view ? '已转正' : '', delDup.has(f0) ? '内网已删（重复）' : (dupOf[f0] ? '重复（同 ' + dupOf[f0].replace(/\.jpg$/i, '') + '，内网还没删）' : '')].filter(Boolean).join('、');   // 069；344；349
         return { n: p.序号, type: mine || machine, machine, fixed: !!mine, tag, name: (note && note.name) || '', clear: !!mine || (rec.清晰 !== false && !p.错误), tone: bad ? 'bad' : 'ok', file: p.图片 || '', view, _rec: rec };
       });
-      labelImages(images);
+      // 349：重复页（已删的、没删的）不参与编号，编号只给留下的那张；重复页的名字写「重复·<留下那张的名字>」
+      const dupFile = (im) => delDup.has(im.file) || !!dupOf[im.file];
+      labelImages(images.filter((im) => !dupFile(im)));
+      const labelOfFile = Object.fromEntries(images.filter((im) => !dupFile(im)).map((im) => [im.file, im.label]));
+      images.filter(dupFile).forEach((im) => { const k = dupOf[im.file]; im.label = '重复·' + ((k && labelOfFile[k]) || im.type); });
       // 266：用户批 0727「出院记录1、2名字改不了」——输入框里写的名字只拿去换算类型、显示的还是自动编号。写的不是光秃秃的类型名就照写的显示
       images.forEach((im) => { im.autoLabel = im.label; if (im.name && !DOC_TYPES.includes(im.name)) im.label = im.name; delete im._rec; });   // 290：autoLabel = 机器标号，DSH 对答案用
     } catch (e) { /* 没有逐页识别 */ }
