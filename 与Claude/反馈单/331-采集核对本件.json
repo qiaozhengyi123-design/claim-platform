@@ -2,7 +2,7 @@
   "任务号": "331-采集核对本件",
   "执行方": "DSH（桌面会话）",
   "执行时间": "2026-12-16 21:41~21:50",
-  "结论": "**都办好了 ✓**：①**`_ego_space.txt`（25）已删**（现在 运行目录 里没有它）——写它的只有 `采集当前案件.ps1`（手动入口，传 `-SpaceId` 时 `Set-Content` 写回）；读它的只剩 `采集当前案件.mjs`（已按 329 校验：号不存在/是别的专用空间 → 「记下的空间 25 不可用，改按页签找」→ 改按页签找 07初审-自动）。②**331 的新代码到位**：`采集当前案件.mjs` 读到 `getv('立案号')` 后若为空或 ≠ 要采的本件 → `console.log('CASE_MISMATCH want=… page=… url=…')` + **`process.exit(8)`**，不往下采不落盘；`一键.ps1` 的「采集失败」现在会从 采集 输出里挑 `CASE_MISMATCH|NO_CURRENT_DETAIL_PAGE|登记字段 N/7` 那行当原因带上。③**值守 21:40 那轮已用新代码采了一件、正常**：0716「采集 OK（4 个 JSON）」→ capture 输出里 `记下的空间 25 不可用，改按页签找` → `space=4 details=1 want=LA…0716` → `attach 初审详细页面` → 有效保单=1、登记字段 **7/7**、耗时 25 s → **`CASE=LA864103202612140716`（本件 ✓）** → 一键 ok=true（open 0 / capture 0）。",
+  "结论": "**都办好了 ✓**：①**`_ego_space.txt`（25）已删**（现在 运行目录 里没有它）——写它的只有 `采集当前案件.ps1`（手动入口，传 `-SpaceId` 时 `Set-Content` 写回）；读它的只剩 `采集当前案件.mjs`（已按 329 校验：号不存在/是别的专用空间 → 「记下的空间 25 不可用，改按页签找」→ 改按页签找 07初审-自动）。②**331 的新代码到位**：`采集当前案件.mjs` 读到 `getv('立案号')` 后若为空或 ≠ 要采的本件 → `console.log('CASE_MISMATCH want=… page=… url=…')` + **`process.exit(8)`**，不往下采不落盘；`一键.ps1` 的「采集失败」现在会从 采集 输出里挑 `CASE_MISMATCH|NO_CURRENT_DETAIL_PAGE|登记字段 N/7` 那行当原因带上。③**值守 21:40 那轮已用新代码采了一件、正常**：0716「采集 OK（4 个 JSON）」→ capture 输出里 `记下的空间 25 不可用，改按页签找` → `space=4 details=1 want=LA…0716` → `attach 初审详细页面` → 有效保单=1、登记字段 **7/7**、耗时 25 s → **`CASE=尾号0716`（本件 ✓）** → 一键 ok=true（open 0 / capture 0）。",
   "T1_删过期空间号": {
     "删除": "**已删** `保单层与理赔层信息对比\\_ego_space.txt`（删之前还是 25；现在 `Test-Path` = False）",
     "谁会写它": "**只有 `工作流\\01_自动理赔\\07初审\\脚本\\采集当前案件.ps1`**（手动入口：第 20 行 `$spaceFile=…_ego_space.txt`，第 21 行 带 `-SpaceId` 时 `Set-Content` 写回；不带就 Remove 掉 env）",
@@ -10,7 +10,7 @@
   },
   "T2_看一轮": {
     "没新件、用值守自己那轮": "值守 21:40:06 起的一轮（`一键运行-20261216-214455.json`）：21:40:18 案件 0716 开始 → 21:40:29 打开 OK → **21:40:54 采集 OK（4 个 JSON）** → 影像清单 OK → 认图 → 21:44:55 完（件 1，ok=true）",
-    "capture 步骤输出（打码）": "`[采集] boot pid=…` / **`[采集] 记下的空间 25 不可用，改按页签找`** / **`[采集] space=4 details=1 want=LA…0716`** / `[采集] attach 初审详细页面 /doradoClaim/claimCase/caseAccepting/firstApproveDetail` / `target_policies=1` / `有效保单=1` / `riders …=21` / `agent={code…, name…, channel…}`（业务员取到）/ `当前职业 取到` / **`登记字段 7/7`** / `耗时 24996ms` / **`CASE=LA864103202612140716`** / `DIR=…/案件-LA864103202612140716`",
+    "capture 步骤输出（打码）": "`[采集] boot pid=…` / **`[采集] 记下的空间 25 不可用，改按页签找`** / **`[采集] space=4 details=1 want=LA…0716`** / `[采集] attach 初审详细页面 /doradoClaim/claimCase/caseAccepting/firstApproveDetail` / `target_policies=1` / `有效保单=1` / `riders …=21` / `agent={code…, name…, channel…}`（业务员取到）/ `当前职业 取到` / **`登记字段 7/7`** / `耗时 24996ms` / **`CASE=尾号0716`** / `DIR=…/案件-尾号0716`",
     "结论": "**采集这次 attach 到 07初审-自动（space=4）的初审详细页面，CASE=本件，一键 ok=true**；空间 25 过期时不认、改按页签找的 329 行为也实际看到了；一键新加的「采集失败带原因」代码已核对（第 300 行取 `CASE_MISMATCH|NO_CURRENT_DETAIL_PAGE|登记字段 \\d/7` 行），这次没失败所以没触发"
   },
   "给主脑": [

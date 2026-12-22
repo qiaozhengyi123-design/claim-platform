@@ -29,6 +29,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import 单据规则  # noqa: E402
+import 认图模型  # noqa: E402
 
 DOC_CATEGORIES = ("费用", "事故", "病历", "诊断", "医疗", "补充")
 CLEAR_SCORE = 0.85
@@ -69,38 +70,93 @@ def fetch(url, timeout=30):
 
 def layout_of(txts, boxes, w, h):
     """069：由每行字的位置算版面——标题（上方中间的几行）、竖排比例（大于一半说明图是横着的）、表格度（短格子占比）。"""
-    items = []
+    items, sizes = [], []
     for t, b in zip(txts or [], boxes if boxes is not None else []):
         t = str(t).strip()
         if not t:
             continue
         xs, ys = [float(p[0]) for p in b], [float(p[1]) for p in b]
         items.append((t, min(xs), max(xs), min(ys), max(ys)))
+        sizes.append(char_size(t, b))
     long_ = [i for i in items if len(i[0]) >= 3]
     vertical = sum(1 for _, x0, x1, y0, y1 in long_ if (y1 - y0) > 1.5 * (x1 - x0)) / len(long_) if long_ else 0.0
     title = [i for i in items if (i[3] + i[4]) / 2 < 0.22 * h and abs((i[1] + i[2]) / 2 - w / 2) < 0.3 * w]
     title.sort(key=lambda i: i[3])
     short = sum(1 for i in items if len(i[0]) <= 6)
-    return {"标题": [i[0] for i in title[:3]], "大字": big_lines(items, h), "竖排": round(vertical, 2),
+    med = sorted(sizes)[len(sizes) // 2] if sizes else 0
+    return {"标题": [i[0] for i in title[:3]], "放大行": [i[0] for i, s in zip(items, sizes) if s >= 1.3 * med],
+            "大字": big_lines(items, h, sizes=sizes), "竖排": round(vertical, 2),
             "表格度": round(short / len(items), 2) if len(items) >= 15 else 0.0, "金额列合计": money_column_sum(items),
-            "合计行": row_amounts(items, r"合\s*计|总\s*计|合计金额"), "小计行": row_amounts(items, r"小\s*计")}   # 315 试过用 TOTAL_LABEL：表头「费用总额：」右边读到别的数（0746），退回
+            "合计行": row_amounts(items, r"合\s*计|总\s*计|合计金额"), "小计行": row_amounts(items, r"小\s*计"),
+            "费用构成": fee_by_pos(txts, boxes)}   # 315 试过用 TOTAL_LABEL：表头「费用总额：」右边读到别的数（0746），退回
+
+
+def fee_by_pos(txts, boxes):
+    """365：发票费用构成按位置配——「西药费」同一行右边最近的金额就是它的（横着拍、按列读都管用，不靠文字先后）。"""
+    import math
+    import statistics as st
+    items = [(re.sub(r"\s", "", str(t)), [(float(p[0]), float(p[1])) for p in b]) for t, b in zip(txts or [], boxes if boxes is not None else [])]
+    long_ = [b for t, b in items if len(t) >= 4]
+    if len(long_) < 5:
+        return {}
+    side = lambda b, i, j: math.hypot(b[j][0] - b[i][0], b[j][1] - b[i][1])
+    vert = sum(side(b, 0, 3) > 1.5 * side(b, 0, 1) for b in long_) > len(long_) / 2
+    i, j = (0, 3) if vert else (0, 1)
+    ang = st.median(math.atan2(b[j][1] - b[i][1], b[j][0] - b[i][0]) for b in long_ if side(b, i, j) > 0)
+    ux, uy = math.cos(ang), math.sin(ang)
+    at = lambda b: (sum(p[0] for p in b) / 4 * ux + sum(p[1] for p in b) / 4 * uy, -sum(p[0] for p in b) / 4 * uy + sum(p[1] for p in b) / 4 * ux)
+    names, money = [], []
+    for t, b in items:
+        k = next((k for k in sorted(单据规则.FEE_ITEMS, key=len, reverse=True) if t.startswith(k)), None)
+        if k and len(t) <= len(k) + 2:
+            names.append((k, *at(b), side(b, 1, 2) if not vert else side(b, 0, 1)))
+        m = re.fullmatch(r"(?:\d{1,3}/[^\d.]{0,2})?[¥￥]?(\d[\d,]*\.\d{2})", t)
+        if m:
+            money.append((round(float(m.group(1).replace(",", "")), 2), *at(b)))
+    best = {}
+    for sign in (1, -1) if vert else (1,):   # 竖着的字分不清朝上朝下，两个方向都配一遍，配上多的算
+        out, used = {}, set()
+        for k, x, y, h in names:
+            c = sorted((sign * (mx - x), n) for n, (v, mx, my) in enumerate(money) if n not in used and sign * (mx - x) > 0 and abs(my - y) < 0.7 * h)
+            if c:
+                used.add(c[0][1]); out.setdefault(k, money[c[0][1]][0])
+        if len(out) > len(best):
+            best = out
+    return best
 
 
 INSTITUTION_END = re.compile(r"(医院|院|中心|卫生所|诊所|门诊部|卫生站|服务站|公司|局)$")
 
 
-def big_lines(items, h, ratio=1.3, top=0.45, n=4):
+def char_size(t, b):
+    """355：一行字的字号 = 框宽 ÷ 字数（汉字算 1、数字字母标点算 0.55）。
+    原来用框高：照片一斜，长行的框高被撑大（主脑拿用户给的出院证实测：「出院证」框高 18、正文框高 15~22，分不开；
+    按每个字的宽度算，「出院证」22.7、正文 11~13，差将近一倍）。字数不到 2 个单位的退回用框高。"""
+    import math
+    try:
+        d = lambda p, q: math.hypot(float(p[0]) - float(q[0]), float(p[1]) - float(q[1]))
+        hh = (d(b[0], b[3]) + d(b[1], b[2])) / 2
+        ww = (d(b[0], b[1]) + d(b[3], b[2])) / 2
+    except Exception:
+        return 0.0
+    cn = len(re.findall(r"[\u4e00-\u9fff]", t))
+    units = cn + 0.55 * len(re.sub(r"[\s\u4e00-\u9fff]", "", t))
+    return ww / units if units >= 2 and ww >= hh else hh
+
+
+def big_lines(items, h, ratio=1.3, top=0.45, n=4, sizes=None):
     """338：用户 12-21 的思路——单据名字比正文字号大。横排字的框高 ≈ 字号；比本页正文（框高中位数）大 1.3 倍以上、
     在上半页（上 45%）、2~24 个字的行算「大字」，按字号从大到小排，最多 4 行。医院/中心这种机构名（也常是大字）不算。
     按位置挑的「标题」会挑到别的行（宣传字、上一张纸露出来的字），大字先看。"""
-    horiz = [(t, y1 - y0) for t, x0, x1, y0, y1 in items if (x1 - x0) >= (y1 - y0) and len(_flat_cn(t)) >= 2]
+    sz = list(sizes) if sizes and len(sizes) == len(items) else [y1 - y0 for _, _, _, y0, y1 in items]   # 355：有按字宽算的字号就用它
+    horiz = [(it[0], s) for it, s in zip(items, sz) if (it[2] - it[1]) >= (it[4] - it[3]) and len(_flat_cn(it[0])) >= 2]
     if len(horiz) < 5:
         return []
     hs = sorted(x[1] for x in horiz)
     med = hs[len(hs) // 2] or 1.0
-    big = [(t, y1 - y0) for t, x0, x1, y0, y1 in items
+    big = [(t, s) for (t, x0, x1, y0, y1), s in zip(items, sz)
            if (x1 - x0) >= (y1 - y0) and (y0 + y1) / 2 < top * h and 2 <= len(_flat_cn(t)) <= 24
-           and (y1 - y0) >= ratio * med and not INSTITUTION_END.search(_flat_cn(t))
+           and s >= ratio * med and not INSTITUTION_END.search(_flat_cn(t))
            and 单据规则.looks_like_title(t) and len(re.findall(r"\d", t)) <= 1]
     # 339：大字也得长得像单据名（以 单/表/记录/报告/证明/书/证… 结尾、没冒号、不带一串数字）——DSH 338：0727 大字挑到
     # 「…2 型糖尿病 3. 高血压病3级」（出院诊断那行，里面「血糖」撞了检查报告）、0815 挑到「…心电图检查费-十二导联」，把对的改错了
@@ -237,7 +293,8 @@ def invoice_full_res(engine, index, cat, data, rec, turned=None, other_text=""):
     parts = [r0.get(k) for k in ("统筹支付", "个人账户支付", "现金支付")]
     # 305：自己核一遍——三项支付加起来比总金额还多，一定有数读错了（少了不算：可能还有大病保险、医疗救助这类别的支付），原图重认
     bad_sum = r0.get("金额合计") and all(p is not None for p in parts) and sum(parts) - r0["金额合计"] > 0.05
-    if r0.get("类型") != "发票" or (r0.get("金额合计") and r0.get("发票号码") and not bad_sum):
+    no_pool = r0.get("住院") and r0.get("统筹支付") is None and r0.get("统筹推算") is None   # 369：住院票看不出医保报没报 → 原图再认
+    if r0.get("类型") != "发票" or (r0.get("金额合计") and r0.get("发票号码") and not bad_sum and not no_pool):
         return rec
     if bad_sum:
         try:
@@ -261,7 +318,7 @@ def invoice_full_res(engine, index, cat, data, rec, turned=None, other_text=""):
             r0["补读"] = (r0.get("补读") or []) + ["%s：%s" % (how, "、".join(added))]
     if other_text:
         fill(单据规则.invoice_fields(other_text), "前一次认字")
-    if not r0.get("金额合计"):
+    if not r0.get("金额合计") or no_pool:
         try:
             l2, _, _ = ocr_layout(engine, data, 4000, rotate=turned)
             fill(单据规则.invoice_fields("\n".join(l2)), "原图重认")
@@ -397,6 +454,10 @@ def page_record(index, cat, lines, score, layout=None, qr=""):
         kind, why = by_title, "标题"   # 069：有标题就按标题定（用户口径），正文关键词只在没标题时兜底
     elif odd_title and kind not in STRONG_OWN:
         kind, why = "未识别", "陌生标题"    # 072：有像标题的字但不在标题表里（如「医用高值耗材黏贴页」），不硬猜，也不当续页
+    if odd_title and re.search(r"[粘黏]贴[单页纸]", odd_title) and not re.search(r"耗材|票据|发票|收据|条码|合格证|\d\.\d{2}(?!\d)", text):
+        # 360：医院的「粘贴单」是贴心电图条、化验单用的（用户 12-22 发的图：心电图条的字太淡一个没认出，只认出「粘贴单」）；
+        # 贴票据、耗材条码的不算
+        kind, why, odd_title = "检查报告", "粘贴单（贴心电图、化验单）", ""
     # 268：发票/清单最后由证据条数定（单据规则.invoice_or_list），不看关键字规则谁先对上——
     # 只在 发票/清单/认不出 之间改，标题认出别的具体类型（出院记录、检查报告…）不动
     ni, nl, ev = 单据规则.invoice_list_evidence(text, qr)
@@ -431,6 +492,13 @@ def page_record(index, cat, lines, score, layout=None, qr=""):
             and not re.search(单据规则.TOTAL_LABEL + r"|金额|单价|费", text):   # 整数金额的门诊清单（0749「金额 4 47 30 81」）有「金额」字
         # 315：只凭「名称/规格/数量」表头字认成清单、页上却几乎没金额（耗材条码贴纸印着产品名称/规格型号/数量，主脑看图：0746 单据-18）→ 不当清单
         kind, why = "未识别", "有表头字但没金额"
+    # 367：主脑看 1430 张真图教出来的（认图模型.py）。标题认出来的要 7 成把握才改，没标题的 5 成；没图可学的（身份证明类、户口本、银行卡…）不动
+    guess, sure = 认图模型.predict(lines, (layout or {}).get("放大行") or [])
+    learned = bool(guess and sure >= (认图模型.SURE if by_title else 认图模型.SURE_WEAK) and kind not in NOT_LEARNED and not str(cat).startswith("身份证明")
+                   and not (kind == "发票" and guess == "医保结算单" and ni >= 2))   # 有票头、票号的就是发票
+    if learned and guess != kind:
+        kind, why, odd_title = guess, "学出来的（把握 %d%%，关键词规则判的是%s）" % (sure * 100, kind), ""
+        by_title = ""
     rec = {"类型": kind, "票清证据": [ni, nl], "清单表头": "清单表头" in ev,
            "清单标题": any(re.search(r"清单|费用明细|汇总单|明细单|费用[帐账]单", ln) and len(ln) <= 16 for ln in lines[:6]), "清晰": bool(score >= CLEAR_SCORE and len(text) > 20),
            "页码": 单据规则.page_marker(text), "有合计行": bool(re.search(r"(?<!小)合\s*计|总\s*计|费用总额|(?<!结算)(?<!预交)(?<!预缴)总\s*金\s*额", text)), "类型依据": why}   # 315：「费用总额」也算（0694）；表头的「结算总金额」不算（0740 每页表头都印）
@@ -450,12 +518,17 @@ def page_record(index, cat, lines, score, layout=None, qr=""):
             rec["金额列合计"] = layout["金额列合计"]   # 279：没印合计的汇总单，金额那列加起来
     if kind == "费用清单":
         # 290：合计/小计/金额列都没读对时（DSH 288：0738 06/07/08），平台拿页上最大的几个金额去对还没配上清单的发票
+        rec["清单大类"] = 单据规则.list_categories(text)   # 366：没页码时拿去对发票的费用大类
         rec["金额候选"] = 单据规则.page_amounts(text, ((layout or {}).get("合计行") or []) + ((layout or {}).get("小计行") or []))
     if kind == "费用清单" and 单据规则.list_invoice_no(text):
         rec["关联票号"] = 单据规则.list_invoice_no(text)   # 271：清单页上印着哪张发票的票号，平台按它对发票
     if kind == "发票":
         rec.update(单据规则.invoice_fields(text))
-        rec["住院"] = "住院" in text
+        pos, tot = (layout or {}).get("费用构成") or {}, rec.get("金额合计")
+        if pos and not (tot and sum(pos.values()) > tot + 0.02) and len(pos) >= len(rec.get("费用构成") or {}):
+            rec["费用构成"] = pos   # 365：按位置配的比按文字先后抠的准（118 张票：和票面对上的 27 → 45）；加起来超过票面 = 配错，不用
+            rec.pop("只收诊费", None)
+        rec["住院"] = "住院" in re.sub(r"门诊\s*/\s*住院", "", text)   # 369：门诊票上的「其他门诊/住院收费」不算住院票
     elif rec["有合计行"]:
         totals = 单据规则.list_totals(text)
         if totals:
@@ -488,7 +561,7 @@ def page_record(index, cat, lines, score, layout=None, qr=""):
     if 单据规则.rabies(text):
         rec["狂犬"] = True   # 065：打狂犬疫苗/免疫球蛋白 = 猫抓狗咬 = 意外
     if layout:
-        rec["类型来源"] = "标题" if by_title else "正文"
+        rec["类型来源"] = "标题" if by_title else "学习" if learned else "正文"
         if layout.get("标题"):
             rec["标题"] = layout["标题"][0][:30]
         if big:
@@ -592,7 +665,8 @@ def invoices_from(pages):
         rows.append({"序号": len(rows) + 1, "发票号码": r.get("发票号码", ""), "收款单位": r.get("医院", ""),
                      "收款单位候选": r.get("医院候选", []), "狂犬": bool(r.get("狂犬")),
                      "金额合计": r.get("金额合计", 0), "现金支付": r.get("现金支付", 0),
-                     "个人账户支付": r.get("个人账户支付", 0), "统筹支付": r.get("统筹支付", 0),
+                     "个人账户支付": r.get("个人账户支付", 0), "统筹支付": r.get("统筹支付"), "统筹推算": r.get("统筹推算"),   # 369：没读到就是空，别写成 0（写成 0 就成了「医保没报」）
+                    
                      "住院": bool(r.get("住院")), "费用构成": r.get("费用构成", {}), "只收诊费": bool(r.get("只收诊费")), "明细": r.get("明细", []), "来源图片": p["图片"],
                      "金额来源": r.get("金额来源", "认字"), "二维码金额": r.get("二维码金额"), "金额不一致": r.get("金额不一致", ""),
                      "票号来源": r.get("票号来源", "认字"), "票号不一致": r.get("票号不一致", ""), "查验链接": r.get("查验链接", "")})
@@ -748,31 +822,44 @@ def doc_page(engine, index, cat, data):
 
 
 def red_stamp(data):
-    """266：页上有没有红章（用户口径：有医保结算单但没红章才要提示）。
-    红色像素连成的一块、大小像个章（短边的 6%~45%）、接近方圆（宽高比 0.6~1.7）就算；红字标题是细长条，不算。
-    返回 True/False；图读不了返回 None。"""
+    """266：页上有没有红章（用户口径：有医保结算单但没红章才要提示）。返回 True/False；图读不了返回 None。
+    359：重写（用户 12-22：很多结算单明明有章却判没章）。原来按固定的红色范围找、宽高比最多 1.7——照片发黄、章被拍扁、章偏淡都漏。
+    现在先按旁边纸的颜色校正回白纸，再看红多少（发黄、偏蓝、偏暗的照片都一样判），再看红点是不是聚成一团、大小像章（短边 8%~50%）、
+    四边都有红（圈形）；一团实心的（手指、红桌布）、直线（红表格）、细长的（红字标题）不算。淡章那档不看页顶 15%（291：页眉粉 logo）。
+    拿用户给的出院证真章做 21 种变体：旧 7 对、新 18 对；没章的 11 种干扰：旧错 2、新错 0；偏蓝的真结算单旧漏、新认出。淡到几乎看不见的仍判没章、人看。"""
     import cv2
     import numpy as np
     img = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
     if img is None:
         return None
     h, w = img.shape[:2]
-    scale = 800 / max(h, w)
+    scale = 1600 / max(h, w)
     if scale < 1:
         img = cv2.resize(img, (int(w * scale), int(h * scale)), interpolation=cv2.INTER_AREA)
         h, w = img.shape[:2]
-    hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
     short = min(h, w)
-    # 281：先按鲜红找，找不到再按淡红/粉红（褪色、盖得轻的章）找——DSH 278：0736 结算单的章平均 RGB 196,144,137，鲜红阈值抓不到
-    # 291：289 放宽到小椭圆章没用（DSH 289：0701 的淡章缩图后碎成小块，根本连不成一块），收回。0701 这种极淡的章判「没章」→ 分割单待核、人看，错在安全一边。
-    # 淡红那档不看页顶 15%（DSH 289：0609 检查报告页眉右上的粉红小 logo 被当成章）；章盖在页中、页底
-    for s_min, v_min, k, lo, ratio, top in ((70, 60, 5, 0.06, 1.7, 0.0), (35, 80, 9, 0.06, 1.7, 0.15)):
-        mask = cv2.inRange(hsv, (0, s_min, v_min), (12, 255, 255)) | cv2.inRange(hsv, (160, s_min, v_min), (180, 255, 255))
-        mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((k, k), np.uint8))
-        n, _, stats, _ = cv2.connectedComponentsWithStats(mask)
+    # 先按旁边纸的颜色把每一处校正回白纸（用户 12-22 的结算单：照片偏蓝，纸 151,191,254、章成了紫色，直接找红找不到）
+    small = cv2.resize(img, (max(1, w // 8), max(1, h // 8)), interpolation=cv2.INTER_AREA)
+    k = min(255, max(15, short // 16)) | 1
+    paper = np.maximum(cv2.resize(cv2.medianBlur(small, k), (w, h)).astype(np.float32), 40)
+    flat = np.clip(cv2.GaussianBlur(img, (3, 3), 0).astype(np.float32) / paper * 230, 0, 255).astype(np.uint8)
+    lab = cv2.cvtColor(flat, cv2.COLOR_BGR2LAB).astype(np.int16)
+    da, db = lab[..., 1] - 128, lab[..., 2] - 128
+    noise = 1.48 * float(np.median(np.abs(da)))
+    c = max(5, int(short * 0.02)) | 1
+    for t, top, need in ((18, 0.0, 0.05), (max(5, 3.5 * noise), 0.15, 0.08)):   # 先鲜红、再淡红
+        m = ((da >= t) & (da >= db)).astype(np.uint8)
+        dense = (cv2.boxFilter(m.astype(np.float32), -1, (c, c)) >= 0.18).astype(np.uint8)
+        n, labels, stats, _ = cv2.connectedComponentsWithStats(dense)
         for i in range(1, n):
-            x, y, bw, bh, area = stats[i]
-            if y + bh / 2 >= top * h and lo * short <= min(bw, bh) and max(bw, bh) <= 0.45 * short and 1 / ratio <= bw / max(bh, 1) <= ratio and area >= 0.04 * bw * bh:
+            x, y, bw, bh, _area = [int(v) for v in stats[i]]
+            if y + bh / 2 < top * h or min(bw, bh) < 0.08 * short or max(bw, bh) > 0.5 * short or not 1 / 2.4 <= bw / bh <= 2.4:
+                continue
+            sub = (labels[y:y + bh, x:x + bw] == i) & (m[y:y + bh, x:x + bw] > 0)
+            fill = float(sub.mean())
+            side = min(sub[:bh // 2].mean(), sub[bh // 2:].mean(), sub[:, :bw // 2].mean(), sub[:, bw // 2:].mean())
+            line = max(sub.mean(axis=1).max(), sub.mean(axis=0).max())
+            if need <= fill <= 0.75 and side >= 0.35 * fill and line <= 0.85:
                 return True
     return False
 
@@ -797,6 +884,16 @@ def _stamp_demo():
     gray = np.full((1000, 800, 3), 235, np.uint8)
     cv2.putText(gray, "TEXT TEXT", (50, 400), cv2.FONT_HERSHEY_SIMPLEX, 2, (60, 60, 60), 4)   # 灰底黑字不算
     gray = cv2.imencode(".jpg", gray)[1].tobytes()
+    base = np.full((1000, 800, 3), 235, np.uint8)
+    cv2.ellipse(base, (500, 600), (110, 60), 0, 0, 360, (60, 60, 200), 6)
+    cv2.putText(base, "STAMP", (440, 612), cv2.FONT_HERSHEY_SIMPLEX, 1.2, (60, 60, 200), 3)
+    yellow = cv2.imencode(".jpg", (base * np.array([0.72, 0.92, 1.0])).astype(np.uint8))[1].tobytes()   # 359：发黄又压扁
+    finger = np.full((1000, 800, 3), 235, np.uint8)
+    cv2.ellipse(finger, (700, 900), (70, 140), 20, 0, 360, (150, 170, 215), -1)
+    finger = cv2.imencode(".jpg", finger)[1].tobytes()
+    blue = cv2.imencode(".jpg", (base * np.array([1.08, 0.81, 0.64])).clip(0, 255).astype(np.uint8))[1].tobytes()   # 偏蓝：纸 151,191,254
+    if red_stamp(yellow) is not True or red_stamp(blue) is not True or red_stamp(finger) is not False:
+        return False
     return (red_stamp(stamped) is True and red_stamp(plain) is False and red_stamp(faint) is True and red_stamp(gray) is False
             and red_stamp(logo) is False and red_stamp(word) is False)
 
@@ -819,7 +916,47 @@ def payee_zoom(engine, data, turn=None):
     return 单据规则.hospitals(raw), raw
 
 
+NOT_LEARNED = ("身份证", "户口本", "银行卡", "出生证明", "申请声明类", "事故证明", "分割单")   # 367：没图可学，学的不许改
 STRONG_OWN = ("发票", "身份证", "户口本", "银行卡", "出生证明")   # 这几类正文特征很硬（金额栏、证件号、卡号），没标题也不当续页
+
+
+def spread_page_total(pages):
+    """357：用户 12-22「先读页码，住院清单一般 2~3 页，总有一张显示总页码」——有一张清单印着「第k页/共N页」，
+    按上传顺序它前后正好凑齐 N 张连着的清单、别的页没印页码（或印的对得上）→ 补上页码、接成一份。
+    凑不齐、页码打架、中间页自己带合计（那是另一份清单）都不补，宁可留空。补的记 页码来源=推算。"""
+    rec = lambda q: q.get("识别") if isinstance(q, dict) and isinstance(q.get("识别"), dict) else {}
+    for i, p in enumerate(pages):
+        r = rec(p)
+        m = re.fullmatch(r"第(\d+)页/共(\d+)页", str(r.get("页码") or ""))
+        if r.get("类型") != "费用清单" or not m or r.get("页码来源"):
+            continue
+        k, n = int(m.group(1)), int(m.group(2))
+        start = i - (k - 1)
+        if not (1 <= k <= n and 2 <= n <= 20) or start < 0 or start + n > len(pages):
+            continue
+        group = pages[start:start + n]
+        def fits(j, q):
+            x = rec(q)
+            if x.get("类型") != "费用清单" or q.get("类别") != p.get("类别") or q.get("序号") != group[0].get("序号") + j - 1:
+                return False
+            mk = str(x.get("页码") or "")
+            if mk:
+                return mk in ("第%d页/共%d页" % (j, n), "第%d页" % j)
+            return bool(x.get("有合计行")) == (j == n) if k == 1 else not (x.get("有合计行") and j < n)
+        if not all(fits(j, q) for j, q in enumerate(group, 1)):
+            continue
+        for j, q in enumerate(group, 1):
+            x = rec(q)
+            if x.get("页码") != "第%d页/共%d页" % (j, n):
+                x["页码"], x["页码来源"] = "第%d页/共%d页" % (j, n), "推算"
+            if j > 1 and not x.get("续页"):
+                x["续页"], x["续页接"], x["类型来源"] = True, group[0].get("序号"), "续页（按总页数凑齐一份，接第 %s 张图）" % group[0].get("序号")
+    return pages
+
+
+def _spread_demo(marks, totals=()):
+    ps = [{"序号": i, "类别": "费用", "识别": {"类型": "费用清单", "页码": m, "有合计行": i in totals}} for i, m in enumerate(marks, 1)]
+    return [x["识别"]["页码"] for x in spread_page_total(ps)]
 
 
 def link_continuations(pages):
@@ -850,7 +987,7 @@ def link_continuations(pages):
         if own in ("费用清单", "未识别") and prev_total and last and last[1] == "费用清单" and not later_page:
             other_doc = True   # 315：上一页已经印了合计（一份到头了），这页又没印「第2页」 → 是另一张（主脑看图：0714 三张门诊帐单各带合计被接成一份；
             # 0739 清单末页后面的结算小票被接成清单续页）。合计页传在前面的同一份（0740），下面 300 按同标题再并回去
-        if r.get("类型来源") != "标题" and not r.get("陌生标题") and last and last[0] == cat and p.get("序号") == last[2] + 1 and not other_doc \
+        if r.get("类型来源") != "标题" and not (r.get("类型来源") == "学习" and last and own != last[1]) and not r.get("陌生标题") and last and last[0] == cat and p.get("序号") == last[2] + 1 and not other_doc \
                 and own not in STRONG_OWN and not marker.startswith("第1页") and not (inv_ev >= 2 and last[1] == "费用清单") \
                 and last[1] != "发票" \
                 and not (last[1] == "费用清单" and own in ("未识别", "空白页") and (r.get("金额个数") or 0) < 3 and r.get("金额个数") is not None):
@@ -954,6 +1091,7 @@ def run_docs(engine, bundle, out_dir, host, case_no, extra_pages=()):
         print("NO_DOC_FETCH 共%d张都没下载/认出来，没写单据识别" % len(picks))
         return False
     link_continuations(pages)
+    spread_page_total(pages)   # 357
     write_manifest(out, pages)
     (out / ("单据识别-%s.json" % case_no)).write_text(json.dumps({
         "模型": "本地 RapidOCR + 单据规则", "认字模型": dict(ENGINE_NOTE), "认图版本": recog_version(), "识别时间": datetime.now().isoformat(timespec="seconds"),
@@ -1293,6 +1431,14 @@ def _hukou_redo_demo():
     return ok_doc and r2["识别"].get("户口本号码串") == ["11010520160101"] and r2["识别"].get("原图重认") is True and r2["类别"] == "身份证明类"
 
 
+def _learned_demo():
+    ls = ["入院日期 2026-01-01 出院日期 2026-01-05 住院天数 4", "入院情况：患者因咳嗽咳痰三天入院，听诊双肺呼吸音粗", "诊疗经过：入院后完善相关检查，给予抗感染、止咳化痰治疗",
+          "出院情况：患者一般情况可，无咳嗽", "出院医嘱：注意休息，按时服药，一周后复查，不适随诊"]
+    lay = {"标题": [], "竖排": 0.0, "表格度": 0.0}
+    a, b = page_record(1, "事件1-病历类", ls, 0.95, dict(lay))["识别"], page_record(1, "身份证明类", ls, 0.95, dict(lay))["识别"]
+    return a["类型"] == "出院小结" and a["类型来源"] == "学习" and b["类型来源"] != "学习"
+
+
 def _same_title_demo():
     def pg(n, total):
         r = {"类型": "费用清单", "标题": "某医院住院病人费用汇总清单", "有合计行": total, "清单表头": True, "清单标题": True, "页码": ""}
@@ -1352,6 +1498,22 @@ def _list_redo_demo():
     return r.get("类型") == "费用清单" and (r.get("金额候选") or [None])[0] == 86.5 and r.get("原图重认") is True
 
 
+def _fee_pos_test():
+    """365：造一张小票：两栏项目，文字顺序打乱（先认完名字再认金额），正放和顺时针转 90° 都要配对。"""
+    cells = [("某省医疗门诊收费票据", 200, 10), ("项目名称", 20, 60), ("数量/单位", 120, 60), ("诊察费", 20, 100), ("西药费", 320, 100), ("检查费", 20, 140),
+             ("产前检查费：", 20, 300), ("1/1", 130, 100), ("1/1", 130, 140), ("12.00", 200, 101), ("30.50", 500, 99), ("77.00", 200, 141), ("0.00", 200, 300)]
+    box = lambda t, x, y: [(x, y), (x + 14 * len(t), y), (x + 14 * len(t), y + 16), (x, y + 16)]
+    want = {"诊察费": 12.0, "西药费": 30.5, "检查费": 77.0}
+    up = [box(*c) for c in cells]
+    side = []
+    for b in up:   # 转 90° 以后认字引擎给的四个点还是从图上左上角开始数
+        q = [(400 - y, x) for x, y in b]
+        xs, ys = [k[0] for k in q], [k[1] for k in q]
+        side.append([(min(xs), min(ys)), (max(xs), min(ys)), (max(xs), max(ys)), (min(xs), max(ys))])
+    names = [c[0] for c in cells]
+    return fee_by_pos(names, up) == want and fee_by_pos(names, side) == want
+
+
 def selftest():
     lines = ["姓名张三", "性别男民族汉", "出生1990年1月1日", "住址河南省洛阳市偃师区", "某村1号", "公民身份号码", "110101199001010015"]
     f = parse_id_card(lines)
@@ -1385,6 +1547,20 @@ def selftest():
         ("351 清单页头有入院、出院时间 → 清单首页",
          page_record(1, "费用类", ["某医院住院费用汇总清单", "姓名 某某 入院日期 2026-12-01 出院日期 2026-12-08", "项目名称 单价 数量 金额",
                                    "西药 1.00 2 2.00", "检查 50.00 1 50.00", "化验 30.00 1 30.00"], 0.9, {"标题": ["某医院住院费用汇总清单"], "竖排": 0, "表格度": 0.8})["识别"].get("清单首页") is True),
+        ("360 医院粘贴单（贴心电图、化验单）→ 检查报告；贴票据、耗材的不算",
+         [page_record(1, "医疗类", ls, 0.8, {"标题": ls[:1], "竖排": 0, "表格度": 0})["识别"]["类型"] == "检查报告" for ls in (
+             ["某县人民医院", "粘贴单", "姓名：某某 性别：男 住院号：123 科室：内科病区"], ["某县人民医院", "黏贴单", "姓名 某某"],
+             ["某公司", "票据粘贴单", "金额 12.00"], ["某县人民医院", "粘贴单", "一次性耗材 条码"])] == [True, True, False, False]),
+        ("357 只有一张印总页数 → 前后凑齐一份补页码；凑不齐、页码打架、前页自带合计的不补",
+         _spread_demo(["", "", "第3页/共3页"], (3,)) == ["第1页/共3页", "第2页/共3页", "第3页/共3页"]
+         and _spread_demo(["第1页/共2页", ""], (2,)) == ["第1页/共2页", "第2页/共2页"]
+         and _spread_demo(["", "第3页/共3页"], (2,)) == ["", "第3页/共3页"]
+         and _spread_demo(["第1页", "第3页", "第3页/共3页"]) == ["第1页", "第3页", "第3页/共3页"]
+         and _spread_demo(["", "第2页/共2页"], (1, 2)) == ["", "第2页/共2页"]
+         and _spread_demo(["第1页/共2页", ""]) == ["第1页/共2页", ""]),
+        ("365 发票费用构成按位置配（正着、横着拍都对；底下固定印的「产前检查费」不算）", _fee_pos_test()),
+        ("355 字号按每个字的宽度算：斜拍时框高分不开、字宽分得开（用户给的出院证实测）",
+         round(char_size("出院证", [[0, 0], [68, 2], [68, 20], [0, 18]])) == 23 and round(char_size("现住址：新安县正村镇十万村", [[0, 0], [150, 8], [150, 23], [0, 15]])) == 12),
         ("353 同号发票金额差一点（认字读错）也算重复；差得多不算",
          _amount_close(126.0, 128.0) and _amount_close(1286.50, 1236.50) and not _amount_close(126.0, 860.0)),
         ("344 同一张发票在费用类和事故证明里各传一张：删事故证明那张、记要留的类别",
@@ -1421,11 +1597,11 @@ def selftest():
         ("住址跨行拼接", f.get("住址") == "河南省洛阳市偃师区某村1号"),
         ("身份证号校验通过才收", f.get("身份证号") == "110101199001010015" and "身份证号" not in parse_id_card(["110101199001010018"])),
         ("校验码 X 大写", id_checksum_ok("11010519491231002x")),
-        ("245 内容键：人像面按号码、国徽面按期限、户口本页按号码", content_key("姓名 某某 公民身份号码 410322201601013518", "身份证") == "身份证人像面|410322201601013518"
+        ("245 内容键：人像面按号码、国徽面按期限、户口本页按号码", content_key("姓名 某某 公民身份号码 110101199001010015", "身份证") == "身份证人像面|110101199001010015"
          and content_key("签发机关 某县公安局 有效期限 2016.01.01-2026.01.01", "身份证") == "身份证国徽面|20160101|20260101"
-         and content_key("常住人口登记卡 公民身份号码 410322201601013518", "户口本") == "户口本|410322201601013518"),
-        ("246 户口本页（就算被认成身份证/未识别）不进身份证分组", content_key("常住人口登记卡 姓名 某某 籍贯 某县 公民身份号码 410322201601013518", "身份证") == ""
-         and content_key("姓名 某某 婚姻 未婚 公民身份号码 410322201601013518", "未识别") == ""),
+         and content_key("常住人口登记卡 公民身份号码 110101199001010015", "户口本") == "户口本|110101199001010015"),
+        ("246 户口本页（就算被认成身份证/未识别）不进身份证分组", content_key("常住人口登记卡 姓名 某某 籍贯 某县 公民身份号码 110101199001010015", "身份证") == ""
+         and content_key("姓名 某某 婚姻 未婚 公民身份号码 110101199001010015", "未识别") == ""),
         ("245 同一张身份证拍三次 → 留最清楚的，删两张", [d["图片"] for d in find_duplicates(
             [{"图片": "身份证明-0%d.jpg" % i, "md5": str(i), "url": "u%d" % i, "内容键": "身份证人像面|X", "清晰分": sc} for i, sc in ((3, .9), (5, .97), (9, .8))], [])] == ["身份证明-03.jpg", "身份证明-09.jpg"]),
         ("287 合计/小计按位置读（标签同一行右边，整数也算）", row_amounts([("项目", 10, 60, 10, 20), ("小计", 10, 40, 880, 900), ("医生：", 10, 50, 905, 920), ("99", 500, 530, 882, 898),
@@ -1505,6 +1681,7 @@ def selftest():
                                      == ["1:金额合计（大写）某某某某某某", "2:现金支付", "3:¥999.99"]),
         ("二维码与认字对不上要标出", "金额不一致" in apply_qr({"类型": "发票", "金额合计": 80.0}, "01,41060122,0012345678,88.00,20261120")),
         ("解不出二维码不报错", qr_decode(b"not an image") == ""),
+        ("367：没读到标题的出院记录，学出来的能认出；身份证明类的页不许改", _learned_demo()),
     ]
     passed = 0
     for name, ok in checks:
@@ -1639,6 +1816,7 @@ def redo_docs(case_dir):
         pages.append(rec)
         redone += 1
     link_continuations(pages)
+    spread_page_total(pages)   # 357
     cats = {p.get("图片"): p.get("类别", "") for p in pages}
     items = [dict(m, 类别=m["类别"] or cats.get(m["图片"], "")) for m in local_manifest(out)]
     by_page = {p.get("图片"): p for p in pages}
@@ -1675,6 +1853,11 @@ def make_engine(model=None):
     """294：认字引擎只在这里建，各脚本都用它（原来五处各自 RapidOCR()）。
     model（或环境变量 CLAIM_OCR_MODEL）：空 = 现在的默认模型；v5 = PP-OCRv5 轻量版；v5server = PP-OCRv5 服务器版（更准更慢）。
     建不起来（版本太老、模型下不来）就退回默认，并在 ENGINE_NOTE 里记原因。"""
+    # 354：用户 12-22「重任务白天不要做」——规定了 DSH 也会忘（12-21、12-22 两天白天各跑了 5 小时），锁进认字引擎：
+    # 每天 08:00~18:00 只有 07初审-一键（值守跑新件，CLAIM_OCR_CALLER=一键）能认字；别的脚本（体检、逐页重认、手写的循环）一律拒绝，18:00 后照常
+    import time as _t
+    if 8 <= _t.localtime().tm_hour < 18 and os.environ.get("CLAIM_OCR_CALLER", "") != "一键":
+        raise SystemExit("DAYTIME_BLOCK 白天 08:00~18:00 只有值守跑新件能认字；重认/体检/逐页认图请 18:00 以后再跑")
     from rapidocr import RapidOCR
     model = (model if model is not None else os.environ.get("CLAIM_OCR_MODEL", "")).strip().lower()
     ENGINE_NOTE.clear()
@@ -1723,11 +1906,12 @@ def recog_version():
     """280：认图代码的版本（影像识别.py + 单据规则.py 内容的指纹）。存进 单据识别-*.json；
     值守看到还在待办的案子是老版本认的，就重跑一遍（0731：老结果没有票号字段，删重复抓不到重复发票）。"""
     h = hashlib.md5()
-    for f in (Path(__file__).resolve(), Path(__file__).resolve().parent / "单据规则.py"):
+    for f in (Path(__file__).resolve(), Path(__file__).resolve().parent / "单据规则.py", Path(__file__).resolve().parent / "认图模型.py"):
         try:
             h.update(f.read_bytes().replace(b"\r\n", b"\n"))
         except Exception:
             pass
+    h.update(json.dumps(单据规则._rule_json("认图模型.json"), sort_keys=True).encode())   # 367：换模型也算新版本
     h.update(os.environ.get("CLAIM_OCR_MODEL", "").strip().lower().encode())   # 294：换认字模型也算新版本
     return h.hexdigest()[:10]
 

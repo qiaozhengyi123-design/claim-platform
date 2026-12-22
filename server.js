@@ -9834,6 +9834,12 @@ function rereviewStart(cases, mode) {
 }
 async function rereviewLoop() {
   while (rereview.queue.length) {
+    // 354：重认图（full）白天不跑——等到 18:00 再接着排（影像识别.make_engine 白天也会拒绝非一键的认字）
+    while (rereview.mode === 'full' && new Date().getHours() >= 8 && new Date().getHours() < 18) {
+      rereview.waiting = '白天不重认图，18:00 后接着跑';
+      await new Promise((r) => setTimeout(r, 60000));
+    }
+    rereview.waiting = '';
     const caseNo = rereview.queue.shift();
     rereview.current = caseNo;
     rereviewPersist();

@@ -735,7 +735,9 @@ def _invoices_needing_list(invs):
         if not any(amounts) or inv.get("明细"):
             continue
         fees = inv.get("费用构成") or {}
-        if (fees and all(any(w in str(k) for w in _SMALL_FEES) for k in fees)) or (not fees and inv.get("只收诊费")):
+        got = sum(_invoice_amount(v) or 0 for v in fees.values())
+        # 365：只认出诊察费、但离票面还差一截 = 别的项目没认出来，不能当「只收诊费」免掉
+        if (fees and all(any(w in str(k) for w in _SMALL_FEES) for k in fees) and not (amounts[0] and got and got < amounts[0] - 0.5)) or (not fees and inv.get("只收诊费")):
             continue   # 152：费用构成没抠到、但票面只有诊察/挂号费的也免（0626）
         small = sum(_invoice_amount(v) or 0 for k, v in fees.items() if any(w in str(k) for w in _SMALL_FEES))
         if small and amounts[0] and small >= amounts[0] - 0.5:
@@ -867,7 +869,12 @@ def analyze_docs(pages):
             seen.add(int(m.group(1)))
             page_sets[key] = (seen, max(total, int(m.group(2))))
     gaps = []
+    for n, (_, miss) in list_missing(pages).items():
+        if miss:
+            gaps.append("费用清单 缺第 %s 页" % "、".join(map(str, miss[:10])) + "（共 %d 页）" % n)
     for t, (seen, total) in page_sets.items():
+        if t == "费用清单":
+            continue   # 366：清单按「共 N 页」分份算，见 list_missing
         missing = [n for n in range(1, min(total, 200) + 1) if n not in seen]
         # 真实样本：页码常只印在后几页（第 1 页没印），同类没印页码的页先拿来补缺
         missing = missing[unmarked.get(t, 0):]
@@ -914,6 +921,28 @@ def relation_people(bundle):
     t = lambda x: str(x or "").strip()
     return {"申请人": {"姓名": t(reg.get("rgtantname")), "证件号": t(reg.get("rgtidno")).upper()},
             "出险人": {"姓名": t(scan.get("customername")), "证件号": t(scan.get("customeridno")).upper()}}
+
+
+def list_missing(pages):
+    """366：费用清单齐不齐——用户 12-22「一个案子里的清单有一张能看出总页数，总共几页就明了了」：
+    按「共 N 页」分份，N 减去读到的页号 = 缺的号；没读到页码的清单页先拿来补（页码常常没印/太淡），补完还缺才是真缺。
+    标题写着「门诊」的清单是另一份单页小清单，不拿来补。返回 {N: (读到的页号, 真缺的页号)}。"""
+    got, blank = {}, 0
+    for p in pages or []:
+        if not isinstance(p, dict) or _cmp_text(p.get("类型")) != "费用清单":
+            continue
+        m = re.search(r"第\s*(\d+)\s*页.*?共\s*(\d+)\s*页", _cmp_text(p.get("页码")))
+        if m:
+            got.setdefault(int(m.group(2)), set()).add(int(m.group(1)))
+        elif "门诊" not in _cmp_text("".join(str(x) for x in ([p.get("标题")] if isinstance(p.get("标题"), str) else p.get("标题") or []))):
+            blank += 1
+    out = {}
+    for n, have in sorted(got.items(), reverse=True):   # 页数多的那份先补
+        miss = [k for k in range(1, min(n, 200) + 1) if k not in have]
+        use = min(blank, len(miss))
+        blank -= use
+        out[n] = (sorted(have), miss[use:])
+    return out
 
 
 # 350：没过的规则归到用户说的几种
@@ -988,9 +1017,9 @@ MATERIAL_OF_RULE = {"C-材料-发票": "发票", "C-材料-清单": "费用清�
                     "C-材料-事故证明": "受伤经过", "C-医保-分割单": "医保结算单", "C-材料-关系": "关系证明", "C-材料-身份": "证件"}
 
 
-def material_class(family, kind, case_type, hospitalized, seen_types=()):
+def material_class(family, kind, case_type):
     """332：按用户表的定义分五类；缺金额或分不出意外/疾病就返回 ""（未分类，按老规则审）。
-    简易意外 = 意外、医疗、金额不超 4500、没住院；表上简易意外「必须没有」的资料（出院记录、住院病历、医保结算单）出现了也不算简易意外。"""
+    368：简易意外 = 意外、医疗、金额不超 4500，住没住院都算（用户 12-22：如果住院了要出院记录）。"""
     if not STANDARD.get("资料"):   # 表没读到就别分类，按老规则审
         return ""
     if family == "重疾":
@@ -1000,9 +1029,7 @@ def material_class(family, kind, case_type, hospitalized, seen_types=()):
     simple = case_type == "简易案件"
     if kind == "住院医疗":
         return "简易住院医疗" if simple else "普通住院医疗"
-    banned = {t for k, row in (STANDARD.get("资料") or {}).items()
-              if (row.get("简易意外医疗") or {}).get("要不要") == "必须没有" for t in row.get("单据类型") or []}
-    return "简易意外医疗" if simple and not hospitalized and not (banned & set(seen_types)) else "普通意外医疗"
+    return "简易意外医疗" if simple else "普通意外医疗"
 
 
 def material_need(cls, material):
@@ -1847,6 +1874,7 @@ def compare(payload):
     # 065：打狂犬疫苗/免疫球蛋白 = 猫抓狗咬 = 意外（用户 2026-12-03）
     rabies = docs["狂犬"] or any(isinstance(inv, dict) and (inv.get("狂犬") or any("狂犬" in str(k) for k in (inv.get("明细") or [])))
                                 for inv in invoice_records)
+    traffic = "交通" in docs["事故经过"] or 单据规则.accident_cause(claim_text) == "交通"   # 369：理赔层写了车祸、骑车摔的也算
     kind_raw = _cmp_text(inputs.get("medical_kind"))
     if rabies and "住院" not in kind_raw:
         kind, kind_note = "意外伤害医疗", "（打了狂犬疫苗/免疫球蛋白，按猫抓狗咬算意外）" if "意外" not in kind_raw else ""
@@ -1969,11 +1997,12 @@ def compare(payload):
     if kind == "意外伤害医疗":
         if rabies:
             put("C-材料-事故证明", "事故证明", "通过", "打了狂犬疫苗/免疫球蛋白，是猫抓狗咬，算意外，不用看意外经过")
+        elif traffic:
+            # 369：用户 12-22 交通事故门诊、住院都要提示；排在「理赔层写明受伤」前面，不然写了「摔伤」就不提示了
+            put("C-材料-事故证明", "事故证明", "待核",
+                "病历或理赔层写明交通事故：按理要事故认定书和三方赔付批单，多数没上传，需电话核实")
         elif obvious_injury:
             put("C-材料-事故证明", "事故证明", "通过", "理赔层写明了受伤（%s），一看就是意外，不用再看意外经过" % claim_text.strip()[:30])
-        elif "交通" in docs["事故经过"]:
-            put("C-材料-事故证明", "事故证明", "待核",
-                "病历写明交通事故：按理要事故认定书和三方赔付批单，多数没上传，需电话核实")
         elif docs["事故经过"]:
             put("C-材料-事故证明", "事故证明", "通过", "病历写明了受伤经过" + kind_note)
         elif seen(*RECORD_TYPES):
@@ -1987,7 +2016,8 @@ def compare(payload):
     if not inpatient_invoices and hospitalized:
         inpatient_invoices = [inv for inv in invoice_records if isinstance(inv, dict)]
     if inpatient_invoices:
-        pooled = sum(_invoice_amount(inv.get("统筹支付")) for inv in inpatient_invoices)
+        pool_of = lambda inv: inv.get("统筹推算") if inv.get("统筹支付") is None else inv.get("统筹支付")   # 369：统筹那行没认出来就用 合计−现金−账户
+        pooled = sum(_invoice_amount(pool_of(inv)) for inv in inpatient_invoices)
         stamps = docs.get("结算单红章") or []
         if seen("医保结算单") and stamps and not any(stamps):
             # 266：用户批 0725「有医保结算单但是没有红章才需要提示」
@@ -2002,11 +2032,13 @@ def compare(payload):
         elif seen("医保结算单"):
             # 097：用户 12-03 批文「2 就是医保结算单，你自己都识别到了」——有医保结算单就能看医保报了多少，不用再电话核实
             add("C-医保-分割单", "材料", "医保报销或分割单", "通过", "发票上没看到统筹支付，但有医保结算单 %d 页（医保报销情况看结算单）" % doc_types["医保结算单"])
-        elif any(str(inv.get("统筹支付") if inv.get("统筹支付") is not None else "").strip() == "" for inv in inpatient_invoices):
+        elif any(str(pool_of(inv) if pool_of(inv) is not None else "").strip() == "" for inv in inpatient_invoices):
             # 127：统筹金额没抠到 ≠ 医保没报，说明分开写，人看时先看发票统筹栏，不用先打电话（状态不变，仍待核）
             add("C-医保-分割单", "材料", "医保报销或分割单", "待核", "住院发票没读到统筹支付金额、也没见分割单/结算单：先看发票统筹栏，确实没报再电话核实")
         else:
-            add("C-医保-分割单", "材料", "医保报销或分割单", "待核", "住院发票医保没报、也没见分割单：需电话核实医保为何没报")
+            # 369：用户台账里意外件医保没报的，一直是先问三方赔付（0795、0787）
+            add("C-医保-分割单", "材料", "医保报销或分割单", "待核", "住院发票医保没报、也没见分割单：" + (
+                "是否有三方赔付？没有的话要说明医保为什么没报" if kind == "意外伤害医疗" else "需电话核实医保为何没报"))
 
     # 5B. 重疾（067，用户 0542 批文）：申请了重疾，癌症这类必须有出入院记录和病理报告；病理报告单独认出来列明
     checked = [str(x) for x in (inputs.get("claim_checked") or [])]
@@ -2196,12 +2228,18 @@ def compare(payload):
                 r4.update({"状态": "通过", "说明": "户口本 %d 页，被保人是子女辈（不是孙辈）" % hukou_pages})
 
     # 332：按五类资料审查标准（规则\资料标准.json）放宽/补齐材料、定清晰度；分不出类的按老规则（187/296）
-    cls = material_class(family, kind, material_case_type, hospitalized, [t for t, n in doc_types.items() if n])
+    cls = material_class(family, kind, material_case_type)
     accident_text = "".join(docs.get("事故经过") or [])
+
+    # 369：用户 12-22「看发票：有住院发票就要出院记录，只有门诊发票就要门诊病历，两种都有出院记录就够」；没读到发票才看别的迹象
+    inp_inv = any(isinstance(inv, dict) and inv.get("住院") for inv in invoice_records) if invoice_records else hospitalized
+    simple_acc = cls == "简易意外医疗"
 
     def cond_ok(material):
         if material in ("出院记录", "住院病历全套"):
-            return hospitalized
+            return inp_inv if simple_acc else hospitalized
+        if material == "医保结算单":   # 369：简易的，发票看得出医保报了就不用结算单
+            return not (cls.startswith("简易") and inpatient_invoices and pooled > 0)
         if material.startswith("交通事故"):
             return "交通" in accident_text
         return True
@@ -2212,14 +2250,19 @@ def compare(payload):
             need = material_need(cls, mat).get("要不要") if mat else None
             if not need or r["状态"] == "通过":
                 continue
-            if need in ("不看", "必须没有") or (need == "条件" and mat in ("出院记录", "住院病历全套") and not cond_ok(mat)):
+            if mat == "受伤经过" and (traffic or (inp_inv and not docs["事故经过"])):
+                continue   # 368/369：交通事故都提示；住了院、病历没写怎么受伤的多半是腰突这类选错了申请责任，也提示（用户 12-22 定）
+            if mat == "门诊病历" and simple_acc and inp_inv:
+                r.update({"状态": "通过", "说明": "有住院发票，看出院记录就行，不要门诊病历"})
+                continue
+            if need in ("不看", "必须没有") or (need == "条件" and not cond_ok(mat)):
                 r.update({"状态": "通过", "说明": "%s不看%s（原：%s）" % (cls, mat, r["说明"])})
             elif need == "有最好":
                 r.update({"状态": "通过", "说明": "%s：%s非必须，没有不卡（原：%s）" % (cls, mat, r["说明"])})
         if docs["页数"]:
             codes = {r["编号"] for r in rules}
             need_of = lambda m: material_need(cls, m).get("要不要")
-            if need_of("出院记录") == "必须" or (need_of("出院记录") == "条件" and hospitalized):
+            if need_of("出院记录") == "必须" or (need_of("出院记录") == "条件" and cond_ok("出院记录")):
                 if seen("出院小结"):
                     put("C-材料-出院记录", "出院记录", "通过", "已见：" + seen_text(["出院小结"]))
                 elif seen("入院记录", "病案首页", "住院病历"):
@@ -2235,6 +2278,9 @@ def compare(payload):
             if "C-材料-重疾" not in codes and need_of("检查报告") == "必须" and not seen("检查报告", "病理报告"):
                 put("C-材料-检查报告", "检查报告", "待核", "%s要检查报告（按条款对病种看要哪种），影像里没认出检查报告" % cls)
 
+    # 368：用户 12-22「很多影像传上去都不是必须的」——简易的发票、清单、出院记录/门诊病历都齐了，认不出的杂页看不清、缺页都不提
+    simple_full = cls.startswith("简易") and all(r["状态"] == "通过" for r in rules if r["编号"] in (
+        "C-材料-发票", "C-材料-清单", "C-材料-病历", "C-材料-出院记录"))
     # 187：住院/意外医疗里检查报告、医嘱单看不清没关系，只有申请重疾才要检查报告（用户批 0689/0688/0669）——没分出类时用
     relaxed = []
     if cls and docs.get("模糊类型"):
@@ -2242,7 +2288,7 @@ def compare(payload):
         for n, t in zip(docs["模糊页"], docs["模糊类型"]):
             req = material_need(cls, MATERIAL_OF_TYPE.get(t, ""))
             # 352：出院证用户不要（12-22），看不清也不卡
-            (relaxed if t == "出院证" or (req and (req.get("清晰") == "不卡" or req.get("要不要") in ("不看", "必须没有"))) else keep).append((n, t))
+            (relaxed if t == "出院证" or (simple_full and not req) or (req and (req.get("清晰") == "不卡" or req.get("要不要") in ("不看", "必须没有"))) else keep).append((n, t))
         docs = dict(docs, 模糊页=[n for n, _ in keep], 模糊类型=[t for _, t in keep])
     elif family != "重疾" and docs.get("模糊类型"):
         pairs = [(n, t) for n, t in zip(docs["模糊页"], docs["模糊类型"]) if t not in ("检查报告", "医嘱单", "出院证")]
@@ -2277,7 +2323,7 @@ def compare(payload):
         def page_matters(gap):
             t = gap.split(" ")[0]
             need = material_need(cls, MATERIAL_OF_TYPE.get(t, "")).get("要不要") if cls else ""
-            return t not in ("医嘱单", "出院证") and need not in ("不看", "有最好", "必须没有")
+            return t not in ("医嘱单", "出院证") and (need or not simple_full) and need not in ("不看", "有最好", "必须没有")
         docs = dict(docs, 缺页=[g for g in docs["缺页"] if page_matters(g)])
         add("C-单据-缺页", "材料", "多页单据是否缺页", "待核" if docs["缺页"] else "通过",
             "；".join(docs["缺页"][:5]) if docs["缺页"] else "带页码的单据页码连续")
@@ -2285,16 +2331,26 @@ def compare(payload):
         rules[-1]["单据类型"] = docs["类型计数"]
         # 230：清单缺页时「费用清单」那条别再说已见几页就通过（用户批 0688：第1页/共3页 + 第3页/共3页，真缺第 2 页）
         # 只认「中间断了」（有第1页、第3页却没第2页）；只有第1页/共2页的不算（用户批 0519 那种通过）
-        seen_no = {}
-        for p in (payload.get("单据识别") or {}).get("逐页") or []:
-            m = re.search(r"第(\d+)页/共(\d+)页", _cmp_text(p.get("页码")) if isinstance(p, dict) and _cmp_text(p.get("类型")) == "费用清单" else "")
-            if m:
-                seen_no.setdefault(int(m.group(2)), set()).add(int(m.group(1)))
-        list_gaps = ["费用清单（共 %d 页）缺第 %s 页" % (n, "、".join(str(k) for k in range(1, max(got)) if k not in got))
-                     for n, got in sorted(seen_no.items()) if any(k not in got for k in range(1, max(got)))]
+        # 366：没读到页码的页先补缺号（0829 共 3 页交了 3 页、只有 1 页读到页码，原来报缺第 1 页）
+        list_gaps = ["费用清单（共 %d 页）缺第 %s 页" % (n, "、".join(str(k) for k in miss if k < max(have)))
+                     for n, (have, miss) in list_missing((payload.get("单据识别") or {}).get("逐页")).items() if any(k < max(have) for k in miss)]
         cl = next((r for r in rules if r["编号"] == "C-材料-清单"), None)
         if list_gaps and cl and cl["状态"] == "通过":
             cl.update({"状态": "待核", "说明": "；".join(list_gaps[:3]) + "（要补缺的那页）；" + cl["说明"]})
+
+        # 366：一页都没写总页数的清单——拿发票的费用大类对：发票收了西药费、清单里一处西药都没有，大概率缺页（用户 12-22）。
+        # 只在发票各项加起来等于票面（大类读全了）、清单每页都认过大类时才对；真件 9 份：8 份齐的没误报，1 份缺页的抓到
+        lists = [p for p in (payload.get("单据识别") or {}).get("逐页") or [] if isinstance(p, dict) and _cmp_text(p.get("类型")) == "费用清单"]
+        if cl and cl["状态"] == "通过" and lists and not list_missing(lists) and all(isinstance(p.get("清单大类"), list) for p in lists):
+            have = {x for p in lists for x in p["清单大类"]}
+            for inv in invoice_records:
+                fees = {k: _invoice_amount(v) for k, v in ((inv or {}).get("费用构成") or {}).items() if _invoice_amount(v)}
+                if len(fees) < 4 or abs(sum(fees.values()) - (_invoice_amount(inv.get("金额合计")) or 0)) > 0.02:
+                    continue   # 四项以上才是住院那种大票
+                lack = [k for k in fees if k in 单据规则.LIST_CATS and k not in have]
+                if lack:
+                    cl.update({"状态": "待核", "说明": "清单没印总页数，发票上有%s、清单里没见到，可能缺页；" % "、".join(lack) + cl["说明"]})
+                    break
 
     # 187：申请重疾——按保额给付，不需要发票、费用清单，不算自付金额，也不是简易案件（用户批 0675/0668）
     if family == "重疾":
