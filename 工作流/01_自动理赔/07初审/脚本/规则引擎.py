@@ -1815,7 +1815,7 @@ def compare(payload):
         return "、".join("%s %d 页" % (t, doc_types[t]) for t in types)
 
     has_images = bool(image_items) or bool(docs["页数"])
-    hospitalized = (bool(seen(*INPATIENT_TYPES, "住院证"))   # 338：住院证/入院证说明住了院（不算住院病历全套）
+    hospitalized = (bool(seen(*INPATIENT_TYPES, "住院证", "出院证"))   # 338：住院证/入院证说明住了院（不算住院病历全套）
                     or any("住院" in _cmp_text(row.get("treatment_status")) for row in event_rows)
                     or any(isinstance(inv, dict) and inv.get("住院") for inv in invoice_records))
     # 067：理赔层（出险原因、事件名）写了猫抓狗咬/划伤割伤裂伤摔伤/缝针这类，直接按意外（用户批文：看意外大多从理赔层就能判断）
@@ -2219,10 +2219,11 @@ def compare(payload):
         keep = []
         for n, t in zip(docs["模糊页"], docs["模糊类型"]):
             req = material_need(cls, MATERIAL_OF_TYPE.get(t, ""))
-            (relaxed if req and (req.get("清晰") == "不卡" or req.get("要不要") in ("不看", "必须没有")) else keep).append((n, t))
+            # 352：出院证用户不要（12-22），看不清也不卡
+            (relaxed if t == "出院证" or (req and (req.get("清晰") == "不卡" or req.get("要不要") in ("不看", "必须没有"))) else keep).append((n, t))
         docs = dict(docs, 模糊页=[n for n, _ in keep], 模糊类型=[t for _, t in keep])
     elif family != "重疾" and docs.get("模糊类型"):
-        pairs = [(n, t) for n, t in zip(docs["模糊页"], docs["模糊类型"]) if t not in ("检查报告", "医嘱单")]
+        pairs = [(n, t) for n, t in zip(docs["模糊页"], docs["模糊类型"]) if t not in ("检查报告", "医嘱单", "出院证")]
         docs = dict(docs, 模糊页=[n for n, _ in pairs], 模糊类型=[t for _, t in pairs])
     # 187：简易的住院医疗，出院记录完整清晰就算通过（用户批 0680）
     simple_case = _is_simple(rules)

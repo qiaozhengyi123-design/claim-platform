@@ -611,6 +611,10 @@ checks.append(("350/351 R7 命中=保额已用完、医院待核=理赔层信息
 r = E.compare({"规则输入": {"age": 30, "id_type": "身份证"}, "单据识别": {"逐页": [{"类型": "发票", "清晰": True}]}})
 checks.append(("350 compare 不再出「基本通过但信息不全」", r["结论级别"] != "基本通过但信息不全"))
 
+# 352：出院证单独一类、不算出院记录；看不清不卡；见到出院证算住过院
+c, r = run5(FEE + [{"类型": "出院证"}, dict(BLUR, 类型="出院证", 图片="出院证2")], kind="住院医疗", self_pay=3000)
+checks.append(("352 只有出院证 → 缺出院记录、出院证看不清不卡", c == "简易住院医疗" and st(r, "C-材料-出院记录") == "命中" and st(r, "C-单据-清晰") == "通过"))
+
 for name, ok in checks:
     print(("  ✓ " if ok else "  ✗ ") + name)
     passed += bool(ok)
