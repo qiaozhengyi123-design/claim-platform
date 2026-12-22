@@ -737,6 +737,9 @@ def _invoices_needing_list(invs):
         fees = inv.get("费用构成") or {}
         if (fees and all(any(w in str(k) for w in _SMALL_FEES) for k in fees)) or (not fees and inv.get("只收诊费")):
             continue   # 152：费用构成没抠到、但票面只有诊察/挂号费的也免（0626）
+        small = sum(_invoice_amount(v) or 0 for k, v in fees.items() if any(w in str(k) for w in _SMALL_FEES))
+        if small and amounts[0] and small >= amounts[0] - 0.5:
+            continue   # 356：诊查费/挂号费已经占满整张票的钱，别的项目名是认字带出来的（用户 12-22 批 0840：12 块诊查费就是挂号费）
         key = _cmp_text(inv.get("发票号码")) or amounts
         if key in keys:
             continue
@@ -768,6 +771,24 @@ def _unmatched_invoices(need, totals):
                 used.add(k)
                 break
     return left
+
+
+def _match_more(miss, pages, invs, n_need):
+    """356：清单合计没对上的发票，再用平台给清单编号（server.js labelImages）的那几种依据对一遍——
+    原来平台标着「费用清单1-1」、这里却说没交清单（用户 12-22 批 0838/0837/0834/0833/0829），因为这里只看清单合计。
+    依据：只有一张要配清单的发票；清单上印着的票号；小计（单个、相加）；金额列合计（单页、相加）；页上最大的 3 个金额。"""
+    lists = [p for p in pages or [] if isinstance(p, dict) and _cmp_text(p.get("类型")) == "费用清单"]
+    if not lists or not miss or n_need == 1:
+        return [] if lists else miss
+    nums = lambda k: [[float(x) for x in (p.get(k) if isinstance(p.get(k), list) else [p.get(k)])
+                       if isinstance(x, (int, float)) and x > 0] for p in lists]
+    subs, cols, tops = nums("小计"), nums("金额列合计"), nums("金额候选")
+    pool = [x for g in subs + cols + tops for x in g] + [sum(g) for g in subs] + [sum(x for g in subs for x in g), sum(x for g in cols for x in g)]
+    digits = lambda v: re.sub(r"\D", "", str(v or ""))
+    linked = {digits(p.get("关联票号")) for p in lists} - {""}
+    ticket = {_cmp_text(i.get("来源图片")).replace(".jpg", "") or "发票": digits(i.get("发票号码")) for i in invs or [] if isinstance(i, dict)}
+    return [(n, a) for n, a in miss
+            if not (len(ticket.get(n, "")) >= 8 and ticket[n] in linked) and not any(abs(a - x) <= max(0.5, a * 0.005) for x in pool)]
 
 
 def analyze_docs(pages):
@@ -1879,7 +1900,7 @@ def compare(payload):
                   for t in (p.get("清单合计") or []) if isinstance(t, (int, float))]
         need = _invoices_needing_list(invs)
         if totals:
-            miss = _unmatched_invoices(need, totals)
+            miss = _match_more(_unmatched_invoices(need, totals), doc_pages, invs, len(need))
             if miss:
                 put("C-材料-清单", "费用清单", "待核", "这几张发票找不到金额对得上的清单：%s；请看是不是没交清单" % "、".join(
                     "%s（%.2f 元）" % m for m in miss))
@@ -2251,6 +2272,12 @@ def compare(payload):
             add("C-单据-清晰", "材料", "影像清晰度", "待核" if docs["模糊页"] else "通过",
                 (("%d 页看不清：%s" % (len(docs["模糊页"]), "、".join(docs["模糊页"][:5]))) if docs["模糊页"] else "%d 页都能看清" % docs["页数"])
                 + ("（%d 页识别标看不清、本地认出 ≥%d 字，按能看清算：%s）" % (len(docs["本地能读页"]), LOCAL_READABLE_CHARS, "、".join(docs["本地能读页"][:5])) if docs["本地能读页"] else ""))
+        # 356：这一类不看、非必须的资料缺页不提示（用户 12-22 批 0841：医嘱单不全不提示）
+        def page_matters(gap):
+            t = gap.split(" ")[0]
+            need = material_need(cls, MATERIAL_OF_TYPE.get(t, "")).get("要不要") if cls else ""
+            return t not in ("医嘱单", "出院证") and need not in ("不看", "有最好", "必须没有")
+        docs = dict(docs, 缺页=[g for g in docs["缺页"] if page_matters(g)])
         add("C-单据-缺页", "材料", "多页单据是否缺页", "待核" if docs["缺页"] else "通过",
             "；".join(docs["缺页"][:5]) if docs["缺页"] else "带页码的单据页码连续")
         # 179：用户删掉「发票与病历对应」（看案用不上）；单据类型计数挂在缺页这条上
