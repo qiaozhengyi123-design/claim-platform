@@ -9641,6 +9641,9 @@ function labelImages(images) {
     if (doc.length < 2 || doc.some((im) => /第\d+页/.test(String((im._rec || {}).页码 || '')))) continue;
     const tot = doc.filter((im) => (im._rec || {}).有合计行);
     if (tot.length === 1 && doc[doc.length - 1] !== tot[0]) doc.push(...doc.splice(doc.indexOf(tot[0]), 1));
+    // 351：用户 12-22「第一页表头才有入院、出院时间」——只有一页印着入/出院时间的，它排第一
+    const first = doc.filter((im) => (im._rec || {}).清单首页);
+    if (first.length === 1 && doc[0] !== first[0]) doc.unshift(...doc.splice(doc.indexOf(first[0]), 1));
   }
   const perKey = {};
   for (const doc of docs) {

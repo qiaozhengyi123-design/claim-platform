@@ -902,8 +902,18 @@ _CUSTOMER_CODES = ("B-保单层-必填", "B-理赔层-必填", "B-一致-", "R3"
 
 def _problem_kind(rule):
     code = str(rule.get("编号") or "")
+    st = rule.get("状态")
     if code == "R5":
         return "没有相关险种"
+    # 351：用户 12-22——同保单年度赔过不算疑点，只看保额用没用完；用完了单列「保额已用完」；保额/既往赔案没取到算信息不完整
+    if code == "R7":
+        return "保额已用完" if st == "命中" else "客户信息不完整"
+    # 351：R1 待核只会是金额没读到（没交发票清单、或票上金额认不出）→ 缺资料
+    if code == "R1":
+        return "缺资料"
+    # 351：医院核对待核只剩「理赔层医院缺失」（发票认不出时已退到病历/清单上的医院名去对）→ 理赔层信息不完整
+    if code == "C-医院-1":
+        return "客户信息不完整"
     if code.startswith(_MATERIAL_CODES):
         return "缺资料"
     if code.startswith(_CUSTOMER_CODES):
@@ -912,7 +922,7 @@ def _problem_kind(rule):
 
 
 def _problem_level(problems):
-    order = ["缺资料", "没有相关险种", "客户信息不完整", "有疑点", "待人工核对"]
+    order = ["缺资料", "没有相关险种", "保额已用完", "客户信息不完整", "有疑点", "待人工核对"]
     groups = {}
     for r in problems:
         groups.setdefault(_problem_kind(r), []).append(r)
@@ -1644,8 +1654,10 @@ def compare(payload):
             # 341：用户批 0680/0783/0780/0799/0804/0831——同号、金额也一样就是重复上传的同一张，删了只算一张就行，别再提示；
             # 只有同号但金额不一样（可能票号认错）才待核
             odd = [d for d in invoice_analysis.get("重复页") or [] if d.get("先见") and d.get("重复") and not d.get("金额一样")]
-            add("C-发票重复-1", "案件", "发票号码查重", "待核" if odd else "通过",
-                ("同号但金额不一样 %d 张，先看是不是票号认错" % len(odd) if odd else
+            # 351：用户 12-22「重复发票金额怎么可能不一样」——同号就是同一张，金额不一样是认字读错了，照样只算一张、通过
+            add("C-发票重复-1", "案件", "发票号码查重", "通过",
+                ("重复上传的同一张发票 %d 张（尾号 %s），只算一张；其中 %d 张两次读出的金额不一样（认字读错），按清楚的那张算" % (
+                     len(duplicates), "、".join(invoice_analysis["重复尾号"]), len(odd)) if odd else
                  "重复上传的同一张发票 %d 张（尾号 %s），只算一张，内网重复的那张自动删" % (
                      len(duplicates), "、".join(invoice_analysis["重复尾号"])))
                 + (("：" + "；".join(pages[:5])) if pages else ""))
