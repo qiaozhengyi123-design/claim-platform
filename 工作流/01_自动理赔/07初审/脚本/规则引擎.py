@@ -895,6 +895,42 @@ def relation_people(bundle):
             "出险人": {"姓名": t(scan.get("customername")), "证件号": t(scan.get("customeridno")).upper()}}
 
 
+# 350：没过的规则归到用户说的几种
+_MATERIAL_CODES = ("C-材料-", "C-医保-", "C-单据-", "R4")
+_CUSTOMER_CODES = ("B-保单层-必填", "B-理赔层-必填", "B-一致-", "R3", "C-影像-1", "C-职业-1", "C-证件-年龄")
+
+
+def _problem_kind(rule):
+    code = str(rule.get("编号") or "")
+    if code == "R5":
+        return "没有相关险种"
+    if code.startswith(_MATERIAL_CODES):
+        return "缺资料"
+    if code.startswith(_CUSTOMER_CODES):
+        return "客户信息不完整"
+    return "有疑点" if rule.get("状态") == "命中" else "待人工核对"
+
+
+def _problem_level(problems):
+    order = ["缺资料", "没有相关险种", "客户信息不完整", "有疑点", "待人工核对"]
+    groups = {}
+    for r in problems:
+        groups.setdefault(_problem_kind(r), []).append(r)
+    kinds = [k for k in order if k in groups]
+    parts = []
+    for k in kinds:
+        items = groups[k]
+        if k == "客户信息不完整":
+            def side(r):
+                code = str(r.get("编号") or "")
+                return "保单层" if "保单层" in code else "理赔层" if "理赔层" in code else (r.get("层级") if r.get("层级") in ("保单层", "理赔层") else "")
+            text = "；".join("%s%s：%s" % (side(r) + " " if side(r) else "", r.get("规则", ""), str(r.get("说明", ""))[:60]) for r in items)
+        else:
+            text = "；".join("%s：%s" % (r.get("规则", ""), str(r.get("说明", ""))[:60]) for r in items)
+        parts.append("【%s】%s" % (k, text))
+    return "、".join(kinds), " ".join(parts)
+
+
 def only_hospital_pending(waits, gaps):
     """067：除了「发票收款单位与理赔层医院一致」待核，别的全过了（没有命中、没有缺项）。"""
     return bool(waits) and not gaps and all(r.get("编号") == "C-医院-1" for r in waits)
@@ -2261,29 +2297,16 @@ def compare(payload):
             stats["规则总数"], stats["命中"], stats["通过"], stats["待核"],
             stats["缺项"], stats["数据缺项"],
         )
-    elif hits:
-        level = "有疑点"
-        conclusion = (
-            "保单 %d 条、事件 %d 条。规则 %d 条中命中 %d 项、待核 %d 项、缺项 %d 项，"
-            "另有数据缺项 %d 条。命中项已列在“规则命中项”里，建议逐条人工核实后再下结论。"
-        ) % (
-            len(policy_rows), len(event_rows), stats["规则总数"], stats["命中"],
-            stats["待核"], stats["缺项"], stats["数据缺项"],
-        )
-    elif only_hospital_pending(waits, gaps):
+    elif not hits and only_hospital_pending(waits, gaps):
         # 067：用户口径「如果全部维度只有这一条（医院核对）是待定，那结论是通过」
         level = "通过"
         conclusion = ("保单 %d 条、事件 %d 条；%d 条规则只剩「发票收款单位与理赔层医院一致」待核，按口径判通过"
                       "（医院名多半在发票左下角章里没认出来，抽空扫一眼）。") % (len(policy_rows), len(event_rows), stats["规则总数"])
-    elif waits or gaps:
-        level = "基本通过但信息不全"
-        conclusion = (
-            "保单 %d 条、事件 %d 条。规则 %d 条中命中 0 项、待核 %d 项、缺项 %d 项，"
-            "另有数据缺项 %d 条。已读到的部分没有发现疑点，但待核项还没有数据，不能当作最终结论。"
-        ) % (
-            len(policy_rows), len(event_rows), stats["规则总数"],
-            stats["待核"], stats["缺项"], stats["数据缺项"],
-        )
+    elif hits or waits or gaps:
+        # 350：用户 12-22「不要再有基本通过但信息不全」——没过的说清是哪种：缺资料 / 没有相关险种 / 客户信息不完整（分保单层、理赔层）；
+        # 都不是这三种的：命中的叫「有疑点」，待核的叫「待人工核对」。结论里逐条列出来
+        level, conclusion = _problem_level(hits + waits + gaps)
+        conclusion = "保单 %d 条、事件 %d 条。%s" % (len(policy_rows), len(event_rows), conclusion)
     else:
         level = "通过"
         conclusion = "保单 %d 条、事件 %d 条；%d 条规则全部通过，未发现疑点。" % (
