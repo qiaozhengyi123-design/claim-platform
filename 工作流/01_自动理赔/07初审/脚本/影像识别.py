@@ -845,7 +845,7 @@ def link_continuations(pages):
         other_doc = bool(tot and last and last[4] and int(tot.group(1)) != last[4])
         # 283：清单页自己有表头（项目+单价/规格+数量）、又没印「第2页」——是一张新清单，不是上一张的续页
         #（DSH 280：0738 五张一页的门诊清单没印页码，被接成了一份，五张发票只对上一张）
-        if own == "费用清单" and ((r.get("清单表头") or r.get("清单标题")) and not later_page or r.get("清单首页")):   # 351：印着入/出院时间的是第 1 页、另起一份
+        if own == "费用清单" and (r.get("清单表头") or r.get("清单标题")) and not later_page:
             other_doc = True   # 287：页头印着「门诊清单」这类标题的也是新一张（0738 单据-07/10 表头没「数量」，还是被接成续页）
         if own in ("费用清单", "未识别") and prev_total and last and last[1] == "费用清单" and not later_page:
             other_doc = True   # 315：上一页已经印了合计（一份到头了），这页又没印「第2页」 → 是另一张（主脑看图：0714 三张门诊帐单各带合计被接成一份；
@@ -1061,6 +1061,18 @@ def clear_score(score, n_lines):
     return round(float(score or 0) + min(int(n_lines or 0), 200) / 2000.0, 4)
 
 
+def _amount_close(a, b):
+    """353：两次读出的金额算不算同一个：差 0.01 以内、差 5% 以内，或一样长只差一位数字（认字把 8 读成 3）。"""
+    try:
+        x, y = float(a), float(b)
+    except (TypeError, ValueError):
+        return False
+    if abs(x - y) <= max(0.01, 0.05 * max(x, y)):
+        return True
+    sa, sb = "%.2f" % x, "%.2f" % y
+    return len(sa) == len(sb) and sum(c != d for c, d in zip(sa, sb)) == 1
+
+
 def _junk_cat(cat):
     """344：杂项类别（事故证明、能够证明事故性质的其他材料）——重复时优先删这里的。"""
     return 1 if re.search(r"事故|其他材料", str(cat or "")) else 0
@@ -1094,8 +1106,9 @@ def find_duplicates(manifest, pages):
             continue   # 271：同票号的还有电子票据明细页（同一个票号印在明细页上），像清单的页不当重复发票删
         g = groups.setdefault("发票|" + no, [])
         amt = r.get("金额合计")
-        if g and amt and g[0][1] and abs(float(amt) - float(g[0][1])) > 0.01:
-            continue   # 同号不同金额：不当重复（可能认错号），不删
+        if g and amt and g[0][1] and not _amount_close(amt, g[0][1]):
+            continue   # 同号金额差得多：不当重复（可能认错号），不删
+        # 353：用户 12-22「票号一样、金额差一点，99% 是认错了」——金额只差一点（差一位数字或差 5% 以内）也并
         g.append((p["图片"], amt, "同号发票（尾号%s）" % no[-4:]))
     # 267：同一张发票两次认出的票号差一位（OCR 把 8 认成 3 这种）就分成两组、谁也没删（用户批 0729「两张发票一样」）——
     # 票号一样长、只差一位、金额都认出来且一样 → 并成一组
@@ -1372,6 +1385,8 @@ def selftest():
         ("351 清单页头有入院、出院时间 → 清单首页",
          page_record(1, "费用类", ["某医院住院费用汇总清单", "姓名 某某 入院日期 2026-12-01 出院日期 2026-12-08", "项目名称 单价 数量 金额",
                                    "西药 1.00 2 2.00", "检查 50.00 1 50.00", "化验 30.00 1 30.00"], 0.9, {"标题": ["某医院住院费用汇总清单"], "竖排": 0, "表格度": 0.8})["识别"].get("清单首页") is True),
+        ("353 同号发票金额差一点（认字读错）也算重复；差得多不算",
+         _amount_close(126.0, 128.0) and _amount_close(1286.50, 1236.50) and not _amount_close(126.0, 860.0)),
         ("344 同一张发票在费用类和事故证明里各传一张：删事故证明那张、记要留的类别",
          [(d["图片"], d["同于"], d["同于类别"]) for d in find_duplicates(
              [{"图片": "单据-02.jpg", "类别": "事件1-事故证明", "md5": "a", "url": "u2"},
