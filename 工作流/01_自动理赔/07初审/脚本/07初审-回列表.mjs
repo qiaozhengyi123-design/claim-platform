@@ -3,6 +3,7 @@
  * 收尾：把 agent 空间里的页签导航回 07 初审列表，保证下一案还能从列表按立案号找。
  * 不新开页；不操作空间 0（用户自己的上下文）。
  */
+import { waitIdle } from "./等加载.mjs";   // 364
 const LIST_URL = "https://core.minshenglife.com/doradoClaim/claimCase/caseAccepting/firstApprove";
 let fixed = 0, checked = 0;
 for (const s of await listTaskSpaces()) {
@@ -20,7 +21,7 @@ for (const s of await listTaskSpaces()) {
   try {
     const pg = tabs[0].label ? t.page(tabs[0].label) : await t.adopt(tabs[0].page);
     await pg.goto(LIST_URL, { timeout: 60000 }).catch(() => {});
-    await pg.waitForTimeout(800);
+    await waitIdle(pg);
     fixed++;
   } catch { /* 跳过不可用页 */ }
 }

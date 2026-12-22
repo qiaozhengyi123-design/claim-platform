@@ -4,6 +4,7 @@
  * 调用：ego-browser nodejs -e "globalThis.FIN_ARGS={no:'保单号',from:'2026-12-01',to:'2026-12-01'};await import('file:///<本文件>')"
  * 输出最后一行：FIN_RESULT={"ok":true,"field":"保单号/投保单号","headers":[...],"rows":[[...]],"total":N}
  */
+import { ready, waitIdle } from "../01_自动理赔/07初审/脚本/等加载.mjs";   // 364
 const A = globalThis.FIN_ARGS || {};
 const LIST_URL = "https://core.minshenglife.com/lyraPay/payManage/transactionList";
 const SPACE = String(A.space || "fin-bot");          // 专用空间，不和初审/付款抢
@@ -71,16 +72,12 @@ async function fill(field, value) {
 }
 
 async function search() {
+  await ready(page, 40000);
   await page.evaluate(() => {
     const b = [...document.querySelectorAll("button,.el-button")].find((x) => x.offsetWidth && (x.innerText || "").replace(/\s+/g, "") === "查询");
     if (b) b.click();
   });
-  // 等加载遮罩消失，最多 40 秒
-  for (let i = 0; i < 80; i++) {
-    await page.waitForTimeout(500);
-    const busy = await page.evaluate(() => [...document.querySelectorAll(".el-loading-mask")].some((m) => m.offsetWidth && getComputedStyle(m).display !== "none"));
-    if (!busy && i > 2) break;
-  }
+  await waitIdle(page, { max: 40000 });
 }
 
 const readTable = () => page.evaluate(() => {
@@ -106,6 +103,7 @@ async function queryBy(field) {
   const all = [...first.rows];
   // 翻页（只点下一页）
   for (let p = 1; p < MAX_PAGES && all.length < first.total; p++) {
+    await ready(page, 40000);
     const moved = await page.evaluate(() => {
       const nx = [...document.querySelectorAll(".el-pagination .btn-next")].find((b) => b.offsetWidth);
       if (!nx || nx.disabled) return false;
@@ -113,7 +111,7 @@ async function queryBy(field) {
       return true;
     });
     if (!moved) break;
-    await page.waitForTimeout(1500);
+    await waitIdle(page, { max: 40000 });
     const more = await readTable();
     if (!more.rows.length) break;
     all.push(...more.rows);

@@ -4,6 +4,7 @@
  * 环境变量：EGO_SPACE_ID（可选）
  */
 import { writeFile, mkdir } from "node:fs/promises";
+import { ready, waitIdle, waitTable, nextPage, firstPage } from "./等加载.mjs";   // 364
 
 const ROOT = "C:/Users/qzy/Desktop/智能体平台总工作区/保单层与理赔层信息对比/原始";
 const FORCE = process.env.EGO_SPACE_ID ? parseInt(process.env.EGO_SPACE_ID, 10) : 0;
@@ -50,12 +51,12 @@ if (!page) {
     const tabs = await task.tabs();
     page = tabs.length ? (tabs[0].label ? task.page(tabs[0].label) : await task.adopt(tabs[0].page)) : await task.newPage();
     await page.goto("https://core.minshenglife.com/doradoClaim/claimCase/caseAccepting/firstApprove", { timeout: 90000 }).catch(() => {});
-    await page.waitForTimeout(2500);
+    await waitIdle(page);
   } catch { page = null; }
 }
 if (!page) { console.log("NO_LIST_PAGE"); process.exit(3); }
 await page.waitForLoadState({ timeout: 30000 }).catch(() => {});
-await page.waitForTimeout(1200);
+await ready(page);
 
 // 掉登录时点一次登录再回列表（登录态由浏览器保留，不输入任何凭据）
 for (let i = 0; i < 4; i++) {
@@ -69,12 +70,13 @@ for (let i = 0; i < 4; i++) {
       return "notfound";
     });
     if (tag === "ok") {
+      await ready(page);
       await page.click("[data-ab-login='1']", { label: "登录" });
       const end = Date.now() + 30000;
       while (Date.now() < end) { const p = await page.evaluate(() => location.pathname); if (p !== "/") break; await page.waitForTimeout(400); }
-      await page.waitForTimeout(1500);
+      await waitIdle(page);
       await page.goto("https://core.minshenglife.com/doradoClaim/claimCase/caseAccepting/firstApprove", { timeout: 90000 }).catch(() => {});
-      await page.waitForTimeout(2000);
+      await waitIdle(page);
     }
   } else { await page.waitForTimeout(1500); }
 }
@@ -92,11 +94,10 @@ try {
     return "notfound";
   });
   if (q === "ok") {
+    await ready(page);
     await page.click("[data-ab-query='1']", { label: "查询" });
-    await page.waitForTimeout(800);
-    const shown = () => [...document.querySelectorAll(".el-loading-mask")].some((e) => getComputedStyle(e).display !== "none" && (e.offsetWidth || e.offsetHeight));
-    for (let i = 0; i < 30; i++) { if (!(await page.evaluate(shown))) break; await page.waitForTimeout(500); }
-    await page.waitForTimeout(800);
+    await waitIdle(page);
+    await waitTable(page, "立案号");
   }
 } catch (e) { q = "fail " + String(e && e.message || e).slice(0, 80); }
 console.log("LIST_QUERY=" + q);   // 点不到也照读现在的表格，不中断
@@ -111,13 +112,7 @@ let total = first.total;
 let pages = 0;
 for (let i = 0; i < 40; i++) {
   pages++;
-  const moved = await page.evaluate(() => {
-    const b = document.querySelector(".el-pagination .btn-next");
-    if (!b || b.disabled || (b.className || "").includes("is-disabled")) return false;
-    b.click(); return true;
-  });
-  if (!moved) break;
-  await page.waitForTimeout(1800);
+  if (!(await nextPage(page))) break;
   const snap = await page.evaluate(readFn);
   if (!snap) break;
   pushRows(snap.rows);
@@ -126,13 +121,7 @@ for (let i = 0; i < 40; i++) {
 }
 
 // 回到第 1 页，方便后续换案从第一页找
-await page.evaluate(() => {
-  const btns = [...document.querySelectorAll(".el-pagination button")];
-  const prev = btns.find((b) => (b.className || "").includes("btn-prev"));
-  let g = 0;
-  while (prev && !prev.disabled && g++ < 40) prev.click();
-});
-await page.waitForTimeout(800);
+await firstPage(page);
 
 const cols = first.headers;
 const ci = (n) => cols.findIndex((h) => h.includes(n));

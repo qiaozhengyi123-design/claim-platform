@@ -6,6 +6,7 @@
  * 只读：只翻页、只导航；不点写按钮。
  */
 import { writeFile, readFile } from "node:fs/promises";
+import { ready, waitIdle, waitTable, nextPage, firstPage } from "./等加载.mjs";   // 364
 
 const REQ = "C:/Users/qzy/Desktop/智能体平台总工作区/保单层与理赔层信息对比/_请求-打开案件.json";
 const OUT = "C:/Users/qzy/Desktop/智能体平台总工作区/保单层与理赔层信息对比/原始/_open_case_last.json";
@@ -74,7 +75,7 @@ if (!page) { console.log("NO_LIST_PAGE"); process.exit(3); }
 await page.waitForLoadState({ timeout: 30000 }).catch(() => {});
 if (!page.url || !String(page.url()).includes("firstApprove") || String(page.url()).includes("Detail")) {
   await page.goto(LIST_URL, { timeout: 90000 }).catch(() => {});
-  await page.waitForTimeout(2500);
+  await waitIdle(page);
 }
 
 const stateFn = () => {
@@ -99,32 +100,27 @@ for (let i = 0; i < 3; i++) {
       return "notfound";
     });
     if (tag === "ok") {
+      await ready(page);
       await page.click("[data-ab-login='1']", { label: "登录" });
       const end = Date.now() + 30000;
       while (Date.now() < end) { const p = await page.evaluate(() => location.pathname); if (p !== "/") break; await page.waitForTimeout(400); }
-      await page.waitForTimeout(1500);
+      await waitIdle(page);
       await page.goto(LIST_URL, { timeout: 90000 }).catch(() => {});
-      await page.waitForTimeout(1500);
+      await waitIdle(page);
     }
   } else { await page.waitForTimeout(1500); }
 }
-for (let i = 0; i < 25; i++) { const s = await page.evaluate(stateFn); if (s.rows > 0) break; await page.waitForTimeout(500); }
+await waitTable(page);
 const st0 = await page.evaluate(stateFn);
 log("list rows=" + st0.rows + " page=" + st0.page + " total=" + st0.total);
 if (!st0.rows) { console.log("LIST_EMPTY"); process.exit(4); }
 
-await page.evaluate(() => {
-  const btns = [...document.querySelectorAll(".el-pagination button")];
-  const prev = btns.find((b) => (b.className || "").includes("btn-prev"));
-  let g = 0;
-  while (prev && !prev.disabled && g++ < 40) prev.click();
-});
+await firstPage(page);
 
 let found = null;
 const maxPages = Number(process.env.EGO_MAX_PAGES || 20);
 for (let p = 0; p < maxPages && !found; p++) {
-  for (let i = 0; i < 20; i++) { const n = await page.evaluate(() => document.querySelectorAll(".el-table__body tbody tr").length); if (n > 0) break; await page.waitForTimeout(500); }
-  await page.waitForTimeout(600);
+  await waitTable(page, "立案号");
   found = await page.evaluate((needle) => {
     const t = (e) => ((e.innerText || e.textContent || "") + "").replace(/\s+/g, " ").trim();
     const vis = (e) => { const r = e.getBoundingClientRect(); return !!(e.offsetWidth || e.offsetHeight || r.width || r.height); };
@@ -141,13 +137,7 @@ for (let p = 0; p < maxPages && !found; p++) {
     return null;
   }, CASE);
   if (found) break;
-  const moved = await page.evaluate(() => {
-    const b = document.querySelector(".el-pagination .btn-next");
-    if (!b || b.disabled || (b.className || "").includes("is-disabled")) return false;
-    b.click(); return true;
-  });
-  if (!moved) break;
-  await page.waitForTimeout(2000);
+  if (!(await nextPage(page))) break;
 }
 if (!found) { console.log("CASE_NOT_FOUND_IN_LIST"); process.exit(5); }
 
@@ -182,7 +172,7 @@ const q = encodeURIComponent(Buffer.from(JSON.stringify(home), "utf8").toString(
 const detailUrl = DETAIL_BASE + "?queryHome=" + q + "&navtabs=true";
 await done({ phase: "navigating", row, detail_url: detailUrl });
 await page.goto(detailUrl, { timeout: 90000 }).catch(() => {});
-await page.waitForTimeout(2500);
+await waitIdle(page);
 
 let detailCase = "";
 for (let i = 0; i < 30; i++) {

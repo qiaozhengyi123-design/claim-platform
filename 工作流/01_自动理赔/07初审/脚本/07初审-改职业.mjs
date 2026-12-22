@@ -12,6 +12,7 @@
  */
 import { readFile } from "node:fs/promises";
 import { confirmDialogs } from "./内网弹框.mjs";
+import { ready, waitIdle as idle } from "./等加载.mjs";   // 364
 
 const BASE = "C:/Users/qzy/Desktop/智能体平台总工作区/保单层与理赔层信息对比";
 let req = {};
@@ -63,20 +64,7 @@ async function main() {
   const todo = boxes.filter((b) => !String(b.value).startsWith(CODE + "--"));
   if (!todo.length) return "OCC_SKIP 理赔层职业已经是 " + CODE;
 
-  const busy = () => page.evaluate(() => {
-    const shown = (e) => e.style.display !== "none" && !!(e.offsetWidth || e.offsetHeight || e.getClientRects().length);
-    return [...document.querySelectorAll(".el-loading-mask")].some(shown) || [...document.querySelectorAll(".el-button.is-loading")].some(shown);
-  });
-  const waitIdle = async () => {
-    for (let i = 0; i < 10 && !(await busy()); i++) await page.waitForTimeout(200);
-    const t0 = Date.now();
-    let idle = 0;
-    while (Date.now() - t0 < 180000) {
-      if (await busy()) idle = 0; else if (++idle >= 2) return true;
-      await page.waitForTimeout(300);
-    }
-    return false;
-  };
+  const waitIdle = () => idle(page, { max: 180000 });   // 364：同一份「等加载完」
 
   // ① 每个职业框：点开 → 在显示着的下拉里点「CODE--」那项
   for (const b of todo) {
@@ -110,6 +98,7 @@ async function main() {
   // 弹窗统一走 内网弹框.mjs（260：老写法按 offsetParent 判可见，fixed 弹框永远找不到，保存后的确认框没人点）
   const seen = [];
   const step = async (text) => {
+    if (!(await ready(page, 180000))) return "页面转了 3 分钟还没停，没点「" + text + "」";
     const r = await click(text);
     if (r) return r;
     if (!(await waitIdle())) return "点「" + text + "」后页面转了 3 分钟还没停";

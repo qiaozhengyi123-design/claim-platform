@@ -5,6 +5,7 @@
  * 只读：只导航 + 校验立案号。
  */
 import { readFile } from "node:fs/promises";
+import { waitIdle } from "./等加载.mjs";   // 364
 
 const REQ = "C:/Users/qzy/Desktop/智能体平台总工作区/保单层与理赔层信息对比/_请求-直开.json";
 const DETAIL_BASE = "https://core.minshenglife.com/doradoClaim/claimCase/caseAccepting/firstApproveDetail";
@@ -31,7 +32,7 @@ const home = {
 };
 const url = DETAIL_BASE + "?queryHome=" + encodeURIComponent(Buffer.from(JSON.stringify(home), "utf8").toString("base64")) + "&navtabs=true";
 await page.goto(url, { timeout: 90000 }).catch(() => {});
-await page.waitForTimeout(2500);
+await waitIdle(page);
 let got = "";
 for (let i = 0; i < 25; i++) {
   got = await page.evaluate(() => {

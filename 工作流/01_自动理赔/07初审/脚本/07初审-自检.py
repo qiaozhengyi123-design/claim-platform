@@ -80,6 +80,16 @@ for f in sorted(glob.glob(os.path.join(BASE, "*.mjs"))):
         if "offsetParent" in code:
             problems.append("%s 第 %d 行按 offsetParent 判可见（弹框是 fixed 定位，永远判成看不见），改用 内网弹框.mjs 或 getComputedStyle" % (os.path.basename(f), i))
 
+# 364：点内网按钮的脚本都得用 等加载.mjs（转圈没停不点下一个）；一口气连点翻页也不许
+for f in sorted(glob.glob(os.path.join(BASE, "*.mjs"))):
+    name, text = os.path.basename(f), open(f, encoding="utf-8-sig").read()
+    if name in ("等加载.mjs", "打开案件.mjs"):   # 它自己、没人用的旧脚本
+        continue
+    if re.search(r"\.click\(", text) and "等加载.mjs" not in text:
+        problems.append(name + " 会点内网按钮但没用 等加载.mjs（页面还在加载就会接着点）")
+    if re.search(r"while\s*\([^)]*\)\s*\w+\.click\(", text):
+        problems.append(name + " 里有 while 连点按钮，改用 等加载.mjs 的 firstPage/nextPage")
+
 # 261：运行目录的脚本/规则表跟仓库不一样 = 改了没生效（DSH 260 查出运行目录一直是旧版，「同步」是空操作）
 REPO = r"C:\Users\qzy\Desktop\智能体平台总工作区\工作区\理赔助手\自动理赔平台\工作流\01_自动理赔\07初审\脚本"
 if os.path.isdir(REPO) and os.path.normcase(os.path.abspath(REPO)) != os.path.normcase(BASE):

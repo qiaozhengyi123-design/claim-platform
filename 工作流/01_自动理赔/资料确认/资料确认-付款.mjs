@@ -10,6 +10,7 @@
  * 每件结果追加到 OUT_DIR\付款确认-台账.csv，出任何意外（按钮找不到、弹窗文字异常、确认后案子还在队列）立刻停。
  */
 import { writeFile, appendFile, mkdir, readFile } from "node:fs/promises";
+import { ready, waitIdle } from "../07初审/脚本/等加载.mjs";   // 364
 
 const LIST_URL = "https://core.minshenglife.com/doradoClaim/weChatClaimsPay/weChatClaimsPayConfirm";
 const OUT_DIR = "C:/Users/qzy/Desktop/智能体平台总工作区/资料确认";
@@ -102,6 +103,21 @@ const clickText = (re, scope) => page.evaluate(([src, scopeSel]) => {
   if (!b) return false;
   b.scrollIntoView({ block: "center" }); b.click(); return (b.innerText || "").trim();
 }, [re.source, scope || ""]);
+// 364：页面还在转圈就不点（用户 12-22：别连点）。付款页只加「等」，点什么、先后顺序都不变；转了 90 秒还没停就收手，不硬点
+const calm = async (what) => { if (!(await ready(page))) await finish(5, "STILL_LOADING 页面一直在转，没点「" + what + "」"); };
+// 查询按钮可能有两个，各管一个池：点一个、等它转完，再点另一个（原来同一瞬间两个都点）
+const clickQueries = async () => {
+  for (let k = 0; k < 4; k++) {
+    await calm("查询");
+    const more = await page.evaluate((k) => {
+      const bs = [...document.querySelectorAll("button,.el-button")].filter((b) => (b.innerText || "").trim() === "查询" && b.offsetWidth);
+      if (bs[k]) bs[k].click();
+      return k < bs.length - 1;
+    }, k);
+    await waitIdle(page);
+    if (!more) break;
+  }
+};
 const pools = async () => {
   const ts = await page.evaluate(TABLES);
   const shared = ts.find((x) => /共享/.test(x.title)) || ts[0];
@@ -124,7 +140,7 @@ for (const k of Object.keys(handled)) if (Date.now() - Date.parse(handled[k]) > 
 const saveHandled = () => writeFile(HANDLED_FILE, JSON.stringify(handled, null, 1), "utf8");
 
 // 1. 查询（查询按钮可能有两个，各管一个池，都点）
-await page.evaluate(() => { for (const b of document.querySelectorAll("button,.el-button")) if ((b.innerText || "").trim() === "查询" && b.offsetWidth) b.click(); });
+await clickQueries();
 await page.waitForTimeout(3000);
 let p = await pools();
 step("表格", p.ts.map((x) => ({ i: x.i, title: x.title, cols: x.headers.length, rows: x.rows.length })));
@@ -140,12 +156,13 @@ if ((MODE === "领" || MODE === "付") && p.shared && p.shared.rows.length) {
   }, p.shared.i);
   if (!ok) await finish(4, "SELECT_ALL_NOT_FOUND");
   await page.waitForTimeout(500);
+  await calm("申请");
   const hit = await clickText(/^申请$/);
   if (!hit) await finish(4, "APPLY_BUTTON_NOT_FOUND");
   await page.waitForTimeout(1500);
   await clickText(YES_RE, ".el-message-box");   // 有确认框就点掉
   await page.waitForTimeout(2500);
-  await page.evaluate(() => { for (const b of document.querySelectorAll("button,.el-button")) if ((b.innerText || "").trim() === "查询" && b.offsetWidth) b.click(); });
+  await clickQueries();
   await page.waitForTimeout(3000);
   p = await pools();
   step("申请后", { 共享池: p.shared && p.shared.rows.length, 工作队列: p.queue && p.queue.rows.length });
@@ -169,6 +186,7 @@ while (done < (MODE === "看" ? 1 : MAX)) {
     if (rowIdx < 0) { rowIdx = k; caseNo = no; }
   });
   if (rowIdx < 0) { step("队列里剩下的都点过了，等系统处理", p.queue.rows.length + " 件"); break; }
+  await calm("打开案件");
   await page.evaluate(() => { window.__opened = ""; window.open = (u) => { window.__opened = String(u || ""); return null; }; });
   await page.evaluate(([idx, row]) => {
     const tb = [...document.querySelectorAll(".el-table")].filter((e) => e.offsetWidth)[idx];
@@ -179,7 +197,7 @@ while (done < (MODE === "看" ? 1 : MAX)) {
   const opened = await page.evaluate(() => window.__opened);
   const listUrl = page.url();
   const base = "https://core.minshenglife.com";
-  if (opened) { step("新窗口地址", opened.slice(0, 200)); const target = opened.startsWith("http") ? opened : base + opened; await page.goto(target, { timeout: 90000 }).catch(() => {}); await page.waitForTimeout(3000); }
+  if (opened) { step("新窗口地址", opened.slice(0, 200)); const target = opened.startsWith("http") ? opened : base + opened; await page.goto(target, { timeout: 90000 }).catch(() => {}); await page.waitForTimeout(3000); await waitIdle(page); }
   // 弹出层（el-dialog）或整页：拉到底，列出所有按钮
   const view = await page.evaluate(() => {
     const vis = (e) => !!(e.offsetWidth || e.offsetHeight);
@@ -196,6 +214,7 @@ while (done < (MODE === "看" ? 1 : MAX)) {
 
   // 025 实测（用户确认）：详情页没有「付款确认」按钮，实际流程是点「原件与微信申请一致」，再点「确定」
   const scope = view.inDialog ? ".el-dialog__wrapper:not([style*='display: none'])" : "";
+  await calm("原件与微信申请一致");
   const agree = await clickText(AGREE_RE, scope);
   if (!agree) await finish(5, "AGREE_BUTTON_NOT_FOUND " + caseNo);
   await page.waitForTimeout(1500);
@@ -206,6 +225,7 @@ while (done < (MODE === "看" ? 1 : MAX)) {
     await clickText(YES_RE, ".el-message-box");
     await page.waitForTimeout(1500);
   }
+  await calm("确定");
   const ok = await clickText(OK_RE, scope);
   if (!ok) await finish(5, "OK_BUTTON_NOT_FOUND " + caseNo);
   handled[caseNo] = new Date().toISOString();   // 点了确定就记，后面不管成败都不再点这件
@@ -224,7 +244,7 @@ while (done < (MODE === "看" ? 1 : MAX)) {
   if (opened) { await page.goto(listUrl, { timeout: 90000 }).catch(() => {}); await page.waitForTimeout(4000); }
   else await clickText(/^(关闭|返回|取消)$/, ".el-dialog__wrapper:not([style*='display: none'])");
   for (let i = 0; i < 2; i++) {
-    await page.evaluate(() => { for (const b of document.querySelectorAll("button,.el-button")) if ((b.innerText || "").trim() === "查询" && b.offsetWidth) b.click(); });
+    await clickQueries();
     await page.waitForTimeout(4000);
   }
   // 用户口径：付款确认不会失败，点完过一会儿自然从队列消失，不用回查

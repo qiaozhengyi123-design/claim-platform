@@ -13,6 +13,7 @@
  * 输出最后一行：DEL_PROBE <json> / DEL_OK <json> / DEL_SKIP <原因> / DEL_FAIL <原因>
  */
 import { readFile, writeFile } from "node:fs/promises";
+import { waitIdle as idle, ready } from "./等加载.mjs";   // 364
 
 const BASE = "C:/Users/qzy/Desktop/智能体平台总工作区/保单层与理赔层信息对比";
 let req = {};
@@ -83,20 +84,7 @@ async function main() {
   }
   if (!page) return "DEL_FAIL 找不到这件的初审详细页（" + WANT + "）";
 
-  const busy = (pg) => pg.evaluate(() => {
-    const shown = (e) => e.style.display !== "none" && !!(e.offsetWidth || e.offsetHeight || e.getClientRects().length);
-    return [...document.querySelectorAll(".el-loading-mask")].some(shown) || [...document.querySelectorAll(".el-button.is-loading")].some(shown);
-  });
-  const waitIdle = async (pg) => {
-    for (let i = 0; i < 10 && !(await busy(pg)); i++) await pg.waitForTimeout(200);
-    const t0 = Date.now();
-    let idle = 0;
-    while (Date.now() - t0 < 180000) {
-      if (await busy(pg)) idle = 0; else if (++idle >= 2) return true;
-      await pg.waitForTimeout(300);
-    }
-    return false;
-  };
+  const waitIdle = (pg) => idle(pg, { max: 180000 });   // 364：同一份「等加载完」
   const clickButton = (pg, text) => pg.evaluate((text) => {
     const t = (e) => ((e && (e.innerText || e.textContent)) || "").replace(/\s+/g, " ").trim();
     const vis = (e) => { const r = e.getBoundingClientRect(); return !!(e.offsetWidth || e.offsetHeight || r.width || r.height); };
@@ -110,6 +98,7 @@ async function main() {
   // ① 打开「影像查询及修改」（可能在本页跳转，也可能开新标签）
   let img = page;
   const before = (await task.tabs()).map((x) => x.page || x.label);
+  await ready(page, 180000);
   const e1 = onImage ? "" : await clickButton(page, "影像查询及修改");
   if (e1) return "DEL_FAIL " + e1;
   await waitIdle(page);
@@ -245,6 +234,7 @@ async function main() {
     return { out, keepMissing };
   };
   const confirmDelete = async () => {
+    if (!(await ready(img, 180000))) return "页面转了 3 分钟还没停，没点删除";
     const e4 = await clickButton(img, "删除选中页");
     if (e4) return e4;
     let dlg = "没弹确认框";

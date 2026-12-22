@@ -5,6 +5,7 @@
  * 用法：ego-browser nodejs -e "await import('file:///<本文件>)"
  */
 import { writeFile, mkdir, readFile } from "node:fs/promises";
+import { ready, waitIdle, waitTable, budgetLeft } from "./等加载.mjs";   // 364
 
 const ROOT = "C:/Users/qzy/Desktop/智能体平台总工作区/保单层与理赔层信息对比/原始";
 const T0 = Date.now();
@@ -21,36 +22,6 @@ const TABLE_FN = () => {
     rows: [...x.querySelectorAll(".el-table__body tbody tr")].map((tr) => [...tr.querySelectorAll("td")].map(t)),
   }));
 };
-// 363：看页面是不是「加载中」（用户 12-22：又识别不到有效险种，问能不能看到加载中这个状态）。
-// 原来险种表只按死时间等（20 秒左右），网页慢一点就读成空。现在：还在转圈就一直等，转圈停了、表里有行且两次一样才读；
-// 转圈停了还没行，再多等 IDLE_MS（请求刚发出、圈还没转起来也算在这里）。所有等待加起来不超过 WAIT_BUDGET（一键 480 秒强停）
-const IDLE_MS = 20000;
-const WAIT_BUDGET = 200000;
-let waited = 0;
-const LOAD_FN = (needHeader) => {
-  const vis = (e) => { const cs = getComputedStyle(e); return cs.display !== "none" && cs.visibility !== "hidden" && !!(e.offsetWidth || e.offsetHeight || e.getClientRects().length); };
-  const t = (e) => ((e.innerText || e.textContent || "") + "").replace(/\s+/g, " ").trim();
-  const tb = [...document.querySelectorAll(".el-table")].filter(vis).find((x) => !needHeader || [...x.querySelectorAll(".el-table__header th")].map(t).includes(needHeader));
-  return {
-    busy: document.readyState !== "complete" || [...document.querySelectorAll(".el-loading-mask,.el-loading-spinner,.el-button.is-loading,.el-icon-loading,#nprogress .bar")].some(vis),
-    rows: tb ? tb.querySelectorAll(".el-table__body tbody tr").length : 0,
-  };
-};
-async function waitTable(pg, needHeader, maxMs = 90000) {
-  const t0 = Date.now();
-  let last = -1, idle = t0, same = t0, saw = false, s = { busy: false, rows: 0 };
-  while (Date.now() - t0 < maxMs && waited + (Date.now() - t0) < WAIT_BUDGET) {
-    s = await pg.evaluate(LOAD_FN, needHeader).catch(() => ({ busy: true, rows: 0 }));
-    if (s.busy) { saw = true; idle = Date.now(); }
-    if (s.rows !== last) { last = s.rows; same = Date.now(); }
-    else if (s.rows > 0 && (!s.busy || Date.now() - same > 8000)) break;   // 表早就有行、8 秒没变：转的是页面别处的圈，不陪它等
-    if (!s.busy && !s.rows && Date.now() - idle > IDLE_MS) break;
-    await pg.waitForTimeout(500);
-  }
-  const ms = Date.now() - t0;
-  waited += ms;
-  return { 行: s.rows, 还在加载: s.busy, 见过转圈: saw, 毫秒: ms };
-}
 // 读险种表：翻完所有分页，返回 {headers, rows}
 async function readRiderPages(pg) {
   // 298：翻页按钮要用险种表自己的那条分页（DSH 296：原来取页面上第一个分页条，0743 那张保单险种正好 20 条、像只读了第 1 页，
@@ -97,12 +68,13 @@ async function readRiderPages(pg) {
       if (!seen.has(key)) { seen.add(key); all.push(row); }
     }
     const first = (d.rows[0] || []).join("|");
+    await ready(pg);
     if (!(await pg.evaluate(nextFn))) break;
-    for (let w = 0; w < 100; w++) {   // 等表换页（第一行变了）；363：还在转圈就接着等（最多 30 秒），原来 3 秒就读、慢的时候整页漏掉
-      await pg.waitForTimeout(300);
+    await waitIdle(pg);
+    for (let w = 0; w < 10; w++) {   // 等表换页（第一行变了）；363：先等转圈停，原来 3 秒就读、慢的时候整页漏掉
       const d2 = await pg.evaluate(pickFn);
       if (d2 && d2.rows.length && (d2.rows[0] || []).join("|") !== first) break;
-      if (w >= 9 && !(await pg.evaluate(LOAD_FN, "险种名称")).busy) break;
+      await pg.waitForTimeout(300);
     }
   }
   return { headers: headers || [], rows: all, total };
@@ -185,14 +157,14 @@ if (!detail && DETAIL_URL) {
   }
   if (fallbackPage) {
     await fallbackPage.goto(DETAIL_URL, { timeout: 90000 }).catch(() => {});
-    await fallbackPage.waitForTimeout(2500);
+    await waitIdle(fallbackPage);
     detail = fallbackPage;
     log("fallback goto detail_url");
   }
 }
 if (!detail) { console.log("NO_CURRENT_DETAIL_PAGE"); process.exit(2); }
 await detail.waitForLoadState({ timeout: 30000 }).catch(() => {});
-await detail.waitForTimeout(1200);
+await ready(detail);
 log("attach " + (await detail.evaluate(() => document.title + " " + location.pathname)));
 
 // ---- 1.5 详情页保单表：先记下「本案保单号」，后面选保单时优先用它 ----
@@ -208,7 +180,7 @@ try {
     }
   }
 } catch (e) { /* 取不到就退回原逻辑 */ }
-log("target_policies=" + TARGET_POLICIES.length + (TARGET_POLICIES.length ? ":" + TARGET_POLICIES.join(",") : ""));
+log("target_policies=" + TARGET_POLICIES.length + (TARGET_POLICIES.length ? ":" + TARGET_POLICIES.map((x) => String(x).slice(-4)).join(",") : ""));
 
 // ---- 2. 详情页：案件信息 / 两表 / 客户 13 项 ----
 const items = await detail.evaluate(FORM_FN);
@@ -270,11 +242,12 @@ async function openEntry(page, name) {
     await page.waitForTimeout(1500);
   }
   if (!pos || !pos.ok) return null;
+  await ready(page);
   const before = await task.tabs();
   const pp = page.waitForEvent("popup", { timeout: 15000 }).catch(() => null);
   await page.mouse.click(pos.x, pos.y, { label: name });
   const pop = await pp;
-  await new Promise((r) => setTimeout(r, 3000));
+  if (!pop) await new Promise((r) => setTimeout(r, 3000));
   let target = pop;
   if (!target) {
     const after = await task.tabs();
@@ -283,7 +256,7 @@ async function openEntry(page, name) {
   }
   if (!target) return null;
   await target.waitForLoadState({ timeout: 30000 }).catch(() => {});
-  await target.waitForTimeout(2000);
+  await waitIdle(target);
   return target;
 }
 
@@ -313,6 +286,7 @@ if (polPage) {
   diagPol.有效保单数 = valid.filter((v) => v.live).length;
 
   async function openPolicy(no) {
+    await ready(polPage);
     const rc = await polPage.evaluate((targetNo) => {
       const t = (e) => ((e.innerText || e.textContent || "") + "").replace(/\s+/g, " ").trim();
       const vis = (e) => { const r = e.getBoundingClientRect(); return !!(e.offsetWidth || e.offsetHeight || r.width || r.height); };
@@ -329,7 +303,7 @@ if (polPage) {
     const pp = polPage.waitForEvent("popup", { timeout: 15000 }).catch(() => null);
     await polPage.mouse.click(rc.x, rc.y, { label: "打开保单" });
     const pop = await pp;
-    await new Promise((r) => setTimeout(r, 3000));
+    if (!pop) await new Promise((r) => setTimeout(r, 3000));
     let pd = pop;
     if (!pd) {
       const after = await task.tabs();
@@ -338,6 +312,7 @@ if (polPage) {
     }
     if (pd) {
       await pd.waitForLoadState({ timeout: 30000 }).catch(() => {});
+      await waitIdle(pd);
       // 先切回「保单详情」标签，确保险种表在页面上
       await pd.evaluate(() => {
         const t = (e) => ((e.innerText || e.textContent || "") + "").replace(/\s+/g, " ").trim();
@@ -368,7 +343,7 @@ if (polPage) {
       w = await waitTable(pd, "险种名称");
       riderTable = await readRiderPages(pd);
       if (riderTable.rows.length && !(riderTable.total != null && riderTable.rows.length < riderTable.total)) break;
-      if (waited >= WAIT_BUDGET) break;
+      if (!budgetLeft()) break;
     }
     if (!pd) { missing.push("保单 " + v.no.slice(-4) + " 打不开"); continue; }
     (diagPol.险种表等待 = diagPol.险种表等待 || []).push({ 保单: v.no.slice(-4), 重开: Math.min(tries, 1), 读到: riderTable.rows.length, 共: riderTable.total, ...w });
@@ -386,7 +361,7 @@ if (polPage) {
     const rs = riderTable.rows.map((r) => ({ policy_no: v.no, rider_code: iC >= 0 ? r[iC] || "" : "", rider_name: r[iN] || "", status: r[iS] || "", amount: iAm >= 0 ? r[iAm] || "" : "", start: String(r[iA] || "").slice(0, 10), end: String(r[iE] || "").slice(0, 10) }));
     rs.forEach((r) => { r.period = r.start + " 至 " + r.end; });
     rs.forEach((r) => allRiders.push(r));
-    log("riders " + v.no + "=" + rs.length);
+    log("riders " + v.no.slice(-4) + "=" + rs.length);
     const hasMedical = rs.some((r) => r.status.includes("有效") && /医疗|住院|费用补偿/.test(r.rider_name));
     // 272：原来找到第一张有医疗险的保单就停，别的有效保单的险种没收进来（DSH 267：0727 只收了一张、用户点名的那张不在 → R5 漏看）
     // → 有效保单都收（最多 6 张）；选中页（后面取业务员/续期用）还是第一张有医疗险的，没有就第一张
@@ -417,6 +392,7 @@ if (polPage) {
     policyNo = chosen.no;
     riders = allRiders.length ? allRiders : (chosenRiders || []);
     // 合同及续期交费信息 -> 业务员/渠道
+    await ready(chosenPage);
     diagPol.续期页签找到 = await chosenPage.evaluate(() => {
       const t = (e) => ((e.innerText || e.textContent || "") + "").replace(/\s+/g, " ").trim();
       const vis = (e) => { const r = e.getBoundingClientRect(); return !!(e.offsetWidth || e.offsetHeight || r.width || r.height); };
@@ -426,6 +402,7 @@ if (polPage) {
       el.click();
       return "找到并点了：" + t(el);
     });
+    await waitIdle(chosenPage);
     for (let i = 0; i < 20; i++) {   // 等到「业务员编码」这类字段出来（原来只数表单项个数，别的页签的表单也算，等于没等）
       const ok = await chosenPage.evaluate(() => [...document.querySelectorAll(".el-form-item__label")].some((l) => /业务员/.test(l.textContent || "")));
       if (ok) break;
@@ -452,6 +429,7 @@ if (polPage) {
     if (!agent.name || !/^[\u4e00-\u9fa5]{2,4}$/.test(agent.name)) agent.name = nameOf(agent.name) || agentFrom(citems);
     agentLabels = citems.map((x) => x.label);
     log("agent=" + JSON.stringify(agent));
+    await ready(chosenPage);
     const tab = await chosenPage.evaluate(() => {
       const t = (e) => ((e.innerText || e.textContent || "") + "").replace(/\s+/g, " ").trim();
       const vis = (e) => { const r = e.getBoundingClientRect(); return !!(e.offsetWidth || e.offsetHeight || r.width || r.height); };
@@ -465,6 +443,7 @@ if (polPage) {
       return "ok:idx=" + els.indexOf(el) + ":" + t(el);
     });
     log("tab=" + tab);
+    await waitIdle(chosenPage);
     for (let i = 0; i < 40; i++) {
       const n = await chosenPage.evaluate(() => document.querySelectorAll(".el-form-item").length);
       if (n > 5) break;
@@ -491,13 +470,14 @@ if (polPage) {
       if (insNo) insured.客户号码 = insNo;
     }
     // 保全信息 tab -> IO 记录
+    await ready(chosenPage);
     await chosenPage.evaluate(() => {
       const t = (e) => ((e.innerText || e.textContent || "") + "").replace(/\s+/g, " ").trim();
       const vis = (e) => { const r = e.getBoundingClientRect(); return !!(e.offsetWidth || e.offsetHeight || r.width || r.height); };
       const el = [...document.querySelectorAll(".el-tabs__item")].filter(vis).find((x) => t(x) === "保全信息");
       if (el) el.click();
     });
-    await chosenPage.waitForTimeout(1800);
+    await waitIdle(chosenPage);
     const at = await chosenPage.evaluate(TABLE_FN);
     for (const t of at) {
       if (!t.headers.some((h) => h.includes("批改类型"))) continue;
@@ -538,7 +518,8 @@ const real = {
 await writeFile(DIR + "/Ego-07-真实-" + caseNo + ".json", JSON.stringify(real, null, 2), "utf8");
 
 // 申请责任：与 采集保单资料.py 同一口径——理赔类型勾了「医疗」时，出险原因含「意外」为意外伤害医疗，否则住院医疗
-const kindInfo = await detail.evaluate(() => {
+await ready(detail);
+const evtClicked = await detail.evaluate(() => {
   const t = (e) => ((e && (e.innerText || e.textContent)) || "").replace(/\s+/g, "").trim();
   const vis = (e) => { const r = e.getBoundingClientRect(); return !!(e.offsetWidth || e.offsetHeight || r.width || r.height); };
   // 025 反馈（用户口述）：出险原因在理赔层、医院名字下面，且要「点一下事件表序号 1 那行、选中事件」才带值。
@@ -554,6 +535,11 @@ const kindInfo = await detail.evaluate(() => {
     if (td) td.click();
     evtRow.click();
   }
+  return !!evtRow;
+}).catch(() => false);
+await waitIdle(detail);   // 364：点完事件行等加载完再读（原来死等 1.2 秒）
+const kindInfo = await detail.evaluate((evtClicked) => {
+  const t = (e) => ((e && (e.innerText || e.textContent)) || "").replace(/\s+/g, "").trim();
   return new Promise((resolve) => setTimeout(() => {
     const items = [...document.querySelectorAll(".el-form-item")];
     const byLabel = (name) => items.find((i) => t(i.querySelector(".el-form-item__label")).replace(/[:：*]/g, "") === name);
@@ -588,12 +574,13 @@ const kindInfo = await detail.evaluate(() => {
       const el = it && it.querySelector("input:not([type=checkbox]):not([type=radio]),textarea");
       return el ? String(el.value || "").trim() : "";
     };
-    resolve({ checked, cause, causeShape, causeVue, eventClicked: !!evtRow, hospitalName: textOf("医院名称"), accidentDesc: textOf("事故描述") });
-  }, 1200));
-}).catch(() => ({ checked: [], cause: "", causeShape: "", causeVue: null, eventClicked: false, hospitalName: "", accidentDesc: "" }));
+    resolve({ checked, cause, causeShape, causeVue, eventClicked: evtClicked, hospitalName: textOf("医院名称"), accidentDesc: textOf("事故描述") });
+  }, 300));
+}, evtClicked).catch(() => ({ checked: [], cause: "", causeShape: "", causeVue: null, eventClicked: false, hospitalName: "", accidentDesc: "" }));
 // ---- 登记台账 7 项：直接复用网页插件（工具/外部工具/网页自动识别）的取值函数，和手动办件口径一致（041） ----
 let ledger = {};
 try {
+  await ready(detail);
   const PR = (process.env.CLAIM_PLATFORM_ROOT || "C:/Users/qzy/Desktop/智能体平台总工作区/工作区/理赔助手/自动理赔平台").replace(/\\/g, "/");
   const dirX = PR + "/工具/外部工具/网页自动识别/";
   const kw = await readFile(dirX + "hospital-keywords.js", "utf8");

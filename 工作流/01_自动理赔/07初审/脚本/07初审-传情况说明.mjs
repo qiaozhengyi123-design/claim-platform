@@ -19,6 +19,7 @@
  */
 import { readFile, writeFile, mkdir } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
+import { ready, waitIdle } from "./等加载.mjs";   // 364
 
 const BASE = "C:/Users/qzy/Desktop/智能体平台总工作区/保单层与理赔层信息对比";
 const PRIV = BASE + "/私有/传情况说明";
@@ -73,7 +74,7 @@ async function main() {
         page = tabs.length ? (tabs[0].label ? task.page(tabs[0].label) : await task.adopt(tabs[0].page)) : await task.newPage();
         await page.goto("https://core.minshenglife.com/doradoClaim/claimCase/caseAccepting/firstApprove", { timeout: 90000 }).catch(() => {});
         await page.waitForLoadState({ timeout: 30000 }).catch(() => {});
-        await page.waitForTimeout(2500);
+        await waitIdle(page);
       } catch { page = null; }
     }
     if (!page) return "UP_FAIL 找不到也开不了初审列表页";
@@ -101,9 +102,10 @@ async function main() {
       b.click();
       return true;
     }, txt);
+    await ready(page);
     if (!(await visibleText("单证扫描"))) {   // 菜单收着才点「理赔处理」，展开了就别再点（再点会收起）
       await clickText("理赔处理");
-      await page.waitForTimeout(1000);
+      await waitIdle(page, { appear: 1000 });
     }
     // 214：必须真点（page.click）——页面脚本里 el.click() 没有用户手势，浏览器会拦掉新开的 runner 标签（DSH 213 查出的根因）
     let real = false;

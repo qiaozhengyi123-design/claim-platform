@@ -9,6 +9,7 @@
  *   框里文字带 never（提交/删除）→ 点取消，返回 stop；否则点「确定/确认/是」。
  *   返回 { seen: [每个点过确定的框的前 40 字], stop?: 文字, stuck?: 文字 }
  */
+import { waitIdle } from "./等加载.mjs";   // 364
 export async function confirmDialogs(page, never, { firstWaitMs = 3000, quietMs = 1500, max = 6 } = {}) {
   const seen = [];
   const t0 = Date.now();
@@ -32,7 +33,7 @@ export async function confirmDialogs(page, never, { firstWaitMs = 3000, quietMs 
     }, never.source);
     if (d.startsWith("STOP:")) return { seen, stop: d.slice(5) };
     if (d.startsWith("STUCK:")) return { seen, stuck: d.slice(6) };
-    if (d.startsWith("OK:")) { seen.push(d.slice(3)); last = Date.now(); await page.waitForTimeout(800); continue; }  // 等关框动画走完，别重复点
+    if (d.startsWith("OK:")) { seen.push(d.slice(3)); await waitIdle(page, { appear: 800 }); last = Date.now(); continue; }  // 等关框动画、转圈都停了再看下一个框，别连点（364）
     if (last ? Date.now() - last > quietMs : Date.now() - t0 > firstWaitMs) break;
     await page.waitForTimeout(300);
   }

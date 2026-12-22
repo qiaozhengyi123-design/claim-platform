@@ -6,6 +6,7 @@
  * 只读：不点扫描件下载/确定/返回/删除。
  */
 import { writeFile, mkdir, readFile } from "node:fs/promises";
+import { ready, waitIdle, waitTable } from "./等加载.mjs";   // 364
 
 const ROOT = "C:/Users/qzy/Desktop/智能体平台总工作区/保单层与理赔层信息对比/原始";
 const REQ = "C:/Users/qzy/Desktop/智能体平台总工作区/保单层与理赔层信息对比/_请求-影像.json";
@@ -41,7 +42,7 @@ for (const s of spaces) {
 }
 if (!detail) { console.log("NO_DETAIL_FOR_CASE"); process.exit(3); }
 await detail.waitForLoadState({ timeout: 30000 }).catch(() => {});
-await detail.waitForTimeout(800);
+await ready(detail);
 log("attach " + (await detail.evaluate(() => location.pathname)));
 
 // 点「影像查询及修改」→ 新标签
@@ -62,11 +63,12 @@ async function openEntry(page, name) {
     await page.waitForTimeout(800);
   }
   if (!pos || !pos.ok) return null;
+  await ready(page);
   const before = await task.tabs().catch(() => []);
   const pp = page.waitForEvent("popup", { timeout: 15000 }).catch(() => null);
   await page.mouse.click(pos.x, pos.y, { label: name });
   const pop = await pp;
-  await new Promise((r) => setTimeout(r, 2500));
+  if (!pop) await new Promise((r) => setTimeout(r, 2500));
   let target = pop;
   if (!target) {
     const after = await task.tabs().catch(() => []);
@@ -75,7 +77,8 @@ async function openEntry(page, name) {
   }
   if (!target) return null;
   await target.waitForLoadState({ timeout: 30000 }).catch(() => {});
-  await target.waitForTimeout(1500);
+  await waitIdle(target);
+  await waitTable(target, "影像名称");   // 364：表出行了才读（原来 1.5 秒就读，慢了读成空）
   return target;
 }
 
