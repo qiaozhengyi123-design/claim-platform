@@ -1,36 +1,4 @@
 {
   "任务号": "393-智数云问直连接口",
-  "来源": "用户直接交办（非任务单）：把情况推到 git，供主脑做定期数据工作流",
-  "执行方": "DSH（桌面会话）",
-  "执行时间": "2026-12-23 14:20 左右",
-  "结论": "智数云问（飞书「移动报表」里打开的智能问数 V2）可脱离浏览器、lark-cli 直连 HTTP API；已提交最小 CLI（新提问、同会话追问、列会话、JSON 输出），并实测真实数据问题能调用工具返回答案。",
-  "产物": [
-    "工具/智数云问/zsy.mjs：Node 18+ CLI，无 npm 依赖",
-    "工具/智数云问/使用说明.md：用法、实测、安全提示、给定期工作流的建议"
-  ],
-  "关键发现": {
-    "入口": "H5 https://bisdmzkbprd.minshenglife.com 的 v2 模块 /api/agent-worker/*；不是 lark-cli report 域",
-    "无鉴权": "纯 Node fetch 不带 cookie、不带 AD_TOKEN_ID、localStorage token 为空也成功；接口只认请求里的 userCode（工号）",
-    "会话列表": "GET /api/agent-worker/sessions?limit=100&userCode=<工号>；外层 data 是 JSON 字符串，解析后 {data:[...], pagination:{next_cursor,has_more}}",
-    "新会话": "POST /api/agent-worker/sessions，body {prompt,userCode}，请求头 Accept: text/event-stream、Content-Type: application/json、token 空字符串",
-    "追问": "POST /api/agent-worker/sessions/<session_id>/chat，body 同上",
-    "SSE事件": "session_created → thinking_delta / text_delta / tool_start / tool_end → turn_complete → done；另有 error、ask_user",
-    "删除": "DELETE /api/agent-worker/sessions/<session_id>?userCode=<工号>（只删自己创建的测试会话）"
-  },
-  "实测": {
-    "纯Node无登录态": "GET 会话列表成功；POST 新会话成功返回 SSE；不需要用户浏览器登录会话",
-    "真实数据问题": "问「本月各四级机构个险新单标保分别是多少？按标保降序排列。」→ 24 次工具调用，返回 6 条机构汇总表和口径说明（具体数字不写入公开仓库）",
-    "同会话追问": "先记 42，再问是多少，回答 42",
-    "清理": "测试会话均已 DELETE 并在列表回查不存在；原 5 条历史会话保留",
-    "未验证": "并发请求、ask_user 的 CLI 交互式作答未做；CLI 遇到 ask_user 默认输出问题、退出码 2、给 sessionId"
-  },
-  "安全": "接口未做真正登录校验，只信 URL/body 的 userCode。能访问该内网地址的人可能读/用别的工号会话。建议向系统负责人或信息安全反馈并补鉴权；别当成正式对外集成。只用自己的工号验证，没有探测别人。",
-  "给主脑建议": [
-    "定期工作流直接以子进程/命令调用 zsy.mjs --json，把 stdout JSON 和运行时间本地归档；stderr 只看日志",
-    "每条定期问题写成自包含口径（期间/范围/指标/排序/格式），遇到 status=needs_input 记录不算成功答案",
-    "已测串行；并发未测，先串行跑；每轮新开会话更干净；不要删用户旧会话",
-    "默认 userCode=867130835（可用 --user 或 ZSY_USER_CODE 覆盖）；ZSY_BASE_URL 可改地址"
-  ],
-  "未做": "没有新建定时任务，没有改平台主流程，没有安装技能；等主脑按用户意图做工作流。",
-  "工单号对齐": "原用 392；因与主脑 392-认字版本 撞号，2026-12-23 14:25 对齐：392 留给主脑的 认字版本，智数云问 用 393。"
+  "结论": "智数云问命令行工具已做好并实测可用，文件和细节在公司电脑 私有\\智数云问\\，因涉及内部系统不进公开仓库"
 }
