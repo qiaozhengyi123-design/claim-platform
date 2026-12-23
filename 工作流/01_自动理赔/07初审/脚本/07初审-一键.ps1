@@ -410,6 +410,24 @@ function Do-Case([string]$no) {
                 Say ('改职业：' + $oline)
             }
         }
+        if ($cmp.ok -and -not $CompareOnly -and $FixOcc -and -not (Test-Path -LiteralPath (Join-Path $dir '已改出险原因.json'))) {
+            # 380：出险原因客户选成「自杀/自伤」= 选错（用户 12-23：平台能改过来）→ 按事故描述改成疾病/意外，修改+保存，不提交
+            $cz = ''
+            try { $cz = [string]@((Get-Content -LiteralPath (Join-Path $dir '对比结果.json') -Raw -Encoding UTF8 | ConvertFrom-Json).'规则' | Where-Object { $_.'编号' -eq 'R5' })[0].'改出险原因' } catch { }
+            if ($cz -match '^[12]$') {
+                [IO.File]::WriteAllText((Join-Path $Base '_请求-改职业.json'), (@{ case_no = $no; code = $cz; label = '出险原因'; mode = 'apply' } | ConvertTo-Json), (New-Object System.Text.UTF8Encoding($false)))
+                Prog '改出险原因'
+                $oc = Ego $OccMjs 420
+                $cline = @(($oc.text -split "`n") | Where-Object { $_ -match '^OCC_' } | Select-Object -Last 1)[0]
+                if (-not $cline) { $cline = 'OCC_FAIL 没输出（exit=' + $oc.code + '）' }
+                if ($cline -match '^OCC_OK') {
+                    [IO.File]::WriteAllText((Join-Path $dir '已改出险原因.json'), (@{ at = (Get-Date).ToString('o'); code = $cz } | ConvertTo-Json), (New-Object System.Text.UTF8Encoding($false)))
+                    $null = Do-Compare $no
+                }
+                $rec.steps += [ordered]@{ step = 'fix_cause'; ok = [bool]($cline -match '^OCC_(OK|SKIP)'); msg = $cline }
+                Say ('改出险原因：' + $cline)
+            }
+        }
         if ($cmp.ok -and -not $CompareOnly -and $Statement) {
             # 223：要不要、填什么都由 情况说明生成.py --from-case 判断（已传过/不缺就 SM_SKIP）
             $sm = (& $Py $StmtPy --from-case $dir --sign-from $SignFrom 2>&1 | Out-String)

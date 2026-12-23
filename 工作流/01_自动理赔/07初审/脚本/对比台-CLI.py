@@ -450,6 +450,8 @@ def load_docs(path):
             if img in fix and fix[img] != row.get("类型"):
                 row.update({"类型": fix[img], "机器类型": row.get("类型") or "未识别", "人工更正": True, "清晰": True})
             rows.append(row)
+            if row.get("兼清单") and row.get("类型") == "发票":   # 402：发票和清单拍在一张图上 → 当两页算
+                rows.append(dict(row["兼清单"], 图片=img))
     # 115：下载/认字失败的页（有「错误」没「识别」）记个数，材料规则据此不判缺（那页可能就是缺的那份）
     failed = sum(1 for p in pages if isinstance(p, dict) and p.get("错误") and not p.get("识别") and p.get("图片") not in fix)
     return {"来源": data.get("模型"), "逐页": rows, "人工更正页数": sum(1 for r in rows if r.get("人工更正")), "没认出页数": failed}
@@ -1260,6 +1262,8 @@ def main(argv=None):
             payload["已传情况说明"] = True
         if (out_dir / "已改职业.json").is_file():
             payload["已改职业"] = json.loads((out_dir / "已改职业.json").read_text(encoding="utf-8-sig"))   # 395：看改的是哪个框
+        if (out_dir / "已改出险原因.json").is_file():
+            payload["已改出险原因"] = True   # 380
         # 272：关系证明要申请人、出险人分开核——接口包在案件目录（一键）或输入快照旁边（回归样本），哪个有用哪个
         for d in (out_dir, Path(args.input).resolve().parent):
             packs = sorted(d.glob("接口包-*.json"), key=lambda p: p.stat().st_mtime)
