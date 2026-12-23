@@ -520,6 +520,7 @@ def apply_extra(inputs, extra):
             "生效日期": item.get("start") or "",
             "保险止期": item.get("end") or "",
             "来源保单": item.get("policy_no") or "",
+            **({"可选责任": item["options"]} if isinstance(item.get("options"), list) else {}),   # 384：没读过这张表的老数据不带这一项
             "保额": item.get("amount") or "",   # 178：保额 < 4500 直接判简易；同保单年度既往赔付对比保额
         })
     if policies:

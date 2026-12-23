@@ -290,6 +290,11 @@ def _rider_fits(name, family=""):
     return any(w in name for w in MEDICAL_WORDS)
 
 
+def _option_fits(item, family=""):
+    """384：主险的【可选】责任里有「意外伤害医疗」，就算有意外医疗险（用户 12-23，0848「民生活力腾腾意外伤害保险」）。"""
+    return family in ("意外", "") and any("意外伤害医疗" in str(o) for o in item.get("可选责任") or [])
+
+
 LIVE_STATUS = ("有效", "满期", "失效")   # 343：出险时在保看保期；退保/终止中途停掉的不算
 
 
@@ -377,7 +382,7 @@ def check_medical_policy(policies, accident_date, fallback_date=None,
         if not any(w in status for w in LIVE_STATUS):
             continue
         name = str(item.get("rider_name") or item.get("险种名称") or item.get("险种") or "")
-        if not _rider_fits(name, family):
+        if not _rider_fits(name, family) and not _option_fits(item, family):
             continue
         effective.append(item)
 
@@ -410,6 +415,8 @@ def check_medical_policy(policies, accident_date, fallback_date=None,
                 st = str(item.get("status") or item.get("状态") or item.get("保单状态") or "")
                 if "满期" in st or "失效" in st:
                     name += "，现已%s、出险日期在保期内" % ("满期" if "满期" in st else "失效")
+                if not _rider_fits(name, family):
+                    name += "，可选责任里有意外伤害医疗"
                 return {
                     "通过": True,
                     "问题": [],
@@ -1445,11 +1452,14 @@ def compare(payload):
                 text = "；".join(_cmp_issues(outcome))
                 if family == "意外":
                     # 190：意外医疗责任常附在主险「××意外伤害保险」里，不单列险种（用户批 0531：点开主险详情附加了意外伤害医疗）
-                    main = [str(i.get("险种名称") or i.get("rider_name") or "") for i in inputs["policies"]
+                    seen_opts = [i for i in inputs["policies"] if isinstance(i.get("可选责任"), list) and any(w in str(i.get("保单状态") or "") for w in LIVE_STATUS)]
+                    main = [str(i.get("险种名称") or i.get("rider_name") or "") for i in inputs["policies"] if i not in seen_opts
                             if "意外" in str(i.get("险种名称") or i.get("rider_name") or "")
                             and any(w in str(i.get("保单状态") or i.get("状态") or i.get("status") or "") for w in LIVE_STATUS)]
                     if main:
                         text = "没有单列的意外伤害医疗险种，但有「%s」：意外医疗责任可能附在主险里，点开主险详情看保障责任" % "、".join(main[:3])
+                    elif seen_opts:   # 384：可选责任已经读过，里面没有就是没有
+                        text = "没有意外伤害医疗：%s" % "；".join("「%s」的可选责任里没有（%s）" % (i.get("险种名称"), "只有 " + "、".join(i["可选责任"]) if i["可选责任"] else "没选可选责任") for i in seen_opts[:3])
                 add("R5", "保单层", "医疗险种覆盖出险日期", "待核", text)
             else:
                 add("R5", "保单层", "医疗险种覆盖出险日期", "命中",

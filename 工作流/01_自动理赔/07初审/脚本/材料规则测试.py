@@ -666,6 +666,14 @@ checks.append(("356 医嘱单缺页不提示", st(r, "C-单据-缺页") == "通�
 checks.append(("379 出险原因「9--非意外-自杀/自伤」不当意外；「2--意外」还是意外", [E._claim_family({"claim_checked": ["医疗"], "claim_type": "医疗", "medical_kind": mk, "accident_cause": c})
                 for c, mk in (("9--非意外-自杀/自伤", "住院医疗"), ("9--非意外-自杀/自伤", ""), ("2--意外", "意外伤害医疗"), ("1--疾病", "住院医疗"))] == ["疾病", "", "意外", "疾病"]))
 
+HL = lambda opts, st="有效", end="2027-06-24": E.compare({"规则输入": {
+              "claim_type": "医疗", "claim_checked": ["医疗"], "medical_kind": "意外伤害医疗", "accident_cause": "2--意外", "accident_date": "2026-12-15",
+              "policies": [dict({"险种名称": "民生活力腾腾意外伤害保险", "保单状态": st, "生效日期": "2026-06-24", "保险止期": end}, **({} if opts is None else {"可选责任": opts}))]}})
+R5 = lambda *a, **k: next(x for x in HL(*a, **k)["规则"] if x["编号"] == "R5")
+YW = ["意外伤害医疗保险金", "意外伤害每日住院保险金"]
+checks.append(("384 主险可选责任里有意外伤害医疗、出险时在保 → 通过；没有 → 没有相关险种；不在保期 → 不通过；没读过可选责任 → 还是提示去看", R5(YW)["状态"] == "通过" and "可选责任里有" in R5(YW)["说明"]
+               and R5(YW[1:])["状态"] == "待核" and "没有意外伤害医疗" in R5(YW[1:])["说明"] and R5(YW, end="2026-11-01")["状态"] == "命中" and "点开主险" in R5(None)["说明"]))
+
 for name, ok in checks:
     print(("  ✓ " if ok else "  ✗ ") + name)
     passed += bool(ok)

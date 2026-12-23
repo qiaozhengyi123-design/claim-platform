@@ -23,13 +23,14 @@ const TABLE_FN = () => {
   }));
 };
 // 读险种表：翻完所有分页，返回 {headers, rows}
-async function readRiderPages(pg) {
+// 384：need 空 = 上面的「保单险种信息」；need="状态原因" = 下面的「保单下险种状态信息」（可选责任列在这张表里）
+async function readRiderPages(pg, need = "") {
   // 298：翻页按钮要用险种表自己的那条分页（DSH 296：原来取页面上第一个分页条，0743 那张保单险种正好 20 条、像只读了第 1 页，
   // 用户说要的险种在第四页）。分页条 = 险种表后面、离它最近的那条；翻完等第一行变了才读；分页条上「共 N 条」记下来，读少了报出来
-  const pickFn = () => {
+  const pickFn = (need) => {
     const t = (e) => ((e.innerText || e.textContent || "") + "").replace(/\s+/g, " ").trim();
     const vis = (e) => { const r = e.getBoundingClientRect(); return !!(e.offsetWidth || e.offsetHeight || r.width || r.height); };
-    const tb = [...document.querySelectorAll(".el-table")].filter(vis).find((x) => [...x.querySelectorAll(".el-table__header th")].map(t).includes("险种名称"));
+    const tb = [...document.querySelectorAll(".el-table")].filter(vis).find((x) => { const hs = [...x.querySelectorAll(".el-table__header th")].map(t); return hs.includes("险种名称") && hs.includes("状态原因") === (need === "状态原因"); });
     if (!tb) return null;
     let pager = null;
     for (let el = tb.parentElement; el && !pager; el = el.parentElement) {
@@ -43,10 +44,10 @@ async function readRiderPages(pg) {
       page: pager ? Number(t(pager.querySelector(".el-pager li.active,.el-pager li.is-active") || {})) || null : null,
     };
   };
-  const nextFn = () => {
+  const nextFn = (need) => {
     const t = (e) => ((e.innerText || e.textContent || "") + "").replace(/\s+/g, " ").trim();
     const vis = (e) => { const r = e.getBoundingClientRect(); return !!(e.offsetWidth || e.offsetHeight || r.width || r.height); };
-    const tb = [...document.querySelectorAll(".el-table")].filter(vis).find((x) => [...x.querySelectorAll(".el-table__header th")].map(t).includes("险种名称"));
+    const tb = [...document.querySelectorAll(".el-table")].filter(vis).find((x) => { const hs = [...x.querySelectorAll(".el-table__header th")].map(t); return hs.includes("险种名称") && hs.includes("状态原因") === (need === "状态原因"); });
     let pager = null;
     for (let el = tb && tb.parentElement; el && !pager; el = el.parentElement) {
       pager = [...el.querySelectorAll(".el-pagination")].filter(vis).find((p) => tb.compareDocumentPosition(p) & Node.DOCUMENT_POSITION_FOLLOWING) || null;
@@ -61,7 +62,7 @@ async function readRiderPages(pg) {
   const all = [];
   const seen = new Set();
   for (let p = 0; p < 20; p++) {
-    const d = await pg.evaluate(pickFn);
+    const d = await pg.evaluate(pickFn, need);
     if (!d) break;
     headers = d.headers;
     if (d.total != null) total = d.total;
@@ -72,13 +73,13 @@ async function readRiderPages(pg) {
     }
     const first = (d.rows[0] || []).join("|");
     await ready(pg);
-    if (!(await pg.evaluate(nextFn))) break;
+    if (!(await pg.evaluate(nextFn, need))) break;
     await waitIdle(pg);
     // 等表换页（第一行变了、页码也变了）。377：原来 3 秒没换就照读旧页、再点一次下一页 → 中间整页丢了
     //（0849：22 条 3 页，有效的那条在第 3 页）。现在最多等 30 秒，还没换就停手、不再点，交给外面重开
     let moved = false;
     for (let w = 0; w < 60 && !moved; w++) {
-      const d2 = await pg.evaluate(pickFn).catch(() => null);
+      const d2 = await pg.evaluate(pickFn, need).catch(() => null);
       moved = !!(d2 && d2.rows.length && d2.rows[0].join("|") !== first && (d2.page == null || d2.page !== d.page));
       if (!moved) await pg.waitForTimeout(500);
     }
@@ -367,6 +368,21 @@ if (polPage) {
     const iN = gi("险种名称"), iS = gi("险种状态"), iA = gi("生效日期"), iE = gi("保险止期"), iC = gi("险种编码"), iAm = gi("保额");
     const rs = riderTable.rows.map((r) => ({ policy_no: v.no, rider_code: iC >= 0 ? r[iC] || "" : "", rider_name: r[iN] || "", status: r[iS] || "", amount: iAm >= 0 ? r[iAm] || "" : "", start: String(r[iA] || "").slice(0, 10), end: String(r[iE] || "").slice(0, 10) }));
     rs.forEach((r) => { r.period = r.start + " 至 " + r.end; });
+    // 384：「民生活力腾腾意外伤害保险」这种主险，意外医疗不单列，写在下面那张表的【可选】里（用户 12-23：有「意外伤害医疗」就是有这个险种）
+    if (rs.some((r) => r.rider_name.includes("意外") && !r.rider_name.includes("医疗"))) {
+      await waitTable(pd, "状态原因", 30000);
+      const st = await readRiderPages(pd, "状态原因");
+      const sN = st.headers.findIndex((x) => x.includes("险种名称")), sC = st.headers.findIndex((x) => x.includes("险种代码"));
+      const opts = {};
+      let code = "";
+      for (const r of st.rows) {
+        if (/可选/.test(r[sN] || "")) { if (code) opts[code].push(r[sN].replace(/^.*?可选[】\]）)]?\s*/, "")); }
+        else if (r[sC]) { code = r[sC]; opts[code] = opts[code] || []; }
+      }
+      rs.forEach((r) => { if (opts[r.rider_code]) r.options = opts[r.rider_code]; });
+      log("可选责任 " + v.no.slice(-4) + " " + JSON.stringify(opts));
+      if (!st.rows.length) missing.push("保单 " + v.no.slice(-4) + " 可选责任没读到（保单下险种状态信息是空的）");
+    }
     rs.forEach((r) => allRiders.push(r));
     log("riders " + v.no.slice(-4) + "=" + rs.length);
     const hasMedical = rs.some((r) => r.status.includes("有效") && /医疗|住院|费用补偿/.test(r.rider_name));
