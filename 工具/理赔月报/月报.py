@@ -19,7 +19,7 @@ COLS = {  # 表头认法：哪一列是什么（按关键词找，表头叫法�
 TEXT_NAME = {"骨骼/运动系统疾病": "骨骼、运动系统疾病"}   # 文案里用顿号
 
 TEXT_TPL = """【民生保险洛阳中支】
- {year}年{month}月理赔情况汇总
+ {period}理赔情况汇总
 📊 理赔数据 结案案件｜
 {cases}件 赔付金额｜{wan}万元
 
@@ -73,6 +73,7 @@ def to_num(v):
 def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--rows"); ap.add_argument("--xlsx"); ap.add_argument("--out", required=True)
+    ap.add_argument("--year", action="store_true", help="403：全年的，标题不写月份")
     a = ap.parse_args(argv)
     table = json.load(open(a.rows, encoding="utf-8")) if a.rows else read_xlsx(a.xlsx)
     # 找表头行：前 10 行里第一个能认出全部列的
@@ -95,6 +96,9 @@ def main(argv=None):
         raise SystemExit("表里没有数据行")
     ym = collections.Counter((x["结案"].year, x["结案"].month) for x in rows if x["结案"]).most_common(1)
     year, month = ym[0][0] if ym else (datetime.date.today().year, datetime.date.today().month)
+    if a.year:
+        month = 0
+    period = "%d年%d月" % (year, month) if month else "%d年" % year
     cases = len(rows)
     wan = "%.2f" % (round(sum(x["金额"] for x in rows) / 10000 + 1e-9, 2))
     cnt = collections.Counter(x["类别"] for x in rows)
@@ -102,10 +106,10 @@ def main(argv=None):
     top3 = ranked[:3]
 
     os.makedirs(a.out, exist_ok=True)
-    poster = os.path.join(a.out, "理赔海报-%d年%d月.png" % (year, month))
+    poster = os.path.join(a.out, "理赔海报-%s.png" % period)
     海报.render(os.path.join(HERE, "底板.png"), poster, year, month, cases, wan, top3)
     lines = "\n".join("%s｜%d件 " % (TEXT_NAME.get(k, k), v) for k, v in top3).rstrip()
-    text = TEXT_TPL.format(year=year, month=month, cases=cases, wan=wan, lines=lines)
+    text = TEXT_TPL.format(period=period, cases=cases, wan=wan, lines=lines)
     with open(os.path.join(a.out, "文案.txt"), "w", encoding="utf-8") as f:
         f.write(text)
     with open(os.path.join(a.out, "分类明细.csv"), "w", encoding="utf-8-sig", newline="") as f:

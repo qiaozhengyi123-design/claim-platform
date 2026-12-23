@@ -1360,14 +1360,14 @@
       </header>
       <div class="wf-actions"><button class="button primary" id="mrFetch">自动取上个月</button><label class="button" style="cursor:pointer">选结案清单 Excel<input type="file" id="mrFile" accept=".xlsx,.xls" hidden></label>
         <span class="wf-hint">自动取要 5 分钟左右；自己丢 Excel 的，表里要有：立案号、赔款总金额、理赔业务结案时间、疾病名称</span></div>
-      <div id="mrOut"><div class="desk-empty">${icon('layers', 22, 1.5)}<span>每月 2 号起自动做上个月的，做好了飞书告诉你</span></div></div>`;
+      <div id="mrOut"><div class="desk-empty">${icon('layers', 22, 1.5)}<span>每月 2 号起自动做上个月的（1 月做上一年全年的），做好了飞书告诉你</span></div></div>`;
     $('.wf-head', box).onclick = closeDeskResults;
     const out = $('#mrOut');
     const show = (r) => {
       const rows = (r.all || []).map(([k, v], i) => `<tr${i < 3 ? ' style="font-weight:600"' : ''}><td style="padding:2px 12px 2px 0">${escapeHtml(k)}</td><td style="text-align:right">${v} 件</td></tr>`).join('');
       out.innerHTML = `<div style="display:flex;gap:20px;align-items:flex-start;flex-wrap:wrap;padding:12px 4px">
           <div><img src="${r.image}&t=${Date.now()}" style="width:360px;border-radius:8px;box-shadow:0 2px 12px rgba(0,0,0,.25)" alt="海报">
-            <div style="margin-top:8px;display:flex;gap:8px"><a class="button primary" href="${r.image}" download="理赔海报-${r.year}年${r.month}月.png">下载图片</a><a class="button" href="${r.detail}" download="分类明细-${r.year}年${r.month}月.csv">下载分类明细</a></div></div>
+            <div style="margin-top:8px;display:flex;gap:8px"><a class="button primary" href="${r.image}" download="理赔海报-${r.year}年${r.month ? r.month + '月' : ''}.png">下载图片</a><a class="button" href="${r.detail}" download="分类明细-${r.year}年${r.month ? r.month + '月' : ''}.csv">下载分类明细</a>${r.xlsx ? `<a class="button" href="${r.xlsx}" download>明细 Excel</a>` : ''}</div></div>
           <div style="flex:1;min-width:300px">
             <h3 style="margin:0 0 6px">文案</h3>
             <textarea id="mrText" style="width:100%;height:270px;font:inherit;padding:8px" readonly>${escapeHtml(r.text)}</textarea>
@@ -1386,7 +1386,7 @@
         const btn = $('#mrFetch');
         btn.disabled = d.busy;
         if (!d.busy) { if (d.fetchError) out.innerHTML = `<div class="desk-empty">${escapeHtml(d.fetchError)}</div>`; else if (d.last) show(d.last); return; }
-        out.innerHTML = '<div class="desk-empty">正在取上个月的结案明细，5 分钟左右，可以先去忙别的…</div>';
+        out.innerHTML = '<div class="desk-empty">正在取结案明细，一个月的 5 分钟左右、全年的要久一些，可以先去忙别的…</div>';
         await new Promise((ok) => setTimeout(ok, 5000));
       }
     };

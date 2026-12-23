@@ -134,16 +134,16 @@ def tip_card(tpl, cat, slot):
 
 
 def render(tpl_path, out_path, year, month, cases, wan, top3):
-    """top3: [(类名, 件数), ...] 最多 3 个"""
+    """top3: [(类名, 件数), ...] 最多 3 个；month=0 是全年的（403）"""
     tpl = Image.open(tpl_path).convert("RGB")
     img = tpl.copy()
     # 胶囊：2026年11月理赔情况汇总（深蓝字，无阴影）
-    centered(img, f"{year}年{month}月理赔情况汇总", font(F_CN, 34), 470, 442, (8, 26, 74), shadow=False, max_w=440)
+    centered(img, f"{year}年{month}月理赔情况汇总" if month else f"{year}年理赔情况汇总", font(F_CN, 34), 470, 442, (8, 26, 74), shadow=False, max_w=440)
     # 大数字
     gold_number(img, str(cases), "件", 250, 641, 95, F_BIG, 46, 8, max_w=72 * len(str(cases)))
     gold_number(img, wan, "万", 683, 641, 95, F_BIG, 46, 8, max_w=min(308, 58 * len(wan)))
     # 飘带：十一月理赔疾病类型TOP3
-    centered(img, f"{CN_MONTH[month]}月理赔疾病类型TOP3", font(F_CN, 34), 471, 697, (255, 255, 255), max_w=405)
+    centered(img, f"{CN_MONTH[month]}月理赔疾病类型TOP3" if month else f"{year}年理赔疾病类型TOP3", font(F_CN, 34), 471, 697, (255, 255, 255), max_w=405)
     # 三行：病种名 + 件数
     for i, (cat, n) in enumerate(top3[:3]):
         cy = [781, 903, 1020][i]
