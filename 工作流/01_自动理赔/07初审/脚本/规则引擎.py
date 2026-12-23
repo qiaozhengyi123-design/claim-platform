@@ -927,7 +927,8 @@ def relation_people(bundle):
     reg = ((data("registerDetail") or {}).get("registerInfoDTO")) or {}
     scan = data("scanDetail") or {}
     t = lambda x: str(x or "").strip()
-    return {"申请人": {"姓名": t(reg.get("rgtantname")), "证件号": t(reg.get("rgtidno")).upper()},
+    return {"申请人": {"姓名": t(reg.get("rgtantname")), "证件号": t(reg.get("rgtidno")).upper(),
+                       "职业代码": t(reg.get("rgtoccupation")).split("-")[0]},
             "出险人": {"姓名": t(scan.get("customername")), "证件号": t(scan.get("customeridno")).upper()}}
 
 
@@ -1752,6 +1753,15 @@ def compare(payload):
         if not isinstance(holder_claim, dict):
             nested = policy_occ.get("理赔层职业")
             holder_claim = nested.get("投保人") if isinstance(nested, dict) and isinstance(nested.get("投保人"), dict) else None
+        # 395：理赔层有两个职业框——申请人信息、客户信息（被保人），各比各的。申请人是投保人（家长替孩子申请）→ 申请人的职业要和保单投保人的一致
+        #（用户 12-23 批 0836：理赔层 1020203 企业经理、保单投保人 4030110 经理人员 → 改成保单层的）
+        who = payload.get("关系人") or {}
+        app, app_name = who.get("申请人") or {}, _cmp_text((who.get("申请人") or {}).get("姓名"))
+        app_is_insured = bool(app_name) and app_name == _cmp_text((who.get("出险人") or {}).get("姓名"))
+        app_is_holder = bool(app_name) and not app_is_insured and app_name == _cmp_text(holder_policy.get("姓名"))
+        if app_is_holder and _cmp_text(app.get("职业代码")):
+            code = _cmp_text(app.get("职业代码"))
+            holder_claim = {"代码": code, "名称": str((occupation_info(code) or {}).get("工作内容", ""))}
         if not isinstance(holder_claim, dict):
             holder_name = _cmp_text(holder_policy.get("姓名"))
             if holder_name and _cmp_text(customer_view.get("客户姓名")) == holder_name:
@@ -1797,7 +1807,7 @@ def compare(payload):
                 _occ_label(insured_policy.get("职业代码"), insured_policy.get("职业名称")),
                 _occ_label(claim_insured_code, claim_insured_name)))
         if holder_same is False:
-            clauses.append("投保人保单职业 %s ≠ 理赔层 %s" % (
+            clauses.append(("申请人就是投保人，保单上职业 %s ≠ 理赔层申请人职业 %s" if app_is_holder else "投保人保单职业 %s ≠ 理赔层 %s") % (
                 _occ_label(holder_policy.get("职业代码"), holder_policy.get("职业名称")),
                 _occ_label(claim_holder_code, claim_holder_name)))
 
@@ -1835,11 +1845,25 @@ def compare(payload):
                 hn, inn = _cmp_text(holder_policy.get("姓名")), _cmp_text(insured_policy.get("姓名"))
                 same_person = bool(hn) and hn == inn and not _cmp_text(insured_policy.get("职业代码"))
                 fix.append({"谁": "投保人", "代码": hcode, "名称": _cmp_text(holder_policy.get("职业名称")) or str(occupation_info(hcode).get("工作内容", "")),
-                            "同一人": same_person})
+                            "同一人": same_person, "申请人": app_is_holder})
             else:
                 status = "待核"
                 detail += "；投保人保单职业%s不在现行职业表，人工看" % ("代码 " + hcode if hcode else "没有代码")
-        if fix and payload.get("已改职业"):
+        # 395：每个框该改成什么。被保人的职业只进「客户信息」，申请人就是被保人本人时才两个框都进；申请人是投保人时「申请人信息」用投保人的
+        #（以前两个框都改成被保人的，家长的职业会被改成孩子的）
+        boxes = {}
+        for f in fix:
+            if f["谁"] == "被保人" or f.get("同一人"):
+                boxes.setdefault("客户信息", f["代码"])
+                if app_is_insured:
+                    boxes.setdefault("申请人信息", f["代码"])
+            elif f.get("申请人"):
+                boxes["申请人信息"] = f["代码"]
+        done = payload.get("已改职业")
+        if isinstance(done, dict):   # 改过哪几个框、改成什么；老标记只有一个代码，当时是两个框都改的
+            was = done.get("boxes") or {"客户信息": done.get("code"), "申请人信息": done.get("code")}
+            done = all(str(was.get(k) or "") == v for k, v in boxes.items())
+        if fix and done:
             status, detail = "通过", "理赔层职业已改成保单层的：" + "、".join("%s %s %s" % (f["谁"], f["代码"], f["名称"]) for f in fix) + "（值守自动改）"
             fix = []
         elif fix and status == "命中":
@@ -1847,12 +1871,13 @@ def compare(payload):
         if occ_age is not None and 7 <= occ_age <= 17 and "学生" not in occ_names:
             # 187：上学年纪的孩子职业就该是一般学生，不是就不通过（用户批 0681：9 岁就应该是一般学生）
             status = "命中"
-            detail = "被保人 %d 岁，职业应为一般学生，现在是「%s」" % (occ_age, _cmp_text(insured_policy.get("职业名称")) or claim_insured_name or "没取到")
+            detail = "被保人 %d 岁，职业应为一般学生，现在是「%s」" % (occ_age, _cmp_text(insured_policy.get("职业名称")) or claim_insured_name or "没取到") + (
+                "；" + clauses[-1] if holder_same is False else "")
         elif occ_age is not None and (("学龄前" in occ_names and occ_age >= 7) or ("学生" in occ_names and occ_age < 6)):
             detail += "（提醒：被保人 %d 岁，职业写的是「%s」，可能保单职业没随年龄更新）" % (
                 occ_age, "学龄前儿童" if "学龄前" in occ_names else "学生")
         if wrong_person:
-            status, detail, fix = "待核", "采到的保单被保人不是出险人本人，职业没法比，要重新采集（只看他做被保人的保单）", []
+            status, detail, fix, boxes = "待核", "采到的保单被保人不是出险人本人，职业没法比，要重新采集（只看他做被保人的保单）", [], {}
         add("C-职业-1", "案件", "保单职业与理赔层职业一致性", status, detail)
         rules[-1].update({
             "被保人一致": insured_same,
@@ -1860,6 +1885,7 @@ def compare(payload):
             "是否一致": "否" if clauses else ("待核" if missing else "是"),
             "缺数据": missing,
             "改职业": fix,
+            "改职业框": boxes if fix else {},
         })
 
     # ---- 八E、材料齐全性（只做医疗：意外伤害医疗 / 住院医疗。用户口径 2026-11-30） ----

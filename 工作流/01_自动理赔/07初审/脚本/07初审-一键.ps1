@@ -387,25 +387,23 @@ function Do-Case([string]$no) {
                 Say ('案件类型：' + $line)
             }
         }
-        if ($cmp.ok -and -not $CompareOnly -and $FixOcc -and -not (Test-Path -LiteralPath (Join-Path $dir '已改职业.json'))) {
-            # 228：对比结果 C-职业-1 给了「改职业」→ 两处职业框都改成被保人保单层职业
-            $code = ''
+        if ($cmp.ok -and -not $CompareOnly -and $FixOcc) {
+            # 228：对比结果 C-职业-1 给了「改职业」→ 理赔层职业改成保单层的。395：客户信息、申请人信息两个框各改各的，见规则的「改职业框」；改过的规则里自己认，不会再给
+            $code = ''; $boxes = $null
             try {
                 $res = Get-Content -LiteralPath (Join-Path $dir '对比结果.json') -Raw -Encoding UTF8 | ConvertFrom-Json
                 $occ = @($res.'规则' | Where-Object { $_.'编号' -eq 'C-职业-1' })[0]
-                $fx = @($occ.'改职业' | Where-Object { $_.'谁' -eq '被保人' })[0]
-                # 348：投保人和被保人是同一个人（保单上被保人那栏没职业代码）→ 按投保人那栏的代码改（用户批 0824）
-                if (-not $fx) { $fx = @($occ.'改职业' | Where-Object { $_.'谁' -eq '投保人' -and $_.'同一人' -eq $true })[0] }
-                if ($fx) { $code = [string]$fx.'代码' }
+                $boxes = $occ.'改职业框'
+                if ($boxes) { $code = @($boxes.PSObject.Properties | ForEach-Object { $_.Name + '=' + $_.Value }) -join '，' }
             } catch { }
             if ($code) {
-                [IO.File]::WriteAllText((Join-Path $Base '_请求-改职业.json'), (@{ case_no = $no; code = $code; mode = 'apply' } | ConvertTo-Json), (New-Object System.Text.UTF8Encoding($false)))
+                [IO.File]::WriteAllText((Join-Path $Base '_请求-改职业.json'), (@{ case_no = $no; boxes = $boxes; mode = 'apply' } | ConvertTo-Json), (New-Object System.Text.UTF8Encoding($false)))
                 Prog ('改理赔层职业 ' + $code)
                 $oo = Ego $OccMjs 420
                 $oline = @(($oo.text -split "`n") | Where-Object { $_ -match '^OCC_' } | Select-Object -Last 1)[0]
                 if (-not $oline) { $oline = 'OCC_FAIL 没输出（exit=' + $oo.code + '）' }
                 if ($oline -match '^OCC_(OK|SKIP)') {
-                    [IO.File]::WriteAllText((Join-Path $dir '已改职业.json'), (@{ at = (Get-Date).ToString('o'); code = $code } | ConvertTo-Json), (New-Object System.Text.UTF8Encoding($false)))
+                    [IO.File]::WriteAllText((Join-Path $dir '已改职业.json'), (@{ at = (Get-Date).ToString('o'); code = $code; boxes = $boxes } | ConvertTo-Json), (New-Object System.Text.UTF8Encoding($false)))
                     $null = Do-Compare $no
                 }
                 $rec.steps += [ordered]@{ step = 'fix_occ'; ok = [bool]($oline -match '^OCC_(OK|SKIP)'); msg = $oline }

@@ -1259,7 +1259,7 @@ def main(argv=None):
         if (out_dir / "已传情况说明.json").is_file():
             payload["已传情况说明"] = True
         if (out_dir / "已改职业.json").is_file():
-            payload["已改职业"] = True
+            payload["已改职业"] = json.loads((out_dir / "已改职业.json").read_text(encoding="utf-8-sig"))   # 395：看改的是哪个框
         # 272：关系证明要申请人、出险人分开核——接口包在案件目录（一键）或输入快照旁边（回归样本），哪个有用哪个
         for d in (out_dir, Path(args.input).resolve().parent):
             packs = sorted(d.glob("接口包-*.json"), key=lambda p: p.stat().st_mtime)

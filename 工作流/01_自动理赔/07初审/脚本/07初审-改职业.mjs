@@ -22,6 +22,8 @@ let req = {};
 try { req = JSON.parse(await readFile(BASE + "/_请求-改职业.json", "utf8")); } catch { /* 没请求文件 */ }
 const WANT = String(req.case_no || "").trim();
 const CODE = String(req.code || "").trim();
+// 395：职业两个框各改各的：{"boxes": {"客户信息": "代码", "申请人信息": "代码"}}，没给的那个框不动（以前两个框都改成被保人的，家长的职业会被改成孩子的）
+const BOXES = req.boxes || null;
 const LABEL = String(req.label || "职业").trim();
 const MODE = req.mode === "apply" ? "apply" : "probe";
 const NEVER = /提交|删除/;
@@ -35,7 +37,9 @@ const homeText = (u) => {
 
 async function main() {
   const isOcc = LABEL === "职业";
-  if (!WANT || !(isOcc ? /^\d{5,8}$/ : /^[12]$/).test(CODE) || !(isOcc || LABEL === "出险原因")) return "OCC_FAIL 没给立案号或代码";
+  const codes = isOcc && BOXES ? Object.values(BOXES).map(String) : [CODE];
+  const want = (b) => (isOcc && BOXES ? String(BOXES[b.section] || "") : CODE);
+  if (!WANT || !codes.length || !codes.every((c) => (isOcc ? /^\d{5,8}$/ : /^[12]$/).test(c)) || !(isOcc || LABEL === "出险原因")) return "OCC_FAIL 没给立案号或代码";
   let page = null;
   for (const s of await listTaskSpaces()) {
     if (s.id === 0 || s.ownership !== "agent" || ["autopay-zlqr", "fin-bot"].includes(String(s.name || ""))) continue;
@@ -78,17 +82,17 @@ async function main() {
       return { i, section: sec, required: f.classList.contains("is-required"), value: (input && input.value) || (sel && sel.__vue__ && String(sel.__vue__.selectedLabel || "")) || "", hasSelect: !!sel };
     });
   }, LABEL);
-  const mine = (b) => b.hasSelect && (b.required || !isOcc);
+  const mine = (b) => b.hasSelect && (b.required || !isOcc) && (MODE === "probe" || !!want(b));
   const boxes = (await scan()).filter(mine);
   if (MODE === "probe") {
     const buttons = await page.evaluate(() => [...document.querySelectorAll("button, .el-button")].filter((b) => b.getClientRects().length).map((b) => (b.innerText || "").trim() + (b.disabled ? "(灰)" : "")).filter((x) => /修改|保存|提交|新增|确定/.test(x)));
     return "OCC_PROBE " + JSON.stringify({ label: LABEL, code: CODE, events, boxes, buttons });
   }
-  if (!boxes.length) return "OCC_FAIL 没找到「" + LABEL + "」框";
+  if (!boxes.length || (isOcc && BOXES && boxes.length !== codes.length)) return "OCC_FAIL 「" + LABEL + "」框对不上，要改 " + codes.length + " 个、找到 " + boxes.length + " 个";
   if (!isOcc && events !== 1) return "OCC_SKIP 有 " + events + " 个事件，不自动改，人工看";
   if (!isOcc && !boxes.every((b) => /自杀|自伤/.test(b.value))) return "OCC_SKIP 出险原因现在是「" + boxes.map((b) => b.value).join("、") + "」，不是自杀/自伤，不改";
-  const todo = boxes.filter((b) => !String(b.value).startsWith(CODE + "--"));
-  if (!todo.length) return "OCC_SKIP 理赔层" + LABEL + "已经是 " + CODE;
+  const todo = boxes.filter((b) => !String(b.value).startsWith(want(b) + "--"));
+  if (!todo.length) return "OCC_SKIP 理赔层" + LABEL + "已经是 " + codes.join("、");
 
   const waitIdle = () => idle(page, { max: 180000 });   // 364：同一份「等加载完」
 
@@ -105,12 +109,12 @@ async function main() {
       it.scrollIntoView({ block: "center" });
       it.click();
       return "";
-    }, CODE);
+    }, want(b));
     if (r) return "OCC_FAIL " + b.section + "：" + r;
     await page.waitForTimeout(300);
   }
   const mid = (await scan()).filter(mine);
-  if (mid.some((b) => !String(b.value).startsWith(CODE + "--"))) return "OCC_FAIL 选完" + LABEL + "框的值不对：" + mid.map((b) => b.section + "=" + b.value).join("；");
+  if (mid.some((b) => !String(b.value).startsWith(want(b) + "--"))) return "OCC_FAIL 选完" + LABEL + "框的值不对：" + mid.map((b) => b.section + "=" + b.value).join("；");
 
   const click = (text) => page.evaluate(({ text, neverSrc }) => {
     const t = (e) => ((e && (e.innerText || e.textContent)) || "").replace(/\s+/g, " ").trim();
@@ -150,7 +154,7 @@ async function main() {
     after = (await scan()).filter(mine);
     if (!after.length) await page.waitForTimeout(1000);
   }
-  const ok = after.length && after.every((b) => String(b.value).startsWith(CODE + "--"));
+  const ok = after.length && after.length === boxes.length && after.every((b) => String(b.value).startsWith(want(b) + "--"));
   const saved = /保存成功/.test(msg) || !/失败|错误|请选择/.test(msg);
   return (ok && saved ? "OCC_OK" : "OCC_FAIL 保存后" + LABEL + "不对或报错") + (msg ? " 提示：" + msg.slice(0, 80) : "") + (seen.length ? " 弹框：" + seen.join(" / ") : "");
 }
