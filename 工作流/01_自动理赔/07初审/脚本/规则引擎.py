@@ -1729,6 +1729,11 @@ def compare(payload):
     if policy_occ:
         holder_policy = policy_occ.get("投保人") or {}
         insured_policy = policy_occ.get("被保人") or {}
+        # 386：比的是保单上写的职业。193 用「客户档案当前职业」盖掉了它，而理赔层的职业本来就是从客户档案带出来的，自己跟自己比永远一致
+        #（用户批 0849：保单层建材商、理赔层经理人员，应该改成建材商，系统却判一致；0846 反过来，保单=理赔层=农民却报不一致）
+        snap = re.match(r"(\d+)-+(.+?)(?:\([^()]*\))?$", _cmp_text(insured_policy.get("职业快照")))
+        if snap:
+            insured_policy = dict(insured_policy, 职业代码=snap.group(1), 职业名称=snap.group(2))
         claim_insured = policy_occ.get("理赔层职业") or {}
         claim_insured_code = _cmp_text(inputs.get("occupation_code"))
         claim_insured_name = _cmp_text(claim_insured.get("名称")) if isinstance(claim_insured, dict) else ""
@@ -1766,6 +1771,16 @@ def compare(payload):
             missing.append("被保人职业（理赔层缺）")
         else:
             insured_same = _cmp_text(insured_policy.get("职业代码")) == claim_insured_code
+        # 386：保单上还是投保时的「学龄前儿童 / 学生」，人已经长大了（0828、0829、0822）→ 理赔层的才对，不能改回去
+        grown = ""
+        try:
+            age_now = int(inputs.get("age"))
+        except (TypeError, ValueError):
+            age_now = None
+        pname = _cmp_text(insured_policy.get("职业名称"))
+        if insured_same is False and age_now is not None and (("学龄前" in pname and age_now >= 6) or ("学生" in pname and age_now >= 18)):
+            insured_same = True
+            grown = "；保单上是投保时的「%s」，现在 %d 岁，按理赔层「%s」，不改" % (pname, age_now, claim_insured_name or claim_insured_code)
         # 投保人只在理赔层确有投保人职业数据时比对；理赔层只登记被保人职业时不记缺项
         if claim_holder_code:
             if not _cmp_text(holder_policy.get("职业代码")):
@@ -1792,7 +1807,7 @@ def compare(payload):
         else:
             status = "通过"
             checked = 2 if holder_same is not None else 1
-            detail = "被保人与理赔层职业一致（%d/%d）" % (checked, checked)
+            detail = "被保人与理赔层职业一致（%d/%d）" % (checked, checked) if not grown else "职业不用改" + grown
         # 141：年龄和职业明显对不上只提醒、不改判（用户批 0623：8 岁了还是学龄前儿童；067 删掉的工作单位不带回来）
         occ_names = " ".join([_cmp_text(insured_policy.get("职业名称")), claim_insured_name])
         try:
