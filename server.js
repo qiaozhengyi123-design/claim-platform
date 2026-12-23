@@ -10283,18 +10283,18 @@ async function monthlyFetch(month, to) {
     return r;
   } finally { monthlyBusy = false; }
 }
-/* 每月 2～7 号 7 点起自动做上个月的（1 月份做上一年全年的）（1 号当天的数可能还没进库）；没成隔一小时再试，一个月最多 5 次；做好了、试完还没成，飞书只告诉乔正一 */
+/* 每月 2～7 号 7 点起自动做上个月的（1 月份做上一年全年的）（1 号当天的数可能还没进库）；没成隔一小时再试，最多 12 次（406：智数云问时不时拒答，5 次不够）；做好了、试完还没成，飞书只告诉乔正一 */
 async function monthlyTick() {
   const now = new Date(); const month = lastPeriod(); const st = readJson(MONTHLY_AUTO, {});
   if (now.getDate() < 2 || now.getDate() > 7 || now.getHours() < 7 || now.getHours() >= 18 || monthlyBusy || !fs.existsSync(MONTHLY_FETCH)) return;
   const mine = st.month === month ? st : { month, tries: 0, at: 0 };
-  if (mine.done || mine.tries >= 5 || Date.now() - mine.at < 3600000) return;
+  if (mine.done || mine.tries >= 12 || Date.now() - mine.at < 3600000) return;
   const r = await monthlyFetch(month);
   const next = { month, tries: mine.tries + 1, at: Date.now(), done: !!r.ok, error: r.ok ? '' : r.error };
   fs.mkdirSync(MONTHLY_OUT, { recursive: true });
   writeJson(MONTHLY_AUTO, next);
   if (r.ok) notifyQiaoOnly(`${month}${month.length === 4 ? ' 年全年' : ''} 理赔月报做好了：${r.cases} 件，${r.wan} 万元。海报、文案和明细 Excel 在平台「理赔月报海报」里。`);
-  else if (next.tries >= 5) notifyQiaoOnly(`${month} 理赔月报自动取数试了 5 次没成（${r.error}），这个月请手动导出 Excel 丢进平台。`);
+  else if (next.tries >= 12) notifyQiaoOnly(`${month} 理赔月报自动取数试了 12 次没成（${r.error}），这个月请手动导出 Excel 丢进平台。`);
 }
 /* 最近一次做好的月报，打开页面直接看 */
 function monthlyLatest() {
