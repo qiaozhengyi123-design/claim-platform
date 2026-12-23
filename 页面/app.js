@@ -1358,32 +1358,44 @@
         <span class="wf-back">${icon('arrow-right', 16)}</span>
         <div><h2>${escapeHtml(wf.name)}</h2><p>${escapeHtml(wf.desc || '')}</p></div>
       </header>
-      <div class="wf-actions"><label class="button primary" style="cursor:pointer">选结案清单 Excel<input type="file" id="mrFile" accept=".xlsx,.xls" hidden></label>
-        <span class="wf-hint">表里要有：立案号、赔款总金额、理赔业务结案时间、疾病名称</span></div>
-      <div id="mrOut"><div class="desk-empty">${icon('layers', 22, 1.5)}<span>选好文件就开始做，几秒钟出图</span></div></div>`;
+      <div class="wf-actions"><button class="button primary" id="mrFetch">自动取上个月</button><label class="button" style="cursor:pointer">选结案清单 Excel<input type="file" id="mrFile" accept=".xlsx,.xls" hidden></label>
+        <span class="wf-hint">自动取要 2～3 分钟；自己丢 Excel 的，表里要有：立案号、赔款总金额、理赔业务结案时间、疾病名称</span></div>
+      <div id="mrOut"><div class="desk-empty">${icon('layers', 22, 1.5)}<span>每月 2 号起自动做上个月的，做好了飞书告诉你</span></div></div>`;
     $('.wf-head', box).onclick = closeDeskResults;
+    const out = $('#mrOut');
+    const show = (r) => {
+      const rows = (r.all || []).map(([k, v], i) => `<tr${i < 3 ? ' style="font-weight:600"' : ''}><td style="padding:2px 12px 2px 0">${escapeHtml(k)}</td><td style="text-align:right">${v} 件</td></tr>`).join('');
+      out.innerHTML = `<div style="display:flex;gap:20px;align-items:flex-start;flex-wrap:wrap;padding:12px 4px">
+          <div><img src="${r.image}&t=${Date.now()}" style="width:360px;border-radius:8px;box-shadow:0 2px 12px rgba(0,0,0,.25)" alt="海报">
+            <div style="margin-top:8px;display:flex;gap:8px"><a class="button primary" href="${r.image}" download="理赔海报-${r.year}年${r.month}月.png">下载图片</a><a class="button" href="${r.detail}" download="分类明细-${r.year}年${r.month}月.csv">下载分类明细</a></div></div>
+          <div style="flex:1;min-width:300px">
+            <h3 style="margin:0 0 6px">文案</h3>
+            <textarea id="mrText" style="width:100%;height:270px;font:inherit;padding:8px" readonly>${escapeHtml(r.text)}</textarea>
+            <button class="button" id="mrCopy">复制文案</button>
+            ${r.source ? `<p class="wf-hint">${escapeHtml(r.source)}</p>` : ''}
+          ${r.monthsMixed ? '<p style="color:#c77">注意：表里有不止一个月的结案，标题按件数最多的那个月写</p>' : ''}
+            <h3 style="margin:14px 0 6px">病种归类（按主诊断）</h3>
+            <table style="border-collapse:collapse;min-width:260px">${rows}</table>
+            ${(r.other || []).length ? `<p class="wf-hint">归不上类的 ${r.other.length} 件：${escapeHtml(r.other.slice(0, 20).join('、'))}</p>` : ''}
+          </div></div>`;
+      $('#mrCopy').onclick = async () => { try { await navigator.clipboard.writeText(r.text); } catch (e) { $('#mrText').select(); document.execCommand('copy'); } toast('文案已复制'); };
+    };
+    api('/api/monthly/last').then((d) => { if (d.last && $('#mrOut') === out && !$('#mrFetch').disabled) show(d.last); }).catch(() => {});
+    $('#mrFetch').onclick = async () => {
+      const btn = $('#mrFetch');
+      btn.disabled = true;
+      out.innerHTML = '<div class="desk-empty">正在取上个月的结案明细，2～3 分钟…</div>';
+      try { show(await api('/api/monthly/fetch', { method: 'POST', body: '{}' })); } catch (e) { out.innerHTML = `<div class="desk-empty">${escapeHtml(e.message)}</div>`; }
+      btn.disabled = false;
+    };
     $('#mrFile').onchange = async (event) => {
       const file = event.target.files[0];
       if (!file) return;
-      const out = $('#mrOut');
       out.innerHTML = '<div class="desk-empty">正在做…</div>';
       try {
         const data = await new Promise((ok, bad) => { const fr = new FileReader(); fr.onload = () => ok(String(fr.result).split(',')[1]); fr.onerror = bad; fr.readAsDataURL(file); });
         const r = await api('/api/monthly/make', { method: 'POST', body: JSON.stringify({ name: file.name, data }) });
-        const rows = (r.all || []).map(([k, v], i) => `<tr${i < 3 ? ' style="font-weight:600"' : ''}><td style="padding:2px 12px 2px 0">${escapeHtml(k)}</td><td style="text-align:right">${v} 件</td></tr>`).join('');
-        out.innerHTML = `<div style="display:flex;gap:20px;align-items:flex-start;flex-wrap:wrap;padding:12px 4px">
-            <div><img src="${r.image}&t=${Date.now()}" style="width:360px;border-radius:8px;box-shadow:0 2px 12px rgba(0,0,0,.25)" alt="海报">
-              <div style="margin-top:8px;display:flex;gap:8px"><a class="button primary" href="${r.image}" download="理赔海报-${r.year}年${r.month}月.png">下载图片</a><a class="button" href="${r.detail}" download="分类明细-${r.year}年${r.month}月.csv">下载分类明细</a></div></div>
-            <div style="flex:1;min-width:300px">
-              <h3 style="margin:0 0 6px">文案</h3>
-              <textarea id="mrText" style="width:100%;height:270px;font:inherit;padding:8px" readonly>${escapeHtml(r.text)}</textarea>
-              <button class="button" id="mrCopy">复制文案</button>
-              ${r.monthsMixed ? '<p style="color:#c77">注意：表里有不止一个月的结案，标题按件数最多的那个月写</p>' : ''}
-              <h3 style="margin:14px 0 6px">病种归类（按主诊断）</h3>
-              <table style="border-collapse:collapse;min-width:260px">${rows}</table>
-              ${(r.other || []).length ? `<p class="wf-hint">归不上类的 ${r.other.length} 件：${escapeHtml(r.other.slice(0, 20).join('、'))}</p>` : ''}
-            </div></div>`;
-        $('#mrCopy').onclick = async () => { try { await navigator.clipboard.writeText(r.text); } catch (e) { $('#mrText').select(); document.execCommand('copy'); } toast('文案已复制'); };
+        show(r);
       } catch (e) { out.innerHTML = `<div class="desk-empty">${escapeHtml(e.message)}</div>`; }
       event.target.value = '';
     };

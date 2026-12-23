@@ -10221,12 +10221,64 @@ const MONTHLY_OUT = path.join(DATA, '理赔月报');
 function monthlyLast() {
   try { const d = fs.readdirSync(MONTHLY_OUT).filter((x) => /^\d{8}-\d{6}$/.test(x)).sort().pop(); return d ? fs.statSync(path.join(MONTHLY_OUT, d)).mtime.toISOString() : null; } catch (e) { return null; }
 }
+function monthlyDir() {
+  const now = new Date(); const pad = (n) => String(n).padStart(2, '0');
+  const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
+  const dir = path.join(MONTHLY_OUT, stamp);
+  fs.mkdirSync(dir, { recursive: true });
+  return { stamp, dir };
+}
+/* 398：自动取上个月的结案明细（用户 12-23：提取数据交给本地 agent）。取数脚本涉及内部系统，只在本机 私有\\月报取数\\，不进仓库。
+   用法 node 取数.mjs 2026-11 --out 行.json，最后一行 FETCH_OK <说明> / FETCH_FAIL <原因>；件数、金额和全月合计对不上它自己报 FAIL，不出图。 */
+const MONTHLY_FETCH = path.join(ROOT, '私有', '月报取数', '取数.mjs');
+const MONTHLY_AUTO = path.join(MONTHLY_OUT, '自动.json');
+let monthlyBusy = false;
+function lastMonth() { const d = new Date(); d.setDate(0); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`; }
+async function monthlyFetch(month) {
+  if (monthlyBusy) return { ok: false, error: '正在取数，等它跑完' };
+  if (!fs.existsSync(MONTHLY_FETCH)) return { ok: false, error: '这台电脑上没有取数脚本（私有\\月报取数）' };
+  monthlyBusy = true;
+  try {
+    const { stamp, dir } = monthlyDir();
+    const rowsFile = path.join(dir, '行.json');
+    const line = await new Promise((resolve) => {
+      require('child_process').execFile(process.execPath, [MONTHLY_FETCH, month, '--out', rowsFile], { windowsHide: true, timeout: 15 * 60000, maxBuffer: 50 * 1048576 }, (error, out, err) =>
+        resolve(String(out || '').split(/\r?\n/).reverse().find((l) => /^FETCH_(OK|FAIL)/.test(l)) || 'FETCH_FAIL 没出结果 ' + String(err || (error && error.message) || '').trim().slice(-200)));
+    });
+    if (!line.startsWith('FETCH_OK') || !fs.existsSync(rowsFile)) return { ok: false, error: '取数没成：' + line.replace(/^FETCH_\w+\s*/, '') };
+    const r = await monthlyRun(rowsFile, stamp, dir);
+    if (r.ok && (`${r.year}-${String(r.month).padStart(2, '0')}` !== month || r.monthsMixed)) return { ok: false, error: `取回来的不全是 ${month} 的结案` };
+    if (r.ok) r.source = '自动取数 · ' + line.replace('FETCH_OK', '').trim();
+    if (r.ok) writeJson(path.join(dir, '结果.json'), r);
+    return r;
+  } finally { monthlyBusy = false; }
+}
+/* 每月 2～7 号白天自动做上个月的（1 号当天的数可能还没进库）；没成隔一小时再试，一个月最多 5 次；做好了、试完还没成，飞书只告诉乔正一 */
+async function monthlyTick() {
+  const now = new Date(); const month = lastMonth(); const st = readJson(MONTHLY_AUTO, {});
+  if (now.getDate() < 2 || now.getDate() > 7 || now.getHours() < 9 || now.getHours() >= 18 || monthlyBusy || !fs.existsSync(MONTHLY_FETCH)) return;
+  const mine = st.month === month ? st : { month, tries: 0, at: 0 };
+  if (mine.done || mine.tries >= 5 || Date.now() - mine.at < 3600000) return;
+  const r = await monthlyFetch(month);
+  const next = { month, tries: mine.tries + 1, at: Date.now(), done: !!r.ok, error: r.ok ? '' : r.error };
+  fs.mkdirSync(MONTHLY_OUT, { recursive: true });
+  writeJson(MONTHLY_AUTO, next);
+  if (r.ok) notifyQiaoOnly(`${month} 理赔月报做好了：${r.cases} 件，${r.wan} 万元。海报和文案在平台「理赔月报海报」里。`);
+  else if (next.tries >= 5) notifyQiaoOnly(`${month} 理赔月报自动取数试了 5 次没成（${r.error}），这个月请手动导出 Excel 丢进平台。`);
+}
+/* 最近一次做好的月报，打开页面直接看 */
+function monthlyLatest() {
+  try {
+    for (const x of fs.readdirSync(MONTHLY_OUT).filter((n) => /^\d{8}-\d{6}$/.test(n)).sort().reverse()) {
+      const r = readJson(path.join(MONTHLY_OUT, x, '结果.json'), null);
+      if (r) return r;
+    }
+  } catch (e) { /* 还没做过 */ }
+  return null;
+}
 function monthlyMake(name, b64) {
   return new Promise((resolve) => {
-    const now = new Date(); const pad = (n) => String(n).padStart(2, '0');
-    const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
-    const dir = path.join(MONTHLY_OUT, stamp);
-    fs.mkdirSync(dir, { recursive: true });
+    const { stamp, dir } = monthlyDir();
     const xlsxFile = path.join(dir, '原表' + (/\.xls$/i.test(name) ? '.xls' : '.xlsx'));
     fs.writeFileSync(xlsxFile, Buffer.from(String(b64 || ''), 'base64'));
     let rows;
@@ -10240,6 +10292,11 @@ function monthlyMake(name, b64) {
     rows = rows.map((r) => r.map((v) => (v instanceof Date ? ymd(v) : v)));
     const rowsFile = path.join(dir, '行.json');
     writeJson(rowsFile, rows);
+    monthlyRun(rowsFile, stamp, dir).then((r) => { if (r.ok) writeJson(path.join(dir, '结果.json'), r); resolve(r); });
+  });
+}
+function monthlyRun(rowsFile, stamp, dir) {
+  return new Promise((resolve) => {
     const py = ['C:\\Users\\qzy\\Tools\\rapidocr\\Scripts\\python.exe'].find((x) => fs.existsSync(x)) || findPythonPath();   // 要有 Pillow，认图那套 python 里有
     const child = spawn(py, [path.join(MONTHLY_TOOL, '月报.py'), '--rows', rowsFile, '--out', dir], { cwd: MONTHLY_TOOL, windowsHide: true, env: { ...process.env, PYTHONIOENCODING: 'utf-8' } });
     let out = ''; let err = '';
@@ -10283,7 +10340,7 @@ function deskWorkflowsRaw() {
       { tone: 'muted', label: `今天登记 ${fl.todayN} 件` },
       ...(fl.pending.length ? [{ tone: 'warn', label: `排队 ${fl.pending.length} 件` }] : []),
       ...(flMiss ? [{ tone: 'bad', label: `${flMiss} 件采集漏项` }] : [])] });
-  list.push({ id: 'monthly', kind: 'monthly', name: '理赔月报海报', desc: '丢进当月结案清单 Excel，出海报图片和朋友圈文案', icon: 'layers', builtin: true,
+  list.push({ id: 'monthly', kind: 'monthly', name: '理赔月报海报', desc: '每月 2 号起自动取上个月结案明细，出海报图片和朋友圈文案；也可以自己丢 Excel', icon: 'layers', builtin: true,
     lastAt: monthlyLast() });
   const fb = finbotInfo();
   list.push({ id: 'finbot', kind: 'finbot', name: '飞书机器人', desc: '同事私聊查财务记录、查补件；你可以给指定同事发消息；出问题会提醒你', icon: 'bot', builtin: true,
@@ -11688,6 +11745,13 @@ const server = http.createServer(async (req, res) => {
       const r = await monthlyMake(String(body.name || ''), body.data);
       return sendJson(res, r.ok ? 200 : 400, r);
     }
+    if (pathname === '/api/monthly/fetch' && req.method === 'POST') {
+      const month = String((await readBody(req)).month || lastMonth());
+      if (!/^20\d\d-(0[1-9]|1[0-2])$/.test(month)) return sendJson(res, 400, { ok: false, error: '月份写成 2026-11 这样' });
+      const r = await monthlyFetch(month);
+      return sendJson(res, r.ok ? 200 : 400, r);
+    }
+    if (pathname === '/api/monthly/last' && req.method === 'GET') return sendJson(res, 200, { ok: true, last: monthlyLatest(), month: lastMonth() });
     if (pathname === '/api/monthly/file' && req.method === 'GET') {
       const d = String(url.searchParams.get('d') || ''); const f = path.basename(String(url.searchParams.get('f') || ''));
       const file = path.join(MONTHLY_OUT, d, f);
@@ -11954,5 +12018,6 @@ server.listen(PORT, '127.0.0.1', () => {
   // 186：每周一（北京时间）清空上周案件库，10 分钟看一次
   setTimeout(() => { weeklyClearTick().catch(() => {}); }, 60000);
   setInterval(() => { weeklyClearTick().catch(() => {}); }, 10 * 60000);
+  setInterval(() => { monthlyTick().catch(() => {}); }, 10 * 60000);   // 398
 });
 process.on('exit', () => { try { stopDshWarm(); } catch (error) { /* ignore */ } });
