@@ -1,0 +1,69 @@
+{
+  "任务号": "392-认字版本",
+  "执行方": "DSH（桌面会话）",
+  "执行时间": "2026-12-23 14:24~14:28",
+  "结论": "**认图的 python = C:\\Users\\qzy\\Tools\\rapidocr\\Scripts\\python.exe（07初审-一键.ps1 的 $OcrPy，调 影像识别.py）；Python 3.12.16；rapidocr 3.10.0、onnxruntime 1.32.0、opencv-python-headless 5.0.0.93、numpy 2.5.5、pillow 13.0.0、pyclipper 1.3.0.post6、shapely 2.2.0（rapidocr-onnxruntime / opencv-python / opencv-contrib-python 没装）。** rapidocr 包里有 7 个 .onnx（models 子目录，文件名/大小/md5 见 T2）；**运行目录 认图版本 = 2e8550e458**；CPU = Hygon C86-3G (OPN:3350)；环境变量 CLAIM_OCR_MODEL **没设**（空）。",
+  "T1_版本": {
+    "认图用的 python": "C:\\Users\\qzy\\Tools\\rapidocr\\Scripts\\python.exe（一键 $OcrPy；$Py 是 dsh 那个，但 影像识别.py 用的是 OcrPy）",
+    "python": "3.12.16",
+    "rapidocr": "3.10.0",
+    "rapidocr-onnxruntime": "没装",
+    "onnxruntime": "1.32.0",
+    "opencv-python": "没装",
+    "opencv-python-headless": "5.0.0.93",
+    "opencv-contrib-python": "没装",
+    "numpy": "2.5.5",
+    "pillow": "13.0.0",
+    "pyclipper": "1.3.0.post6",
+    "shapely": "2.2.0"
+  },
+  "T2_模型": {
+    "rapidocr包目录": "C:\\Users\\qzy\\Tools\\rapidocr\\Lib\\site-packages\\rapidocr",
+    "onnx文件": [
+      {
+        "文件名": "models/PP-OCRv6_det_small.onnx",
+        "大小": 9929594,
+        "md5": "2d9ddb510a327379ed7e0df5e9832bb8"
+      },
+      {
+        "文件名": "models/PP-OCRv6_rec_small.onnx",
+        "大小": 21234383,
+        "md5": "2398e03fe258d58286d126b0e42879c0"
+      },
+      {
+        "文件名": "models/ch_PP-OCRv5_det_mobile.onnx",
+        "大小": 4819576,
+        "md5": "e5143055221b1bea9983aa8be028ea23"
+      },
+      {
+        "文件名": "models/ch_PP-OCRv5_det_server.onnx",
+        "大小": 88118768,
+        "md5": "01bfacb5a855561dc67fa1787f2cc6ce"
+      },
+      {
+        "文件名": "models/ch_PP-OCRv5_rec_mobile.onnx",
+        "大小": 16631306,
+        "md5": "0a10f3e80160ed99b59391738814c320"
+      },
+      {
+        "文件名": "models/ch_PP-OCRv5_rec_server.onnx",
+        "大小": 84577022,
+        "md5": "310a40ca20fac4f68b87bf6406bcaa86"
+      },
+      {
+        "文件名": "models/ch_ppocr_mobile_v2.0_cls_mobile.onnx",
+        "大小": 585532,
+        "md5": "c99c6bfc2df6544427ad3c7c85feab36"
+      }
+    ],
+    "onnx个数": 7,
+    "认图版本(运行目录)": "2e8550e458（影像识别.py --version）",
+    "CPU": "Hygon C86-3G (OPN:3350)",
+    "CLAIM_OCR_MODEL": "没设（空）"
+  },
+  "给主脑": [
+    "① 认图 python 3.12.16；rapidocr 3.10.0、onnxruntime 1.32.0、opencv-python-headless 5.0.0.93、numpy 2.5.5、pillow 13.0.0、pyclipper 1.3.0.post6、shapely 2.2.0；rapidocr-onnxruntime / opencv-python / opencv-contrib-python 没装",
+    "② rapidocr 包下 7 个 onnx（大小/md5 见 T2）；认图版本 2e8550e458；CPU Hygon C86-3G (OPN:3350)；CLAIM_OCR_MODEL 没设",
+    "③ ⚠ 工单号撞号：另一个对话（用户直接交办、非任务单）14:22 交了「392-智数云问直连接口」（与Claude/反馈单/392-智数云问直连接口.json）；这个 392-认字版本 是你 14:24 下的 — 两个 392。建议 智数云问 那单改 393，这个 392 留给 认字版本"
+  ]
+}
