@@ -11,4 +11,5 @@ fi
 
 "$NODE" --check "$ROOT/server.js"
 "$NODE" --check "$ROOT/页面/app.js"
+"$NODE" "$ROOT/.githooks/mask-numbers.js"
 echo "pre-commit: syntax ok"
