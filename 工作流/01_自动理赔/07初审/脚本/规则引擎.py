@@ -2190,7 +2190,17 @@ def compare(payload):
         dx_text = "%s诊断「%s」" % ({"出院小结": "出院记录", "": ""}.get(src, src), dx[0]) if dx else "出院记录/诊断证明/病案首页里都没读到诊断"
         have = docs.get("证据")
         if item:
-            need_parts += [{"出院小结": "出院记录"}.get(t, t) for t in item.get("要的单据") or [] if not seen(t)]   # 404：按病种要的单据
+            # 404/405：按病种要的单据、出险满多少天（公司《理赔申请资料》PPT：出/入院记录都要；中风后遗症要出险 180 天后的复查资料）
+            if need_parts:
+                need_parts = []   # 上面那句笼统的「出入院记录或诊断证明」换成按病种的
+            need_parts += ["/".join({"出院小结": "出院记录"}.get(t, t) for t in g) for g in item.get("要的单据") or [] if not seen(*g)]
+            if item.get("满天数"):
+                try:
+                    past = (_parse_date(case_date) - _parse_date(inputs.get("accident_date"))).days
+                    if 0 <= past < item["满天数"]:
+                        need_parts.append("出险 %d 天后的复查资料（立案时出险才 %d 天）" % (item["满天数"], past))
+                except Exception:
+                    pass
             groups = item.get("要的证据") or []
             if have is None:   # 老数据没认证据：病理按单据类型看，其他只要有检查报告
                 lack = [] if (seen("病理报告") if ["病理报告"] in groups else (seen("检查报告") or seen("病理报告"))) else (
