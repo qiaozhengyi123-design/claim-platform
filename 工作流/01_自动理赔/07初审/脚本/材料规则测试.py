@@ -663,6 +663,9 @@ checks.append(("366 发票大类没读全、清单有总页数、老认图没这
                and Q([], BIG, "第1页/共1页")["状态"] == "通过" and Q(None)["状态"] == "通过"))
 checks.append(("356 医嘱单缺页不提示", st(r, "C-单据-缺页") == "通过"))
 
+checks.append(("379 出险原因「9--非意外-自杀/自伤」不当意外；「2--意外」还是意外", [E._claim_family({"claim_checked": ["医疗"], "claim_type": "医疗", "medical_kind": mk, "accident_cause": c})
+                for c, mk in (("9--非意外-自杀/自伤", "住院医疗"), ("9--非意外-自杀/自伤", ""), ("2--意外", "意外伤害医疗"), ("1--疾病", "住院医疗"))] == ["疾病", "", "意外", "疾病"]))
+
 for name, ok in checks:
     print(("  ✓ " if ok else "  ✗ ") + name)
     passed += bool(ok)

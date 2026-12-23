@@ -268,7 +268,8 @@ def _claim_family(inputs):
     mk = _cmp_text(inputs.get("medical_kind"))
     if "重疾" in checked or "重大疾病" in checked or "重疾" in ct or "重大疾病" in ct or ct == "疾病":
         return "重疾"
-    if "意外" in cause or "意外" in mk:
+    # 379：出险原因有一项叫「9--非意外-自杀/自伤」，里面也有「意外」两个字——0849 是阑尾炎，被当成意外去找意外医疗险，报「没有相关险种」
+    if re.search(r"(?<!非)意外", cause) or "意外" in mk:
         return "意外"
     if "疾病" in cause or "住院" in mk:
         return "疾病"
