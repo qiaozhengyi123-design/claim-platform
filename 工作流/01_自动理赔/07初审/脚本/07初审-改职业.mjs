@@ -8,6 +8,9 @@
  * 读请求：保单层与理赔层信息对比\_请求-改职业.json  {"case_no": "...", "code": "6240103", "mode": "probe" | "apply"}
  *   probe：只读，列出找到的职业框和现在的值，不点
  *   apply：每个职业框点开 → 点「code--」开头那一项 → 点「修改」→「保存」（弹框点确定，带提交/删除的点取消）
+ * 380：同一个脚本也改「出险原因」——请求里带 "label": "出险原因"、"code": "1"（疾病）/ "2"（意外）。
+ *   用户 2026-12-23 授权：出险原因选成「自杀/自伤」就是客户选错了，平台改过来。要先点事件表那一行，这一栏才有值；
+ *   只改现在选着自杀/自伤的，别的值一律不动；有两个以上事件的不改，留给人。
  * 输出最后一行：OCC_PROBE <json> / OCC_OK / OCC_SKIP <原因> / OCC_FAIL <原因>
  */
 import { readFile } from "node:fs/promises";
@@ -19,6 +22,7 @@ let req = {};
 try { req = JSON.parse(await readFile(BASE + "/_请求-改职业.json", "utf8")); } catch { /* 没请求文件 */ }
 const WANT = String(req.case_no || "").trim();
 const CODE = String(req.code || "").trim();
+const LABEL = String(req.label || "职业").trim();
 const MODE = req.mode === "apply" ? "apply" : "probe";
 const NEVER = /提交|删除/;
 
@@ -30,7 +34,8 @@ const homeText = (u) => {
 };
 
 async function main() {
-  if (!WANT || !/^\d{5,8}$/.test(CODE)) return "OCC_FAIL 没给立案号或职业代码";
+  const isOcc = LABEL === "职业";
+  if (!WANT || !(isOcc ? /^\d{5,8}$/ : /^[12]$/).test(CODE) || !(isOcc || LABEL === "出险原因")) return "OCC_FAIL 没给立案号或代码";
   let page = null;
   for (const s of await listTaskSpaces()) {
     if (s.id === 0 || s.ownership !== "agent" || ["autopay-zlqr", "fin-bot"].includes(String(s.name || ""))) continue;
@@ -41,11 +46,26 @@ async function main() {
   }
   if (!page) return "OCC_FAIL 找不到这件的初审详细页（" + WANT + "）";
 
+  // 出险原因在事件里：点一下事件表第一行，这一栏才带出值（025）。返回有几个事件
+  const pickEvent = async () => {
+    await ready(page);
+    const n = await page.evaluate(() => {
+      const vis = (e) => e.getClientRects().length > 0;
+      const tb = [...document.querySelectorAll(".el-table")].filter(vis).find((x) => [...x.querySelectorAll(".el-table__header th")].some((h) => (h.innerText || "").includes("事件号")));
+      const rows = tb ? [...tb.querySelectorAll(".el-table__body tbody tr")] : [];
+      if (rows[0]) (rows[0].querySelector("td") || rows[0]).click();
+      return rows.length;
+    });
+    await idle(page);
+    return n;
+  };
+  const events = isOcc ? 1 : await pickEvent();
+
   // 职业框：label 是「职业」、必填的 el-form-item 里的 el-select；给它们打上 data-occ 序号
-  const scan = () => page.evaluate(() => {
+  const scan = () => page.evaluate((label) => {
     const t = (e) => ((e && (e.innerText || e.textContent)) || "").replace(/\s+/g, " ").trim();
     const vis = (e) => { const r = e.getBoundingClientRect(); return !!(e.offsetWidth || e.offsetHeight || r.width || r.height); };
-    const items = [...document.querySelectorAll(".el-form-item")].filter((f) => vis(f) && t(f.querySelector(".el-form-item__label")).replace(/[:：*\s]/g, "") === "职业");
+    const items = [...document.querySelectorAll(".el-form-item")].filter((f) => vis(f) && t(f.querySelector(".el-form-item__label")).replace(/[:：*\s]/g, "") === label);
     return items.map((f, i) => {
       const sel = f.querySelector(".el-select");
       if (sel) sel.setAttribute("data-occ", String(i));
@@ -55,14 +75,20 @@ async function main() {
         const head = [...p.children].find((c) => /信息$/.test(t(c)) && t(c).length <= 12);
         if (head) sec = t(head);
       }
-      return { i, section: sec, required: f.classList.contains("is-required"), value: input ? input.value : "", hasSelect: !!sel };
+      return { i, section: sec, required: f.classList.contains("is-required"), value: (input && input.value) || (sel && sel.__vue__ && String(sel.__vue__.selectedLabel || "")) || "", hasSelect: !!sel };
     });
-  });
-  const boxes = (await scan()).filter((b) => b.hasSelect && b.required);
-  if (MODE === "probe") return "OCC_PROBE " + JSON.stringify({ code: CODE, boxes });
-  if (!boxes.length) return "OCC_FAIL 没找到必填的职业框";
+  }, LABEL);
+  const mine = (b) => b.hasSelect && (b.required || !isOcc);
+  const boxes = (await scan()).filter(mine);
+  if (MODE === "probe") {
+    const buttons = await page.evaluate(() => [...document.querySelectorAll("button, .el-button")].filter((b) => b.getClientRects().length).map((b) => (b.innerText || "").trim() + (b.disabled ? "(灰)" : "")).filter((x) => /修改|保存|提交|新增|确定/.test(x)));
+    return "OCC_PROBE " + JSON.stringify({ label: LABEL, code: CODE, events, boxes, buttons });
+  }
+  if (!boxes.length) return "OCC_FAIL 没找到「" + LABEL + "」框";
+  if (!isOcc && events !== 1) return "OCC_SKIP 有 " + events + " 个事件，不自动改，人工看";
+  if (!isOcc && !boxes.every((b) => /自杀|自伤/.test(b.value))) return "OCC_SKIP 出险原因现在是「" + boxes.map((b) => b.value).join("、") + "」，不是自杀/自伤，不改";
   const todo = boxes.filter((b) => !String(b.value).startsWith(CODE + "--"));
-  if (!todo.length) return "OCC_SKIP 理赔层职业已经是 " + CODE;
+  if (!todo.length) return "OCC_SKIP 理赔层" + LABEL + "已经是 " + CODE;
 
   const waitIdle = () => idle(page, { max: 180000 });   // 364：同一份「等加载完」
 
@@ -83,8 +109,8 @@ async function main() {
     if (r) return "OCC_FAIL " + b.section + "：" + r;
     await page.waitForTimeout(300);
   }
-  const mid = (await scan()).filter((b) => b.hasSelect && b.required);
-  if (mid.some((b) => !String(b.value).startsWith(CODE + "--"))) return "OCC_FAIL 选完职业框的值不对：" + mid.map((b) => b.section + "=" + b.value).join("；");
+  const mid = (await scan()).filter(mine);
+  if (mid.some((b) => !String(b.value).startsWith(CODE + "--"))) return "OCC_FAIL 选完" + LABEL + "框的值不对：" + mid.map((b) => b.section + "=" + b.value).join("；");
 
   const click = (text) => page.evaluate(({ text, neverSrc }) => {
     const t = (e) => ((e && (e.innerText || e.textContent)) || "").replace(/\s+/g, " ").trim();
@@ -118,14 +144,15 @@ async function main() {
   // 259：下拉框是自己选的，保存没成功它也显示新值——刷新页面重新读，服务器真存了才算
   await page.reload({ timeout: 90000 }).catch(() => {});
   await waitIdle();
+  if (!isOcc) await pickEvent();
   let after = [];
   for (let i = 0; i < 20 && !after.length; i++) {
-    after = (await scan()).filter((b) => b.hasSelect && b.required);
+    after = (await scan()).filter(mine);
     if (!after.length) await page.waitForTimeout(1000);
   }
   const ok = after.length && after.every((b) => String(b.value).startsWith(CODE + "--"));
   const saved = /保存成功/.test(msg) || !/失败|错误|请选择/.test(msg);
-  return (ok && saved ? "OCC_OK" : "OCC_FAIL 保存后职业不对或报错") + (msg ? " 提示：" + msg.slice(0, 80) : "") + (seen.length ? " 弹框：" + seen.join(" / ") : "");
+  return (ok && saved ? "OCC_OK" : "OCC_FAIL 保存后" + LABEL + "不对或报错") + (msg ? " 提示：" + msg.slice(0, 80) : "") + (seen.length ? " 弹框：" + seen.join(" / ") : "");
 }
 
 let out = "";
