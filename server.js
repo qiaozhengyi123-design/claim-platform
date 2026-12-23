@@ -10232,7 +10232,7 @@ function monthlyDir() {
    用法 node 取数.mjs 2026-11 --out 行.json，最后一行 FETCH_OK <说明> / FETCH_FAIL <原因>；件数、金额和全月合计对不上它自己报 FAIL，不出图。 */
 const MONTHLY_FETCH = path.join(ROOT, '私有', '月报取数', '取数.mjs');
 const MONTHLY_AUTO = path.join(MONTHLY_OUT, '自动.json');
-let monthlyBusy = false;
+let monthlyBusy = false; let monthlyError = '';   // 399：取一次要近 5 分钟，网页等不了那么久 → 后台取，页面自己来问
 function lastMonth() { const d = new Date(); d.setDate(0); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`; }
 async function monthlyFetch(month) {
   if (monthlyBusy) return { ok: false, error: '正在取数，等它跑完' };
@@ -11748,10 +11748,13 @@ const server = http.createServer(async (req, res) => {
     if (pathname === '/api/monthly/fetch' && req.method === 'POST') {
       const month = String((await readBody(req)).month || lastMonth());
       if (!/^20\d\d-(0[1-9]|1[0-2])$/.test(month)) return sendJson(res, 400, { ok: false, error: '月份写成 2026-11 这样' });
-      const r = await monthlyFetch(month);
-      return sendJson(res, r.ok ? 200 : 400, r);
+      if (!monthlyBusy) {
+        monthlyError = '';
+        monthlyFetch(month).then((r) => { monthlyError = r.ok ? '' : r.error; }).catch((e) => { monthlyError = e.message; });
+      }
+      return sendJson(res, 200, { ok: true, busy: monthlyBusy });
     }
-    if (pathname === '/api/monthly/last' && req.method === 'GET') return sendJson(res, 200, { ok: true, last: monthlyLatest(), month: lastMonth() });
+    if (pathname === '/api/monthly/last' && req.method === 'GET') return sendJson(res, 200, { ok: true, busy: monthlyBusy, fetchError: monthlyError, last: monthlyLatest(), month: lastMonth() });
     if (pathname === '/api/monthly/file' && req.method === 'GET') {
       const d = String(url.searchParams.get('d') || ''); const f = path.basename(String(url.searchParams.get('f') || ''));
       const file = path.join(MONTHLY_OUT, d, f);

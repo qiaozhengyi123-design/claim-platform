@@ -1359,7 +1359,7 @@
         <div><h2>${escapeHtml(wf.name)}</h2><p>${escapeHtml(wf.desc || '')}</p></div>
       </header>
       <div class="wf-actions"><button class="button primary" id="mrFetch">自动取上个月</button><label class="button" style="cursor:pointer">选结案清单 Excel<input type="file" id="mrFile" accept=".xlsx,.xls" hidden></label>
-        <span class="wf-hint">自动取要 2～3 分钟；自己丢 Excel 的，表里要有：立案号、赔款总金额、理赔业务结案时间、疾病名称</span></div>
+        <span class="wf-hint">自动取要 5 分钟左右；自己丢 Excel 的，表里要有：立案号、赔款总金额、理赔业务结案时间、疾病名称</span></div>
       <div id="mrOut"><div class="desk-empty">${icon('layers', 22, 1.5)}<span>每月 2 号起自动做上个月的，做好了飞书告诉你</span></div></div>`;
     $('.wf-head', box).onclick = closeDeskResults;
     const out = $('#mrOut');
@@ -1380,13 +1380,21 @@
           </div></div>`;
       $('#mrCopy').onclick = async () => { try { await navigator.clipboard.writeText(r.text); } catch (e) { $('#mrText').select(); document.execCommand('copy'); } toast('文案已复制'); };
     };
-    api('/api/monthly/last').then((d) => { if (d.last && $('#mrOut') === out && !$('#mrFetch').disabled) show(d.last); }).catch(() => {});
+    const poll = async () => {   // 在取就每 5 秒问一次，取完了显示；离开这个页面就停
+      while ($('#mrOut') === out) {
+        const d = await api('/api/monthly/last');
+        const btn = $('#mrFetch');
+        btn.disabled = d.busy;
+        if (!d.busy) { if (d.fetchError) out.innerHTML = `<div class="desk-empty">${escapeHtml(d.fetchError)}</div>`; else if (d.last) show(d.last); return; }
+        out.innerHTML = '<div class="desk-empty">正在取上个月的结案明细，5 分钟左右，可以先去忙别的…</div>';
+        await new Promise((ok) => setTimeout(ok, 5000));
+      }
+    };
+    const fail = (e) => { out.innerHTML = `<div class="desk-empty">${escapeHtml(e.message)}</div>`; };
+    poll().catch(() => {});
     $('#mrFetch').onclick = async () => {
-      const btn = $('#mrFetch');
-      btn.disabled = true;
-      out.innerHTML = '<div class="desk-empty">正在取上个月的结案明细，2～3 分钟…</div>';
-      try { show(await api('/api/monthly/fetch', { method: 'POST', body: '{}' })); } catch (e) { out.innerHTML = `<div class="desk-empty">${escapeHtml(e.message)}</div>`; }
-      btn.disabled = false;
+      $('#mrFetch').disabled = true;
+      try { await api('/api/monthly/fetch', { method: 'POST', body: '{}' }); await poll(); } catch (e) { fail(e); $('#mrFetch').disabled = false; }
     };
     $('#mrFile').onchange = async (event) => {
       const file = event.target.files[0];
