@@ -40,6 +40,7 @@ async function readRiderPages(pg) {
       headers: [...tb.querySelectorAll(".el-table__header th")].map(t).filter(Boolean),
       rows: [...tb.querySelectorAll(".el-table__body tbody tr")].map((tr) => [...tr.querySelectorAll("td")].map(t)),
       total: m ? Number(m[1]) : null,
+      page: pager ? Number(t(pager.querySelector(".el-pager li.active,.el-pager li.is-active") || {})) || null : null,
     };
   };
   const nextFn = () => {
@@ -55,7 +56,8 @@ async function readRiderPages(pg) {
     b.click();
     return true;
   };
-  let headers = null, total = null;
+  let headers = null, total = null, stuck = "";
+  const pages = [];   // 377：每页读到几行，记进诊断
   const all = [];
   const seen = new Set();
   for (let p = 0; p < 20; p++) {
@@ -63,6 +65,7 @@ async function readRiderPages(pg) {
     if (!d) break;
     headers = d.headers;
     if (d.total != null) total = d.total;
+    pages.push((d.page || p + 1) + "页" + d.rows.length + "行");
     for (const row of d.rows) {
       const key = row.join("|");
       if (!seen.has(key)) { seen.add(key); all.push(row); }
@@ -71,13 +74,17 @@ async function readRiderPages(pg) {
     await ready(pg);
     if (!(await pg.evaluate(nextFn))) break;
     await waitIdle(pg);
-    for (let w = 0; w < 10; w++) {   // 等表换页（第一行变了）；363：先等转圈停，原来 3 秒就读、慢的时候整页漏掉
-      const d2 = await pg.evaluate(pickFn);
-      if (d2 && d2.rows.length && (d2.rows[0] || []).join("|") !== first) break;
-      await pg.waitForTimeout(300);
+    // 等表换页（第一行变了、页码也变了）。377：原来 3 秒没换就照读旧页、再点一次下一页 → 中间整页丢了
+    //（0849：22 条 3 页，有效的那条在第 3 页）。现在最多等 30 秒，还没换就停手、不再点，交给外面重开
+    let moved = false;
+    for (let w = 0; w < 60 && !moved; w++) {
+      const d2 = await pg.evaluate(pickFn).catch(() => null);
+      moved = !!(d2 && d2.rows.length && d2.rows[0].join("|") !== first && (d2.page == null || d2.page !== d.page));
+      if (!moved) await pg.waitForTimeout(500);
     }
+    if (!moved) { stuck = "点了下一页 30 秒没换页（停在第 " + (d.page || p + 1) + " 页）"; break; }
   }
-  return { headers: headers || [], rows: all, total };
+  return { headers: headers || [], rows: all, total, 各页: pages.join(" "), 翻页卡住: stuck };
 }
 const FORM_FN = () => {  const t = (e) => ((e.innerText || e.textContent || "") + "").replace(/\s+/g, " ").trim();
   const vis = (e) => { const r = e.getBoundingClientRect(); return !!(e.offsetWidth || e.offsetHeight || r.width || r.height); };
@@ -346,7 +353,7 @@ if (polPage) {
       if (!budgetLeft()) break;
     }
     if (!pd) { missing.push("保单 " + v.no.slice(-4) + " 打不开"); continue; }
-    (diagPol.险种表等待 = diagPol.险种表等待 || []).push({ 保单: v.no.slice(-4), 重开: Math.min(tries, 1), 读到: riderTable.rows.length, 共: riderTable.total, ...w });
+    (diagPol.险种表等待 = diagPol.险种表等待 || []).push({ 保单: v.no.slice(-4), 重开: Math.min(tries, 1), 读到: riderTable.rows.length, 共: riderTable.total, 各页: riderTable.各页, 翻页卡住: riderTable.翻页卡住, ...w });
     log("险种表 " + v.no.slice(-4) + " " + JSON.stringify(diagPol.险种表等待.at(-1)));
     if (!riderTable.rows.length) {
       missing.push("保单 " + v.no.slice(-4) + (w.还在加载 ? " 险种表一直在加载（最后一次等了 " : " 险种明细表为空（页面没在加载，等了 ") + Math.round(w.毫秒 / 1000) + " 秒，重开过 " + Math.min(tries, 1) + " 次）");
@@ -354,7 +361,7 @@ if (polPage) {
       continue;
     }
     if (riderTable.total != null && riderTable.rows.length < riderTable.total) {
-      missing.push("保单 " + v.no.slice(-4) + " 险种表共 " + riderTable.total + " 条、只读到 " + riderTable.rows.length + " 条");   // 298
+      missing.push("保单 " + v.no.slice(-4) + " 险种表共 " + riderTable.total + " 条、只读到 " + riderTable.rows.length + " 条" + (riderTable.翻页卡住 ? "，" + riderTable.翻页卡住 : ""));   // 298
     }
     const gi = (n) => riderTable.headers.findIndex((x) => x.includes(n));
     const iN = gi("险种名称"), iS = gi("险种状态"), iA = gi("生效日期"), iE = gi("保险止期"), iC = gi("险种编码"), iAm = gi("保额");

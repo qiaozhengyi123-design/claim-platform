@@ -545,26 +545,25 @@ try {
                     if ($jv -ne $RuleVer) { $rejudge += $no }
                 }
             }
-            # 363：险种没采全的（一直在加载/明细表为空/打不开/没读全）自动补采：不重新认图，没有新案的轮次才做、一轮 1 件、隔 30 分钟、最多 3 次
-            if (-not $targets.Count) {
-                foreach ($c in $lst.cases) {
-                    $no = [string]$c.case_no
-                    if (-not $no -or $skip -contains $no) { continue }
-                    $dir = Join-Path $Base ('原始\案件-' + $no)
-                    $xf = LatestFile $dir 'Ego-07-补采2-*.json'
-                    if (-not $xf -or (Test-Path -LiteralPath (Join-Path $dir '跳过.json'))) { continue }
-                    $miss = ''
-                    try { $miss = @((Get-Content -LiteralPath $xf -Raw -Encoding UTF8 | ConvertFrom-Json).missing) -join '；' } catch {}
-                    if ($miss -notmatch '险种表|险种明细|保单 \S+ 打不开') { continue }
-                    $mk = Join-Path $dir '险种补采.json'
-                    $n = 0; $at = [datetime]::MinValue
-                    try { $m = Get-Content -LiteralPath $mk -Raw -Encoding UTF8 | ConvertFrom-Json; $n = [int]$m.n; $at = [datetime]$m.at } catch {}
-                    if ($n -ge 3 -or ((Get-Date) - $at).TotalMinutes -lt 30) { continue }
-                    [IO.File]::WriteAllText($mk, (@{ n = $n + 1; at = (Get-Date).ToString('s'); why = $miss } | ConvertTo-Json), (New-Object System.Text.UTF8Encoding($false)))
-                    Say ('险种没采全，补采 ' + $no.Substring([Math]::Max(0, $no.Length - 4)) + '（第 ' + ($n + 1) + ' 次，不重新认图）：' + $miss)
-                    $targets += $no; $refetch = $no
-                    break
-                }
+            # 363：险种没采全的（一直在加载/明细表为空/打不开/没读全）自动补采：不重新认图、一轮 1 件、隔 10 分钟、最多 3 次
+            # 377：原来「没有新案的轮次才做」，白天一直来新案就一直轮不上（0849）——补一件只要 50 秒，有新案也先补
+            foreach ($c in $lst.cases) {
+                $no = [string]$c.case_no
+                if (-not $no -or $skip -contains $no -or $targets -contains $no) { continue }
+                $dir = Join-Path $Base ('原始\案件-' + $no)
+                $xf = LatestFile $dir 'Ego-07-补采2-*.json'
+                if (-not $xf -or (Test-Path -LiteralPath (Join-Path $dir '跳过.json'))) { continue }
+                $miss = ''
+                try { $miss = @((Get-Content -LiteralPath $xf -Raw -Encoding UTF8 | ConvertFrom-Json).missing) -join '；' } catch {}
+                if ($miss -notmatch '险种表|险种明细|保单 \S+ 打不开') { continue }
+                $mk = Join-Path $dir '险种补采.json'
+                $n = 0; $at = [datetime]::MinValue
+                try { $m = Get-Content -LiteralPath $mk -Raw -Encoding UTF8 | ConvertFrom-Json; $n = [int]$m.n; $at = [datetime]$m.at } catch {}
+                if ($n -ge 3 -or ((Get-Date) - $at).TotalMinutes -lt 10) { continue }
+                [IO.File]::WriteAllText($mk, (@{ n = $n + 1; at = (Get-Date).ToString('s'); why = $miss } | ConvertTo-Json), (New-Object System.Text.UTF8Encoding($false)))
+                Say ('险种没采全，补采 ' + $no.Substring([Math]::Max(0, $no.Length - 4)) + '（第 ' + ($n + 1) + ' 次，不重新认图）：' + $miss)
+                $targets = @($no) + @($targets); $refetch = $no
+                break
             }
             if ($stale.Count) {
                 Say ('老版本认图、还在待办的 ' + $stale.Count + ' 件排在后面重跑')
