@@ -1,0 +1,24 @@
+{
+  "任务号": "392",
+  "下发方": "主脑",
+  "执行方": "DSH",
+  "约束（先看，必须照做）": [
+    "【不许空等】5 分钟以内做完、写反馈、提交、收工",
+    "只看版本，不装、不升级、不卸载任何包",
+    "不认图、不进内网、不重判"
+  ],
+  "背景": "用户 12-23 14:22 问：主脑那边和公司电脑认图是不是同一版本、结果是不是一样。主脑已在自己这边拿同一批图重认比对，需要公司电脑的版本。",
+  "步骤": [
+    {
+      "编号": "T1",
+      "做什么": "报版本",
+      "做法": "用值守真正认图的那个 python（C:\\Users\\qzy\\Tools\\rapidocr\\Scripts\\python.exe，以 07初审-一键.ps1 实际用的为准）：python 版本；pip list 里 rapidocr、rapidocr-onnxruntime、onnxruntime、opencv-python（及 contrib/headless）、numpy、pillow、pyclipper、shapely 的版本。"
+    },
+    {
+      "编号": "T2",
+      "做什么": "报模型文件",
+      "做法": "rapidocr 包目录下所有 .onnx（含子目录 models）：文件名、大小、md5。运行目录里的 认图版本 现在是多少。CPU 型号一行。环境变量 CLAIM_OCR_MODEL 有没有设。"
+    }
+  ],
+  "反馈到": "与Claude/反馈单/392-认字版本.json"
+}
