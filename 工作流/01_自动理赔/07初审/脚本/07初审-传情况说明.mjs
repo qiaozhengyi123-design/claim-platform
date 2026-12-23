@@ -12,6 +12,7 @@
  *
  * 读请求：保单层与理赔层信息对比\_请求-传情况说明.json
  *   {"case_no": "完整立案号", "file": "情况说明 jpg 的完整路径", "mode": "probe" | "prepare" | "full"}
+ *   373：可加 "busstype": "LP…", "subtype": "CA…"（两个都给才用），补传别的单证
  *   probe：只拿 key、换配置，不往服务器发任何上传消息
  *   prepare：再发 UploadPrepared（只预约，不传图不登记）
  *   full：UploadPrepared → UploadFiles → UploadIndex，哪步 code<0 就停
@@ -27,7 +28,8 @@ let req = {};
 try { req = JSON.parse(await readFile(BASE + "/_请求-传情况说明.json", "utf8")); } catch { /* 没请求 */ }
 const WANT = String(req.case_no || "").trim();
 const MODE = ["prepare", "full"].includes(req.mode) ? req.mode : "probe";   // 219：matrix 试探已完成使命，去掉
-const DOC = { busstype: "LP2", subtype: "CA00206" };   // LP2-理赔业务-补充资料；CA00206-补充资料-能证明事故性质的其他材料（用户 12-11 教的）
+// 373：请求里可以指定单证类型（补传误删的发票，要放回它原来那一类）；不给就是情况说明的默认类
+const DOC = /^LP\d+$/.test(req.busstype || "") && /^CA\d+$/.test(req.subtype || "") ? { busstype: req.busstype, subtype: req.subtype } : { busstype: "LP2", subtype: "CA00206" };   // LP2-理赔业务-补充资料；CA00206-补充资料-能证明事故性质的其他材料（用户 12-11 教的）
 const esc = (s) => String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 
 async function main() {
