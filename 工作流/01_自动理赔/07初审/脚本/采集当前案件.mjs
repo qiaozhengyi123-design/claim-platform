@@ -289,7 +289,16 @@ if (polPage) {
   const valid = [];
   // 346：现在「失效/中止/满期」的保单也打开收险种（用户批 0827：保单现在失效了，但出险那时是有效的；原来只开「有效」的，
   // 4 张保单只收了 1 张，住院医疗那张没收到 → R5 待核）。退保/终止的不收。有效的排前面（业务员从第一张取）
-  table.rows.forEach((r, i) => { const st = String(r[si] || ""); if (/有效|失效|中止|满期/.test(st)) valid.push({ i, no: r[ni], live: st.includes("有效") }); });
+  // 389：这张表里也有出险人「给别人投保」的保单——只认被保人是出险人本人的（用户 12-23：0831 把别人的「中药剂师」当成被保人职业，险种也混进了别人保单上的）。
+  // 按客户号认，客户号不一样但姓名一样的也算（同一个人有两个客户号，0851/0853）
+  const custId = String(cust["客户号"] || "").trim();
+  const self = (cell) => { const [nm, id] = String(cell || "").split(/[-－]/).map((x) => x.trim()); return !nm && !id ? null : (!!custId && id === custId) || (!!claimant && nm === claimant); };
+  table.rows.forEach((r, i) => { const st = String(r[si] || ""); if (/有效|失效|中止|满期/.test(st)) valid.push({ i, no: r[ni], live: st.includes("有效"), mine: self(r[bi]) }); });
+  const others = valid.filter((v) => v.mine === false);
+  const noneMine = valid.length > 0 && others.length === valid.length;   // 全是给别人投的：只拿来取业务员，不收险种和职业
+  if (others.length && !noneMine) valid.splice(0, valid.length, ...valid.filter((v) => v.mine !== false));
+  if (others.length) log("被保人不是出险人的保单 " + others.map((v) => String(v.no).slice(-4)).join("、") + (noneMine ? "（没有一张被保人是出险人）" : "，不收"));
+  if (noneMine) missing.push("出险人名下的有效保单，被保人都不是他本人");
   log("有效保单=" + valid.filter((v) => v.live).length + " 失效/中止/满期保单=" + valid.filter((v) => !v.live).length);
   diagPol.有效保单数 = valid.filter((v) => v.live).length;
 
@@ -383,7 +392,7 @@ if (polPage) {
       log("可选责任 " + v.no.slice(-4) + " " + JSON.stringify(opts));
       if (!st.rows.length) missing.push("保单 " + v.no.slice(-4) + " 可选责任没读到（保单下险种状态信息是空的）");
     }
-    rs.forEach((r) => allRiders.push(r));
+    if (!noneMine) rs.forEach((r) => allRiders.push(r));
     log("riders " + v.no.slice(-4) + "=" + rs.length);
     const hasMedical = rs.some((r) => r.status.includes("有效") && /医疗|住院|费用补偿/.test(r.rider_name));
     // 272：原来找到第一张有医疗险的保单就停，别的有效保单的险种没收进来（DSH 267：0727 只收了一张、用户点名的那张不在 → R5 漏看）
@@ -407,13 +416,13 @@ if (polPage) {
         rs.forEach((r) => { r.period = r.start + " 至 " + r.end; });
       }
       chosen = orderedValid[0]; chosenPage = pd; chosenRiders = rs.length ? rs : (chosenRiders || []);
-      if (rs.length) rs.forEach((r) => allRiders.push(r));
+      if (rs.length && !noneMine) rs.forEach((r) => allRiders.push(r));
     }
   }
   diagPol.选中保单页打开 = !!chosenPage;
   if (chosenPage) {
     policyNo = chosen.no;
-    riders = allRiders.length ? allRiders : (chosenRiders || []);
+    riders = noneMine ? [] : allRiders.length ? allRiders : (chosenRiders || []);
     // 合同及续期交费信息 -> 业务员/渠道
     await ready(chosenPage);
     diagPol.续期页签找到 = await chosenPage.evaluate(() => {
@@ -488,8 +497,8 @@ if (polPage) {
       insured = pick(fitems.slice(starts[1], end2));
       const cn = fitems.find((x) => x.label === "客户号码" && x.values[0]);
       if (!holder.客户号码 && cn) holder.客户号码 = cn.values[0];
-      if (table && !holder.客户号码) holder.客户号码 = (String(table.rows[chosen.i]?.[hi] || "").match(/-(0\d{9})$/) || [])[1] || "";
-      const insNo = table ? (String(table.rows[chosen.i]?.[bi] || "").match(/-(0\d{9})$/) || [])[1] || "" : "";
+      if (table && !holder.客户号码) holder.客户号码 = (String(table.rows[chosen.i]?.[hi] || "").match(/-(\d{10})$/) || [])[1] || "";
+      const insNo = table ? (String(table.rows[chosen.i]?.[bi] || "").match(/-(\d{10})$/) || [])[1] || "" : "";
       if (insNo) insured.客户号码 = insNo;
     }
     // 保全信息 tab -> IO 记录

@@ -1734,6 +1734,9 @@ def compare(payload):
         snap = re.match(r"(\d+)-+(.+?)(?:\([^()]*\))?$", _cmp_text(insured_policy.get("职业快照")))
         if snap:
             insured_policy = dict(insured_policy, 职业代码=snap.group(1), 职业名称=snap.group(2))
+        # 389：采到的保单被保人不是出险人（0831：出险人是投保人，拿了别人的「中药剂师」）→ 不比、更不能去内网改
+        someone, sufferer = _cmp_text(insured_policy.get("姓名")), _cmp_text(customer_view.get("客户姓名"))
+        wrong_person = bool(someone and sufferer and someone != sufferer)
         claim_insured = policy_occ.get("理赔层职业") or {}
         claim_insured_code = _cmp_text(inputs.get("occupation_code"))
         claim_insured_name = _cmp_text(claim_insured.get("名称")) if isinstance(claim_insured, dict) else ""
@@ -1848,6 +1851,8 @@ def compare(payload):
         elif occ_age is not None and (("学龄前" in occ_names and occ_age >= 7) or ("学生" in occ_names and occ_age < 6)):
             detail += "（提醒：被保人 %d 岁，职业写的是「%s」，可能保单职业没随年龄更新）" % (
                 occ_age, "学龄前儿童" if "学龄前" in occ_names else "学生")
+        if wrong_person:
+            status, detail, fix = "待核", "采到的保单被保人不是出险人本人，职业没法比，要重新采集（只看他做被保人的保单）", []
         add("C-职业-1", "案件", "保单职业与理赔层职业一致性", status, detail)
         rules[-1].update({
             "被保人一致": insured_same,
