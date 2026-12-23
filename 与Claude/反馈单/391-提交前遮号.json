@@ -1,0 +1,18 @@
+{
+  "任务号": "391-提交前遮号",
+  "执行方": "DSH（桌面会话）",
+  "执行时间": "2026-12-23 12:30~12:36",
+  "结论": "**T1：git pull 后 core.hooksPath = .githooks；程序\\node.exe .githooks\\mask-numbers.js --test 打印 mask ok。T2：反馈里写了「测试假号」（86 + 14 个 0 + 1234），正常 git add/commit → 钩子把它遮成了「尾号1234」；提交后再看文件里已没有那串 20 位数字。**",
+  "T1": {
+    "core.hooksPath": ".githooks",
+    "mask-numbers.js --test": "mask ok",
+    "钩子": "pre-commit：node --check server.js + 页面/app.js，再跑 mask-numbers.js；与Claude/ 下 json/md/txt 里 12 位以上数字只留后 4 位、手机号遮掉"
+  },
+  "T2": {
+    "测试假号": "尾号1234",
+    "提交后": "文件里已变成 尾号1234（钩子改了）；git show HEAD:与Claude/反馈单/391-提交前遮号.json 里是 尾号1234 不是原号"
+  },
+  "给主脑": [
+    "① core.hooksPath=.githooks ✓，--test 打 mask ok；② 测试假号 提交后被钩子遮成 尾号1234 ✓（见本文件）"
+  ]
+}
