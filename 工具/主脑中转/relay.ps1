@@ -57,7 +57,7 @@ try {
         if ($s.seen -eq $head) { return }
         if ($s.retryAt -and (Get-Date) -lt [datetime]$s.retryAt) { return }
         $names = G -c core.quotepath=false log --author='Local Agent' --name-only --pretty=format: ($s.seen + '..' + $head)
-        $hits = @($names -split "`r?`n" | ForEach-Object { $_.Trim() } | Where-Object { $_ -match '^与Claude/(反馈单/|问题-)' } | Sort-Object -Unique)
+        $hits = @($names -split "`r?`n" | ForEach-Object { $_.Trim() } | Where-Object { $_ -match '^与Claude/(反馈单/(?!夜跑-)|问题-)' } | Sort-Object -Unique)
         if (-not $hits.Count) { @{ seen = $head; firedAt = [string]$s.firedAt } | ConvertTo-Json | Set-Content $st -Encoding UTF8; return }
         if ($s.firedAt -and ((Get-Date) - [datetime]$s.firedAt).TotalSeconds -lt 50) { return }   # 刚叫过（同一分钟里别叫两次）
         $o = Wake-Zhunao ('看下git有没有反馈（relay 自动发：DSH 新反馈 ' + (($hits | ForEach-Object { Split-Path $_ -Leaf }) -join '、') + '）')
@@ -81,6 +81,8 @@ try {
             } elseif ($fl.Count -ge 2 -and $fl[0] -match '^https://github\.com/[\w\-]+/[\w\-\.]+$' -and $fl[1] -match '^[\w\-]+$') {
                 $d = Join-Path 'C:\Users\Administrator\Desktop' $fl[1]
                 if (Test-Path (Join-Path $d '.git')) { $o = (& $git -C $d pull -q 2>&1 | Out-String).Trim() } else { $o = (& $git clone -q $fl[0] $d 2>&1 | Out-String).Trim() }
+                # 365：设备桥单个文件上限 400MB，拉下来的包太大就拆成 200MB 一个
+                if (Get-ChildItem -LiteralPath (Join-Path $d '.git\objects\pack') -Filter '*.pack' | Where-Object { $_.Length -gt 350MB }) { $null = (& $git -C $d repack -a -d -q --max-pack-size=200m 2>&1 | Out-String) }
                 $h = (& $git -C $d rev-parse --short HEAD 2>&1 | Out-String).Trim()
                 Set-Content $fs ('code=' + $LASTEXITCODE + ' head=' + $h + ' at=' + (Get-Date -Format s) + ' ' + $o) -Encoding UTF8
             } else { Set-Content $fs ('BAD fetch.txt ' + (Get-Date -Format s)) -Encoding UTF8 }
