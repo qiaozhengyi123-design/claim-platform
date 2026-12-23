@@ -16,3 +16,11 @@ for (const f of git("diff", "--cached", "--name-only", "--diff-filter=ACMR", "-z
   const p = path.join(root, f), s = fs.readFileSync(p, "utf8"), t = mask(s);
   if (t !== s) { fs.writeFileSync(p, t); git("-C", root, "add", "--", f); console.log("pre-commit: 长号码已遮 " + f); }
 }
+// 394：私有\禁推词.txt（一行一个：工号、内部系统地址……只在本机）里的词，出现在要提交的任何文本里就不让提交
+const words = path.join(root, "私有", "禁推词.txt");
+if (fs.existsSync(words)) {
+  const ban = fs.readFileSync(words, "utf8").replace(/^\uFEFF/, "").split(/\r?\n/).map((x) => x.trim()).filter((x) => x.length > 5);
+  const bad = git("diff", "--cached", "--name-only", "--diff-filter=ACMR", "-z").split("\0")
+    .filter((f) => /\.(json|md|txt|m?js|py|ps1|html|css|vbs|bat|cmd)$/i.test(f) && ban.some((w) => git("show", ":" + f).includes(w)));
+  if (bad.length) { console.error("pre-commit: 含禁推词（工号/内部地址），公开仓库不能放，改掉或挪到 私有\\ 再提交：" + bad.join("、")); process.exit(1); }
+}
