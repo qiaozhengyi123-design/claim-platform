@@ -10323,12 +10323,18 @@ async function monthlyRange(from, to, org) {
       if (!d || d.till < need) {
         if (!fs.existsSync(MONTHLY_FETCH)) return { ok: false, error: `没有 ${m} 的明细，这台电脑上也没有取数脚本` };
         monthlyNote = `${m} 的明细${d ? `只有到 ${d.till} 的` : '还没取过'}，正在补取，一个月 5 分钟左右，可以先去忙别的…`;
-        const line = await new Promise((resolve) => {
-          require('child_process').execFile(process.execPath, [MONTHLY_FETCH, m, '--out', path.join(dir, `补取-${m}.json`), ...(need < monthEnd(m) ? ['--to', need] : [])], { windowsHide: true, timeout: 20 * 60000, maxBuffer: 50 * 1048576 }, (error, out, err) =>
-            resolve(String(out || '').split(/\r?\n/).reverse().find((l) => /^FETCH_(OK|FAIL)/.test(l)) || 'FETCH_FAIL ' + String(err || (error && error.message) || '没出结果').trim().slice(-200)));
-        });
-        d = monthlySaved(m); fetched++;
-        if (!line.startsWith('FETCH_OK') || !d || d.till < need) return { ok: false, error: `${m} 的明细没补取成：${line.replace(/^FETCH_\w+\s*/, '')}。智数云时不时拒答，过会儿再点一次` };
+        // 424：智数云时不时拒答（422 实测第 1 次被拒、第 2 次就成）→ 自己接着试，最多 3 次，不用人再点
+        let line = '';
+        for (let i = 0; i < 3 && !(line.startsWith('FETCH_OK') && d && d.till >= need); i++) {
+          if (i) monthlyNote = `${m} 的明细第 ${i} 次被智数云拒了，正在试第 ${i + 1} 次（最多 3 次），可以先去忙别的…`;
+          line = await new Promise((resolve) => {
+            require('child_process').execFile(process.execPath, [MONTHLY_FETCH, m, '--out', path.join(dir, `补取-${m}.json`), ...(need < monthEnd(m) ? ['--to', need] : [])], { windowsHide: true, timeout: 20 * 60000, maxBuffer: 50 * 1048576 }, (error, out, err) =>
+              resolve(String(out || '').split(/\r?\n/).reverse().find((l) => /^FETCH_(OK|FAIL)/.test(l)) || 'FETCH_FAIL ' + String(err || (error && error.message) || '没出结果').trim().slice(-200)));
+          });
+          d = monthlySaved(m);
+        }
+        fetched++;
+        if (!line.startsWith('FETCH_OK') || !d || d.till < need) return { ok: false, error: `${m} 的明细没补取成：${line.replace(/^FETCH_\w+\s*/, '')}。试了 3 次，过会儿再点一次` };
       }
       if (d.n && d.n !== d.rows.length) return { ok: false, error: `${m} 存的明细 ${d.rows.length} 行，和记的 ${d.n} 件对不上，先别用` };
       // 同一立案号换月重新结案的，只留日期晚的那条
