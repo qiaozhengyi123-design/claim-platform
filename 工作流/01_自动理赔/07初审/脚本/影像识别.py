@@ -326,9 +326,7 @@ def invoice_reread(data, rec, turned=None, read=None):
     try:
         if read is None:
             eng = big_engine()
-            if eng is None:
-                return rec
-            read = 单据规则.invoice_fields("\n".join(ocr_layout(eng, data, 1600, rotate=turned)[0]))
+            read = 单据规则.invoice_fields("\n".join(ocr_layout(eng, data, 1600, rotate=turned)[0])) if eng else {}
         got = 单据规则.fill_payment(dict(read, 类型="发票"))
         sets = [sorted({v for v in (r0.get(k), got.get(k)) if v is not None}) for k in keys]
         ok = [(t, a, b, c) for t in sets[0] for a in sets[1] for b in sets[2] for c in sets[3] if abs(t - a - b - c) < 0.011]
@@ -342,8 +340,16 @@ def invoice_reread(data, rec, turned=None, read=None):
             r0["金额对账"] = "大一号的模型重读，对得上账"
             r0.pop("金额自检", None)
             r0.pop("统筹推算", None)
-        elif r0.get("金额合计") and None not in pay and not (r0.get("有其他报销") or got.get("有其他报销")):
+        elif r0.get("有其他报销") or got.get("有其他报销"):
+            pass
+        elif r0.get("金额合计") and None not in pay:
             r0["金额自检"] = "统筹+个人账户+现金不等于合计，换大一号的模型重读也对不上，人工看"
+        # 420：用户 12-24「我们不怕慢，怕的是错」——没读全的也不许悄悄过（老发票剩下的错全是这种：0811 合计没读到、现金两遍差一位，以前一声不吭）
+        elif None not in pay and pay == [got.get(k) for k in keys[1:]]:
+            r0.update({"金额合计": round(sum(pay), 2), "金额对账": "合计没读到，另外三项两遍读得一样，按加起来算"})
+        elif not (r0.get("金额合计") and pay[0] is None and r0.get("统筹推算") is not None and None not in pay[1:]
+                  and [r0["金额合计"], *pay[1:]] == [got.get(k) for k in ("金额合计", *keys[2:])]):
+            r0["金额自检"] = "%s没读出来，换大一号的模型重读也凑不上，人工看" % "、".join(k for k in keys if r0.get(k) is None)
     except Exception:
         pass
     return rec
@@ -1745,6 +1751,13 @@ def selftest():
                 ({"金额合计": 100.0, "现金支付": 48.0}, {"现金支付": 40.0}), ({"金额合计": 180.0, "现金支付": 40.0}, {"现金支付": 40.0}), ({"金额合计": 150.0, "现金支付": 48.0}, {"现金支付": 47.0}),
                 ({"金额合计": 150.0, "现金支付": 40.0, "有其他报销": True}, {"现金支付": 40.0, "金额合计": 150.0}), ({"金额合计": 180.0, "现金支付": 40.0}, {"现金支付": 40.0, "金额合计": 180.0}), ({"金额合计": 100.0, "现金支付": 40.0}, {"金额合计": 107.0, "现金支付": 47.0})))]
          == [[100.0, 40.0, False], [100.0, 40.0, False], [150.0, 48.0, True], [150.0, 40.0, False], [180.0, 40.0, True], [100.0, 40.0, False]]),
+        ("420 没读全的：三项两遍一样 → 合计按加起来算；两遍不一样、缺项 → 记自检；统筹是推算的、两遍一样 → 不记", [[r.get("金额合计"), bool(r.get("金额自检"))] for r in (
+            invoice_reread(b"", {"识别": dict({"类型": "发票"}, **a)}, read=b)["识别"] for a, b in (
+                ({"统筹支付": 60.0, "个人账户支付": 0.0, "现金支付": 40.0}, {"统筹支付": 60.0, "个人账户支付": 0.0, "现金支付": 40.0}),
+                ({"统筹支付": 60.0, "个人账户支付": 0.0, "现金支付": 48.0}, {"统筹支付": 60.0, "个人账户支付": 0.0, "现金支付": 40.0}),
+                ({"金额合计": 97.0, "现金支付": 3.0, "统筹推算": 0.0}, {"金额合计": 97.0, "现金支付": 3.0}),
+                ({"金额合计": 100.0, "现金支付": 40.0, "个人账户支付": 0.0, "统筹推算": 60.0}, {"金额合计": 100.0, "现金支付": 40.0, "个人账户支付": 0.0})))]
+         == [[100.0, False], [None, True], [97.0, True], [100.0, False]]),
         ("414 三项都是 0 的票（扫码付）不算对不上账", "金额自检" not in invoice_reread(b"", {"识别": {"类型": "发票", "金额合计": 106.0, "统筹支付": 0.0, "个人账户支付": 0.0, "现金支付": 0.0}}, read={})["识别"]),
         ("415 合计行先印数量再印金额 → 取金额；小计还取最近的", [row_amounts([("合计", 10, 40, 880, 900), ("19", 100, 120, 881, 899), ("795.57", 200, 260, 881, 899), ("7,986.08", 400, 480, 881, 899)], r"合\s*计", b) for b in (True, False)] == [[7986.08], [19.0]]),
         ("412 「户别」拆成两行、姓名和标签之间隔着住址，也读得出户主；登记卡上没有户主", [hukou_head_name(chr(10).join(x)) for x in (["户", "户", "别", "户主姓名", "某省某县某镇某某村1号", "张某某"], ["常住人口登记卡", "姓名", "张某某", "户主或与户主关系", "子"])] == ["张某某", ""]),

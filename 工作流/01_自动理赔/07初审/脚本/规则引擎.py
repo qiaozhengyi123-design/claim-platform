@@ -615,6 +615,15 @@ def _occ_parts(text):
     return raw, ""
 
 
+def _odd_gap(inv):
+    """420：金额对不上账的票，自付最多还可能多多少（整张算自付）。住院票合计没读到 → 说不准，按很大算。"""
+    cash, acct, pool = (_invoice_amount(inv.get(k)) or 0 for k in ("现金支付", "个人账户支付", "统筹支付"))
+    face = _invoice_amount(inv.get("金额合计")) or 0
+    if not face:
+        return 99999.0 if inv.get("住院") else 0.0
+    return max(face, cash + acct + pool) - cash - acct
+
+
 def analyze_invoices(records):
     """按发票号码去重，算真实自费（现金+个人账户）与案件类型。
 
@@ -718,6 +727,7 @@ def analyze_invoices(records):
         "无票号计入张数": numberless_used,
         "真实自费": total,
         "对不上账": [_cmp_text(x.get("来源图片")).replace(".jpg", "") or "发票" for x in records if isinstance(x, dict) and x.get("金额自检")],   # 414
+        "对不上账最多差": sum(_odd_gap(x) for x in records if isinstance(x, dict) and x.get("金额自检")),   # 420
         "没读到金额": blank,
         "自付没读全": short if fare_basis == "现金+个人账户" else [],
         "自费口径": fare_basis,
@@ -1380,7 +1390,9 @@ def compare(payload):
             detail += "；%s 没读到金额，没算进去，请看一眼" % "、".join(n for n, _ in blank)
         odd = [n for n in invoice_analysis.get("对不上账") or [] if n not in [x for x, _ in short]]
         if odd:
-            detail += "；%s 的统筹、账户、现金加起来不等于合计，可能有数读错，请看一眼" % "、".join(odd)
+            # 420：把对不上账的票整张都算自付，会到 4500（或住院票连合计都没读到）→ 可能分错简易、普通，待核；到不了只提一句
+            unsure = unsure or (case_type == "简易案件" and total + (invoice_analysis.get("对不上账最多差") or 0) >= 4500)
+            detail += "；%s 的统筹、账户、现金和合计凑不上，可能有数读错，请看一眼" % "、".join(odd)
         add("R1", "案件", "案件分类（发票自费）", "待核" if unsure else "通过", detail)
         rules[-1].update(dict({} if unsure else {"案件类型": case_type}, 费用合计=total, 自费口径=invoice_analysis.get("自费口径")))
     elif expense_total not in (None, ""):
