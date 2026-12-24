@@ -288,6 +288,64 @@ def ink_ratio(data):
         return 0.0
 
 
+BIG = {}   # 414：大一号的识别模型，用到才建
+
+
+def big_engine():
+    """414：PP-OCRv6 识别中号（本地跑，图不出电脑）。只给金额对不上账的发票用。模型文件没下好就返回 None，不在认图时现下载。"""
+    if "e" not in BIG:
+        BIG["e"] = None
+        try:
+            import rapidocr
+            if (Path(rapidocr.__file__).parent / "models" / "PP-OCRv6_rec_medium.onnx").is_file():
+                note = dict(ENGINE_NOTE)
+                BIG["e"] = make_engine("v6m") if "退回默认" not in ENGINE_NOTE else None
+                if ENGINE_NOTE.get("模型") != "PP-OCRv6-medium":
+                    BIG["e"] = None
+                ENGINE_NOTE.clear()
+                ENGINE_NOTE.update(note)
+        except Exception:
+            pass
+    return BIG["e"]
+
+
+def invoice_reread(data, rec, turned=None, read=None):
+    """414：发票四个金额没读全或对不上账 → 用大一号的模型再认一遍，两遍凑得出对得上账的才换；凑不出就不动，记「金额自检」。
+    12 张怎么都读错的老发票里认对 8 张；原来就对得上账的不走这里，不会改坏。"""
+    r0, keys = rec["识别"], ("金额合计", "统筹支付", "个人账户支付", "现金支付")
+    pay = [r0.get(k) for k in keys[1:]]
+    if r0.get("类型") != "发票" or all(p is None for p in pay) and not r0.get("住院"):
+        return rec
+    if r0.get("金额合计") and None not in pay and abs(r0["金额合计"] - sum(pay)) < 0.011:
+        return rec
+    if pay == [0, 0, 0]:   # 扫码付的票三项都印 0（0734），不是读错
+        return rec
+    try:
+        if read is None:
+            eng = big_engine()
+            if eng is None:
+                return rec
+            read = 单据规则.invoice_fields("\n".join(ocr_layout(eng, data, 1600, rotate=turned)[0]))
+        got = 单据规则.fill_payment(dict(read, 类型="发票"))
+        sets = [sorted({v for v in (r0.get(k), got.get(k)) if v is not None}) for k in keys]
+        ok = [(t, a, b, c) for t in sets[0] for a in sets[1] for b in sets[2] for c in sets[3] if abs(t - a - b - c) < 0.011]
+        # 合计两遍也读得一样的不许改：0739 两个模型把统筹同一位数都认错了，差点把对的合计改错
+        if not ok and r0.get("金额合计") and got.get("金额合计") != r0["金额合计"] and None not in pay and pay == [got.get(k) for k in keys[1:]]:
+            # 三项支付两遍读得一样、只有合计差一位数字 → 合计认错了
+            x, y = "%.2f" % r0["金额合计"], "%.2f" % sum(pay)
+            ok = [(round(sum(pay), 2), *pay)] if len(x) == len(y) and sum(c != d for c, d in zip(x, y)) == 1 else []
+        if len(ok) == 1:
+            r0.update(zip(keys, ok[0]))
+            r0["金额对账"] = "大一号的模型重读，对得上账"
+            r0.pop("金额自检", None)
+            r0.pop("统筹推算", None)
+        elif r0.get("金额合计") and None not in pay and not (r0.get("有其他报销") or got.get("有其他报销")):
+            r0["金额自检"] = "统筹+个人账户+现金不等于合计，换大一号的模型重读也对不上，人工看"
+    except Exception:
+        pass
+    return rec
+
+
 def invoice_full_res(engine, index, cat, data, rec, turned=None, other_text=""):
     """302：发票没读到总金额或票号 → 先拿这页别的那次认字结果（大图重认前的）抠，还没有就原图再认一遍，只补金额/票号/支付项，类型不动。
     DSH 301：0694 单据-04 第一次认字读到「(小写)·…」，换成大图重认的结果后那行没了，金额合计空。"""
@@ -686,7 +744,7 @@ def invoices_from(pages):
                      "收款单位候选": r.get("医院候选", []), "狂犬": bool(r.get("狂犬")),
                      "金额合计": r.get("金额合计", 0), "现金支付": r.get("现金支付", 0),
                      "个人账户支付": r.get("个人账户支付", 0), "统筹支付": r.get("统筹支付"), "统筹推算": r.get("统筹推算"),   # 369：没读到就是空，别写成 0（写成 0 就成了「医保没报」）
-                     "自付上限": 单据规则.self_pay_cap(r),
+                     "自付上限": 单据规则.self_pay_cap(r), "金额自检": r.get("金额自检", ""),
                      "住院": bool(r.get("住院")), "费用构成": r.get("费用构成", {}), "只收诊费": bool(r.get("只收诊费")), "明细": r.get("明细", []), "来源图片": p["图片"],
                      "金额来源": r.get("金额来源", "认字"), "二维码金额": r.get("二维码金额"), "金额不一致": r.get("金额不一致", ""),
                      "票号来源": r.get("票号来源", "认字"), "票号不一致": r.get("票号不一致", ""), "查验链接": r.get("查验链接", "")})
@@ -839,6 +897,7 @@ def one_page(engine, index, cat, data):
     rec = list_full_res(engine, index, cat, data, rec, turned)
     rec = invoice_full_res(engine, index, cat, data, rec, turned, first_text if first_text != "\n".join(lines) else "")
     单据规则.fill_payment(rec["识别"])   # 411
+    rec = invoice_reread(data, rec, turned)
     LAST_TEXT["行"] = lines
     if flipped:
         rec["识别"]["倒置纠正"] = True
@@ -1662,6 +1721,12 @@ def selftest():
     again = ["居民户口簿", "户别", "户主姓名", "页9.页", "张某某", "非农业家庭户口", "户号", "住址", "某某省某某县某某镇某某村", "省级公安机关"]
     hk = [content_key("\n".join(x), "户口本") for x in heads + [again, ["户别", "户主姓名", "住址", "户号"]]]
     checks = 清单金额.self_test() + [
+        ("414 重读：两遍凑得出对得上账的才换；凑不出不动、记自检；合计两遍读得一样就不改；有别的报销的不记", [[r.get(k) for k in ("金额合计", "现金支付")] + [bool(r.get("金额自检"))] for r in (
+            invoice_reread(b"", {"识别": dict({"类型": "发票", "统筹支付": 60.0, "个人账户支付": 0.0}, **a)}, read=dict({"统筹支付": 60.0, "个人账户支付": 0.0}, **b))["识别"] for a, b in (
+                ({"金额合计": 100.0, "现金支付": 48.0}, {"现金支付": 40.0}), ({"金额合计": 180.0, "现金支付": 40.0}, {"现金支付": 40.0}), ({"金额合计": 150.0, "现金支付": 48.0}, {"现金支付": 47.0}),
+                ({"金额合计": 150.0, "现金支付": 40.0, "有其他报销": True}, {"现金支付": 40.0, "金额合计": 150.0}), ({"金额合计": 180.0, "现金支付": 40.0}, {"现金支付": 40.0, "金额合计": 180.0}), ({"金额合计": 100.0, "现金支付": 40.0}, {"金额合计": 107.0, "现金支付": 47.0})))]
+         == [[100.0, 40.0, False], [100.0, 40.0, False], [150.0, 48.0, True], [150.0, 40.0, False], [180.0, 40.0, True], [100.0, 40.0, False]]),
+        ("414 三项都是 0 的票（扫码付）不算对不上账", "金额自检" not in invoice_reread(b"", {"识别": {"类型": "发票", "金额合计": 106.0, "统筹支付": 0.0, "个人账户支付": 0.0, "现金支付": 0.0}}, read={})["识别"]),
         ("412 「户别」拆成两行、姓名和标签之间隔着住址，也读得出户主；登记卡上没有户主", [hukou_head_name(chr(10).join(x)) for x in (["户", "户", "别", "户主姓名", "某省某县某镇某某村1号", "张某某"], ["常住人口登记卡", "姓名", "张某某", "户主或与户主关系", "子"])] == ["张某某", ""]),
         ("381 户口本首页重拍：户主和住址都一样才算同一张（0850），别的户、没读全的不算", bool(hk[0]) and hk[0] == hk[3] and len(set(hk[:3])) == 3 and hk[4] == ""),
         ("381 户口本传在别的类别里、本机重认，也用存下的键认重拍", content_key("", "户口本", {"户口本键": hk[0]}) == hk[0] and content_key("", "户口本", {}) == ""),
@@ -2040,6 +2105,15 @@ def make_engine(model=None):
         ENGINE_NOTE["优先级"] = "没设上：%s" % type(e).__name__
     threads = int(os.environ.get("CLAIM_OCR_THREADS") or max(1, (os.cpu_count() or 4) // 4))
     base = {"EngineConfig.onnxruntime.intra_op_num_threads": threads, "EngineConfig.onnxruntime.inter_op_num_threads": 1}
+    if model == "v6m":   # 414：找字还用小号，认字换中号（73MB）
+        try:
+            from rapidocr import ModelType, OCRVersion
+            eng = RapidOCR(params={**base, "Det.ocr_version": OCRVersion.PPOCRV6, "Rec.ocr_version": OCRVersion.PPOCRV6,
+                                   "Det.model_type": ModelType.SMALL, "Rec.model_type": ModelType.MEDIUM})
+            ENGINE_NOTE.update({"模型": "PP-OCRv6-medium", "线程": threads})
+            return eng
+        except Exception as e:
+            ENGINE_NOTE["退回默认"] = "%s: %s" % (type(e).__name__, str(e)[:200])
     if model in ("v5", "v5server"):
         try:
             from rapidocr import ModelType, OCRVersion

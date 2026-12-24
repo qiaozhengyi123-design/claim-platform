@@ -712,6 +712,7 @@ def analyze_invoices(records):
         "去重后张数": len(counted),
         "无票号计入张数": numberless_used,
         "真实自费": total,
+        "对不上账": [_cmp_text(x.get("来源图片")).replace(".jpg", "") or "发票" for x in records if isinstance(x, dict) and x.get("金额自检")],   # 414
         "自付没读全": short if fare_basis == "现金+个人账户" else [],
         "自费口径": fare_basis,
         # 与 R1 同一口径：≥4500 为普通；119：金额一个都没读到时不分类（不是 0 元）
@@ -1345,6 +1346,9 @@ def compare(payload):
         unsure = case_type == "简易案件" and total + sum(x for _, x in short) >= 4500
         if short:
             detail += "；%s 的自付金额没读全，最多还差 %.2f 元%s" % ("、".join(n for n, _ in short), sum(x for _, x in short), "，可能是普通案件，请看一眼" if unsure else "，不影响分类")
+        odd = [n for n in invoice_analysis.get("对不上账") or [] if n not in [x for x, _ in short]]
+        if odd:
+            detail += "；%s 的统筹、账户、现金加起来不等于合计，可能有数读错，请看一眼" % "、".join(odd)
         add("R1", "案件", "案件分类（发票自费）", "待核" if unsure else "通过", detail)
         rules[-1].update(dict({} if unsure else {"案件类型": case_type}, 费用合计=total, 自费口径=invoice_analysis.get("自费口径")))
     elif expense_total not in (None, ""):
