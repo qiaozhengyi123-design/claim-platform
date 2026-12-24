@@ -163,6 +163,55 @@ def check_address(address):
     return {"通过": False, "问题": ["；".join(missing)]}
 
 
+_AREAS = "偃师|孟津|伊川|嵩县|宜阳|新安|汝阳|栾川|洛宁|涧西|西工|老城|瀍河|洛龙|伊滨"
+
+
+def address_issues(applicant, insured, trustee, age):
+    """426：用户 12-24 讲的理赔层地址——五段：省、市、区（下拉选的）+ 第四段（镇、街道、小区）+ 第五段（村组、门牌、单元号）。
+    申请人、客户两处都看：缺哪段、写重复了、不够细的报出来；两处只要都合理就给过，同一个村（小区）却写了不同的组（楼栋、门牌）才算明显错误。
+    被保人未成年：受托人应该就是申请人，没填或不是同一个人 = 领款人录错了，转人工。返回问题列表；接口包没这些字段就是空。"""
+    out, full = [], {}
+    for name, person in (("申请人", applicant), ("客户", insured)):
+        seg = [re.sub(r"\s", "", str(x or "")) for x in (person or {}).get("地址") or []]
+        if len(seg) != 5 or not any(seg):
+            continue
+        lack = [n for n, v in zip(("省", "市", "区县", "第四段（镇、街道、小区）", "第五段（村组、门牌号）"), seg) if not v]
+        tail = seg[3] + seg[4]
+        if lack:
+            out.append("%s地址没填%s" % (name, "、".join(lack)))
+        elif re.search(r"省|市(?!场|政|民)|(?:%s)(?:区|县|市)" % _AREAS, tail) or (len(seg[3]) >= 2 and seg[4].startswith(seg[3])):
+            out.append("%s地址写重复了（后两段里又写了一遍前面的）" % name)
+        else:
+            out += ["%s地址：%s" % (name, x) for x in _cmp_issues(check_address("某省某市某区" + tail))]
+        full[name] = tail
+    if len(full) == 2:
+        # 同一个村、同一个小区，组/栋/单元/室/号却不一样
+        place = lambda s: set(re.findall(r"([\u4e00-\u9fa5]{2,3}(?:村|小区|花园|家园|苑))", s))
+        nums = lambda s: {u: n for n, u in re.findall(r"([\d一二三四五六七八九十]+)\s*(组|栋|幢|号楼|单元|室|号)", s)}
+        a, b = full["申请人"], full["客户"]
+        x, y = nums(a), nums(b)
+        cn = lambda v: str(int(v)) if v.isdigit() else str(_cn_int(v))
+        odd = [u for u in x if u in y and cn(x[u]) != cn(y[u])]
+        if place(a) & place(b) and odd:
+            out.append("申请人和客户的地址同一个地方、%s却不一样" % "、".join(odd))
+    if age is not None and age < 18 and trustee is not None:
+        same = lambda k: str((trustee or {}).get(k) or "").strip().upper() == str((applicant or {}).get(k) or "").strip().upper()
+        if not (trustee.get("姓名") or trustee.get("证件号")):
+            out.append("未成年件没有受托人：领款人可能录错了，转人工")
+        elif not same("姓名") or (trustee.get("证件号") and (applicant or {}).get("证件号") and not same("证件号")):
+            out.append("未成年件受托人和申请人不是同一个人：领款人可能录错了，转人工")
+    return out
+
+
+def _cn_int(v):
+    """一位、两位的中文数字 → 数（三组、十二组、二十一号）。"""
+    d = {c: i for i, c in enumerate("零一二三四五六七八九")}
+    if "十" in v:
+        a, _, b = v.partition("十")
+        return d.get(a, 1) * 10 + d.get(b, 0)
+    return int("".join(str(d.get(c, 0)) for c in v) or 0)
+
+
 def check_minor_relationship(age, applicant_is_insured, head_is_parent, has_cover_page, has_child_page, has_birth_cert, has_statement, id_type="户口本"):
     issues = []
     if age >= 18 and not applicant_is_insured:
@@ -1037,9 +1086,13 @@ def relation_people(bundle):
     reg = ((data("registerDetail") or {}).get("registerInfoDTO")) or {}
     scan = data("scanDetail") or {}
     t = lambda x: str(x or "").strip()
+    five = lambda src, *keys: [t(src.get(k)) for k in keys]   # 426：五段地址
     return {"申请人": {"姓名": t(reg.get("rgtantname")), "证件号": t(reg.get("rgtidno")).upper(),
-                       "职业代码": t(reg.get("rgtoccupation")).split("-")[0]},
-            "出险人": {"姓名": t(scan.get("customername")), "证件号": t(scan.get("customeridno")).upper()}}
+                       "职业代码": t(reg.get("rgtoccupation")).split("-")[0],
+                       "地址": five(reg, "rgtprovince", "rgtcity", "rgtcounty", "rgtstreet", "rgtantaddress")},
+            "出险人": {"姓名": t(scan.get("customername")), "证件号": t(scan.get("customeridno")).upper(),
+                       "地址": five(scan, "postalprovince", "postalcity", "postalcounty", "street", "postaladdress")},
+            "受托人": {"姓名": t(reg.get("assigneename")), "证件号": t(reg.get("assigneeidno")).upper()} if "assigneename" in reg else None}
 
 
 def doc_pages_of(payload):
