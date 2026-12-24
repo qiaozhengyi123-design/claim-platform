@@ -181,8 +181,10 @@ def _addr(text):
 def address_fix(people, evidence, age):
     """427：理赔层地址按现有资料改（用户 12-24）：写重复的删掉重复；缺组、缺门牌的照资料补；同一个村/小区、只有组或门牌不一样的，照资料改成一致；
     不是同一个村镇小区的不动、给过。成年人两处是同一个人，一起改；未成年的受托人跟申请人走。资料 = 系统里另一处地址、身份证、病历、首页、户口本上印的地址。
-    返回 {"改": {"申请人信息": [第四段, 第五段], …}, "说明": [...], "人工": [...]}；省市区没选全、资料里找不到依据的进「人工」。"""
-    segs, out = {}, {"改": {}, "说明": [], "人工": []}
+    返回 {"改": {"申请人信息": [第四段, 第五段], …}, "说明": [...], "人工": [...], "提示": [...]}；省市区没选全、两处号不一样又看不出哪个对的进「人工」；
+    缺组/门牌、资料里也没有的只「提示」，不拦（431）。"""
+    segs, out = {}, {"改": {}, "说明": [], "人工": [], "提示": []}
+    cut = lambda x: re.sub(r"^(?:[\u4e00-\u9fa5]{2,3}省)?(?:[\u4e00-\u9fa5]{2,3}市(?!场|政|民))?(?:(?:%s)(?:区|县|市)?)?" % _AREAS, "", x)
     for box, who in (("申请人信息", "申请人"), ("客户信息", "出险人")):
         seg = [re.sub(r"\s", "", str(x or "")) for x in ((people or {}).get(who) or {}).get("地址") or []]
         if len(seg) == 5 and any(seg):
@@ -192,14 +194,21 @@ def address_fix(people, evidence, age):
     now = {}
     for box, seg in segs.items():   # ① 重复的删掉
         a, b = seg[3], seg[4]
-        cut = lambda x: re.sub(r"^(?:[\u4e00-\u9fa5]{2,3}省)?(?:[\u4e00-\u9fa5]{2,3}市(?!场|政|民))?(?:(?:%s)(?:区|县|市)?)?" % _AREAS, "", x) or x
-        a2, b2 = cut(a), cut(b)
-        if len(a2) >= 2 and b2.startswith(a2) and len(b2) > len(a2):
+        a2, b2 = cut(a), cut(b)   # 431：第四段只写了个区县名的，去掉就空了，下面从第五段里拆
+        if not a2 + b2:
+            a2, b2 = a, b
+        if len(a2) >= 2 and b2.startswith(a2):
             b2 = b2[len(a2):]
+        elif len(b2) >= 2 and a2.startswith(b2):   # 431：第五段是第四段的前半截（0825）
+            b2 = ""
+        elif len(b2) >= 3 and a2.endswith(b2):     # 431：第五段是第四段的后半截（0810）
+            a2 = a2[:-len(b2)]
         if [a2, b2] != [a, b]:
             out["说明"].append("%s地址写重复了，删掉重复的" % box[:-2])
         if not (a2 and b2) and a2 + b2:   # 429：整个写在一段里、另一段空着的，按「镇/乡/街道/路/小区」拆成两段
-            m = re.match(r"(.{1,8}?(?:街道|镇(?!镇)|乡|路|街|大道|小区|花园|家园))(.+)$", a2 + b2)
+            full = a2 + b2
+            town = next((t.group(1) for t in (re.match(r"([\u4e00-\u9fa5]{1,4}(?:镇|乡|街道))(.{3,})", cut(re.sub(r"\s", "", e))) for e in evidence or []) if t and t.group(2)[:3] == full[:3]), "")
+            m = re.match(r"(.{1,8}?(?:街道|镇(?!镇)|乡|路|街|大道|小区|花园|家园))(.+)$", town + full) or re.match(r"(.{1,8}?村)(.+)$", full)   # 431：没写镇的照资料补上镇；资料也没有就从村名后面拆
             if m:
                 a2, b2 = m.groups()
                 out["说明"].append("%s地址挤在一段里，拆成第四、第五段" % box[:-2])
@@ -227,8 +236,8 @@ def address_fix(people, evidence, age):
             now[box][1] += text
             info[box] = _addr(now[box][0] + now[box][1])
             out["说明"].append("%s地址缺组或门牌，照资料补上" % box[:-2])
-        elif not check_address("某省某市某区" + "".join(now[box]))["通过"]:
-            out["人工"].append("%s地址缺组或门牌，资料里也没找到" % box[:-2])
+        elif not re.search(r"\d", "".join(now[box])) and not check_address("某省某市某区" + "".join(now[box]))["通过"]:   # 431：有数字就算写了门牌（某某园3-201）
+            out["提示"].append("%s地址缺组或门牌，资料里也没找到" % box[:-2])
     if len(now) == 2:   # ③ 同一个地方、数不一样的改一致
         (b1, i1), (b2, i2) = info.items()
         differ = [u for u in i1[1] if u in i2[1] and i1[1][u] != i2[1][u]]
