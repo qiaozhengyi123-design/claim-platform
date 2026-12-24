@@ -89,7 +89,7 @@ def layout_of(txts, boxes, w, h):
     return {"标题": [i[0] for i in title[:3]], "放大行": [i[0] for i, s in zip(items, sizes) if s >= 1.3 * med],
             "大字": big_lines(items, h, sizes=sizes), "竖排": round(vertical, 2),
             "表格度": round(short / len(items), 2) if len(items) >= 15 else 0.0, "金额列合计": money_column_sum(items),
-            "合计行": row_amounts(items, r"合\s*计|总\s*计|合计金额"), "小计行": row_amounts(items, r"小\s*计"),
+            "合计行": row_amounts(items, r"合\s*计|总\s*计|合计金额", True), "小计行": row_amounts(items, r"小\s*计"),
             "版面": (txts, boxes), "宽高": (w, h), "费用构成": fee_by_pos(txts, boxes)}   # 315 试过用 TOTAL_LABEL：表头「费用总额：」右边读到别的数（0746），退回
 
 
@@ -170,7 +170,7 @@ def _flat_cn(t):
     return re.sub(r"\s+", "", str(t or ""))
 
 
-def row_amounts(items, label):
+def row_amounts(items, label, biggest=False):
     """287：标签（合计/小计）同一行右边的金额——DSH 284：0738 门诊清单「合计」在页底左边，金额在同一行最右边，
     认字顺序里紧跟标签的是「医生：」，按行读不到。用位置找：跟标签上下重叠、在它右边、最靠近的那个数（整数也算）。"""
     out = []
@@ -178,14 +178,17 @@ def row_amounts(items, label):
         if not re.fullmatch("(" + label + r")[:：]?", t.replace(" ", "")):
             continue
         h = max(y1 - y0, 1.0)
-        cands = []
+        cands, texts = [], []
         for t2, a0, a1, b0, b1 in items:
             v = t2.replace(" ", "").replace(",", "").lstrip("¥￥")
             if a0 >= x1 - 2 and re.fullmatch(r"\d{1,7}(\.\d{1,2})?", v) and abs((b0 + b1) / 2 - (y0 + y1) / 2) <= 0.6 * h:
                 # 290：DSH 288 0738 单据-06 小计读成 6 位整数——OCR 把小数点丢了。清单金额都印两位小数，5 位以上的整数按丢了小数点算
                 cands.append((a0 - x1, float(v) / 100 if re.fullmatch(r"\d{5,}", v) else float(v)))
+                texts.append(v)
         if cands:
-            out.append(min(cands)[1])
+            # 415：合计那一行先印数量、再印金额（6307「总金额 19 … 3228.04」、0696「合计 795.57 795.57 7986.08」），取最靠近的会读成数量 → 合计取这行最大的带小数的数
+            dec = [v for (_, v), s in zip(cands, texts) if "." in s]
+            out.append(max(dec) if biggest and dec else min(cands)[1])
     return out
 
 
@@ -1727,6 +1730,7 @@ def selftest():
                 ({"金额合计": 150.0, "现金支付": 40.0, "有其他报销": True}, {"现金支付": 40.0, "金额合计": 150.0}), ({"金额合计": 180.0, "现金支付": 40.0}, {"现金支付": 40.0, "金额合计": 180.0}), ({"金额合计": 100.0, "现金支付": 40.0}, {"金额合计": 107.0, "现金支付": 47.0})))]
          == [[100.0, 40.0, False], [100.0, 40.0, False], [150.0, 48.0, True], [150.0, 40.0, False], [180.0, 40.0, True], [100.0, 40.0, False]]),
         ("414 三项都是 0 的票（扫码付）不算对不上账", "金额自检" not in invoice_reread(b"", {"识别": {"类型": "发票", "金额合计": 106.0, "统筹支付": 0.0, "个人账户支付": 0.0, "现金支付": 0.0}}, read={})["识别"]),
+        ("415 合计行先印数量再印金额 → 取金额；小计还取最近的", [row_amounts([("合计", 10, 40, 880, 900), ("19", 100, 120, 881, 899), ("795.57", 200, 260, 881, 899), ("7,986.08", 400, 480, 881, 899)], r"合\s*计", b) for b in (True, False)] == [[7986.08], [19.0]]),
         ("412 「户别」拆成两行、姓名和标签之间隔着住址，也读得出户主；登记卡上没有户主", [hukou_head_name(chr(10).join(x)) for x in (["户", "户", "别", "户主姓名", "某省某县某镇某某村1号", "张某某"], ["常住人口登记卡", "姓名", "张某某", "户主或与户主关系", "子"])] == ["张某某", ""]),
         ("381 户口本首页重拍：户主和住址都一样才算同一张（0850），别的户、没读全的不算", bool(hk[0]) and hk[0] == hk[3] and len(set(hk[:3])) == 3 and hk[4] == ""),
         ("381 户口本传在别的类别里、本机重认，也用存下的键认重拍", content_key("", "户口本", {"户口本键": hk[0]}) == hk[0] and content_key("", "户口本", {}) == ""),
