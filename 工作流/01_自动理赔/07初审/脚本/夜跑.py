@@ -226,25 +226,30 @@ def main(argv=None):
         if report.parent.is_dir() and (end or len(state["件"]) % 10 == 0):   # 410：每 10 件写一次，别每件都推一次 git
             report.write_text(json.dumps(dict(state, 说明="夜跑.py 自动写的：新版重认和原来的比，只比不改"), ensure_ascii=False, indent=2), encoding="utf-8")
     papers = state.setdefault("考题", {})
-    for d in sorted(Path(a.packs).glob("案件-*")) if a.packs else []:
-        x = d.name[-4:]
-        if x in papers or not 回归样本._latest(d, "接口包-*.json"):
-            continue
-        try:
-            got = exam_pack(d, until, a.exam_repo)
-            if got is None:
-                if datetime.now() >= until:
-                    save("到点 %s" % a.until)
-                    return 0
-                raise RuntimeError("认图失败")
-            papers[x] = got
-        except Exception as e:
-            papers[x] = {"尾号": x, "出错": clean(e)}
-        save("还在跑" if len(papers) % 10 == 0 else "")
-        print("EXAM %s %s" % (x, papers[x]), flush=True)
+    def do_packs():   # 430：每做一件老案子之前都看一眼有没有新取来的考题，有就先做。返回 False = 到点了
+        for d in sorted(Path(a.packs).glob("案件-*")) if a.packs else []:
+            x = d.name[-4:]
+            if x in papers or not 回归样本._latest(d, "接口包-*.json"):
+                continue
+            try:
+                got = exam_pack(d, until, a.exam_repo)
+                if got is None:
+                    if datetime.now() >= until:
+                        save("到点 %s" % a.until)
+                        return False
+                    raise RuntimeError("认图失败")
+                papers[x] = got
+            except Exception as e:
+                papers[x] = {"尾号": x, "出错": clean(e)}
+            save("还在跑" if len(papers) % 10 == 0 else "")
+            print("EXAM %s %s" % (x, papers[x]), flush=True)
+        return True
+
     for n, x in enumerate(order, 1):
         if x in state["件"]:
             continue
+        if not do_packs():
+            return 0
         src, dst = cases[x], root / cases[x].name
         shutil.rmtree(dst, ignore_errors=True)
         (dst / "影像").mkdir(parents=True)
@@ -271,6 +276,8 @@ def main(argv=None):
             state["件"][x] = {"尾号": x, "出错": clean(e)}
         save()
         print("NIGHT %d/%d %s" % (n, len(order), x), flush=True)
+    if not do_packs():
+        return 0
     save("全部做完")
     print("NIGHT_DONE %d" % len(state["件"]))
     return 0
