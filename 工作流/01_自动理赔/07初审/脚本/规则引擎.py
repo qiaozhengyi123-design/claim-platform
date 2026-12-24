@@ -829,19 +829,35 @@ def _unmatched_invoices(need, totals):
 def _match_more(miss, pages, invs, n_need):
     """356：清单合计没对上的发票，再用平台给清单编号（server.js labelImages）的那几种依据对一遍——
     原来平台标着「费用清单1-1」、这里却说没交清单（用户 12-22 批 0838/0837/0834/0833/0829），因为这里只看清单合计。
-    依据：只有一张要配清单的发票；清单上印着的票号；小计（单个、相加）；金额列合计（单页、相加）；页上最大的 3 个金额。"""
+    依据：清单上印着的票号；小计（单个、相加）；金额列合计（单页、相加）；页上最大的 3 个金额。"""
     lists = [p for p in pages or [] if isinstance(p, dict) and _cmp_text(p.get("类型")) == "费用清单"]
-    if not lists or not miss or n_need == 1:
-        return [] if lists else miss
+    # 425：原来「只有一张要配清单的发票、有清单」就直接算对上，不看金额 → 清单换成别人的也通过。现在清单金额基本读得准了，一样要对
+    if not lists or not miss:
+        return miss
     nums = lambda k: [[float(x) for x in (p.get(k) if isinstance(p.get(k), list) else [p.get(k)])
                        if isinstance(x, (int, float)) and x > 0] for p in lists]
     subs, cols, tops = nums("小计"), nums("金额列合计"), nums("金额候选")
-    pool = [x for g in subs + cols + tops for x in g] + [sum(g) for g in subs] + [sum(x for g in subs for x in g), sum(x for g in cols for x in g)]
+    rows = [sum(x for x in (p.get("清单金额") or {}).get("明细") or [] if isinstance(x, (int, float))) for p in lists]   # 425：每行金额加起来（单页、几页一起）
+    pool = [x for g in subs + cols + tops for x in g] + rows + [sum(rows)] + [sum(g) for g in subs] + [sum(x for g in subs for x in g), sum(x for g in cols for x in g)]
     digits = lambda v: re.sub(r"\D", "", str(v or ""))
     linked = {digits(p.get("关联票号")) for p in lists} - {""}
     ticket = {_cmp_text(i.get("来源图片")).replace(".jpg", "") or "发票": digits(i.get("发票号码")) for i in invs or [] if isinstance(i, dict)}
     return [(n, a) for n, a in miss
             if not (len(ticket.get(n, "")) >= 8 and ticket[n] in linked) and not any(abs(a - x) <= max(0.5, a * 0.005) for x in pool)]
+
+
+def ward_of(invs):
+    """住院发票的图名。"""
+    return {_cmp_text(i.get("来源图片")).replace(".jpg", "") or "发票" for i in invs or [] if isinstance(i, dict) and i.get("住院")}
+
+
+def _list_alike(miss, pages, invs):
+    """425：只有一张发票、清单合计没读到时，还看得出是不是它的清单：每行金额加起来在发票的八成到一点二倍，或者发票上三种以上的费用清单里都有。"""
+    lists = [p for p in pages if isinstance(p, dict) and _cmp_text(p.get("类型")) == "费用清单"]
+    got = sum(x for p in lists for x in (p.get("清单金额") or {}).get("明细") or [] if isinstance(x, (int, float)))
+    inv = next((i for i in invs or [] if isinstance(i, dict) and (_cmp_text(i.get("来源图片")).replace(".jpg", "") or "发票") == miss[0]), {})
+    fees = {k for k, v in (inv.get("费用构成") or {}).items() if _invoice_amount(v) and k in 单据规则.LIST_CATS}
+    return 0.8 * miss[1] <= got <= 1.2 * miss[1] or (len(fees) >= 3 and not got > 1.2 * miss[1] and fees <= {x for p in lists for x in p.get("清单大类") or []})
 
 
 def _page_dates(p):
@@ -1026,17 +1042,24 @@ def relation_people(bundle):
             "出险人": {"姓名": t(scan.get("customername")), "证件号": t(scan.get("customeridno")).upper()}}
 
 
+def doc_pages_of(payload):
+    return [p for p in ((payload or {}).get("单据识别") or {}).get("逐页") or [] if isinstance(p, dict)]
+
+
 def list_missing(pages):
     """366：费用清单齐不齐——用户 12-22「一个案子里的清单有一张能看出总页数，总共几页就明了了」：
     按「共 N 页」分份，N 减去读到的页号 = 缺的号；没读到页码的清单页先拿来补（页码常常没印/太淡），补完还缺才是真缺。
     标题写着「门诊」的清单是另一份单页小清单，不拿来补。返回 {N: (读到的页号, 真缺的页号)}。"""
     got, blank = {}, 0
+    paged = {t for p in pages or [] if isinstance(p, dict) and re.search(r"共\s*\d+\s*页", _cmp_text(p.get("页码"))) for t in p.get("清单合计") or []}
     for p in pages or []:
         if not isinstance(p, dict) or _cmp_text(p.get("类型")) != "费用清单":
             continue
         m = re.search(r"第\s*(\d+)\s*页.*?共\s*(\d+)\s*页", _cmp_text(p.get("页码")))
         if m:
             got.setdefault(int(m.group(2)), set()).add(int(m.group(1)))
+        elif p.get("清单合计") and paged and not set(p["清单合计"]) & paged:
+            continue   # 425：自己印着另一个合计的是另一份清单（多半是门诊的），不能拿来补这份缺的页（用户 12-24：正常三页、客户传了两页，最怕判过）
         elif "门诊" not in _cmp_text("".join(str(x) for x in ([p.get("标题")] if isinstance(p.get("标题"), str) else p.get("标题") or []))):
             blank += 1
     out = {}
@@ -1045,6 +1068,29 @@ def list_missing(pages):
         use = min(blank, len(miss))
         blank -= use
         out[n] = (sorted(have), miss[use:])
+    # 425：只印「第2页」、没印共几页的（0851）→ 前面的页号得有
+    bare = {int(m.group(1)) for p in pages or [] if isinstance(p, dict) and _cmp_text(p.get("类型")) == "费用清单"
+            for m in [re.fullmatch(r"第\s*(\d+)\s*页", _cmp_text(p.get("页码")))] if m}
+    if bare and not got and max(bare) <= 50:
+        spare = sum(1 for p in pages if isinstance(p, dict) and _cmp_text(p.get("类型")) == "费用清单" and not p.get("页码") and not p.get("清单合计"))   # 没印页码、也没印合计的才可能是漏读页码的那页
+        lack = sorted(set(range(1, max(bare))) - bare)[spare:]
+        if lack:
+            out[max(bare)] = (sorted(bare), lack)
+    # 425：几份清单页数一样（7008 三份都是「共2页」）→ 同一个页号下内容不同的有几张就是几份，哪个页号的张数不够，那份就缺页
+
+    def kinds(ps):   # 内容不同的张数：合计一样、或页上最大的几个金额有两个一样的，算同一页拍了两遍
+        seen = []
+        for p in ps:
+            t, c = set(p.get("清单合计") or []), set(p.get("金额候选") or [])
+            if (t or c) and not any((t & a) or len(c & b) >= 2 for a, b in seen):
+                seen.append((t, c))
+        return len(seen)
+    for n in out:
+        mine = [p for p in pages if isinstance(p, dict) and _cmp_text(p.get("类型")) == "费用清单" and re.search(r"共\s*%d\s*页" % n, _cmp_text(p.get("页码")))]
+        num = lambda p: int((re.search(r"第\s*(\d+)\s*页", _cmp_text(p.get("页码"))) or re.match(r"()", "")).group(1) or 0)
+        copies = max([kinds([p for p in mine if num(p) == k]) for k in {num(p) for p in mine}] or [0])
+        if copies > 1 and n > 1 and not blank:
+            out[n] = (out[n][0], sorted(set(out[n][1]) | {k for k in range(1, min(n, 200) + 1) if sum(num(p) == k for p in mine) < copies}))
     return out
 
 
@@ -2127,6 +2173,11 @@ def compare(payload):
         lost = (payload.get("单据识别") or {}).get("没认出的页") or []
         add("C-单据-没认出", "材料", "有影像没认出来", "待核", "%s没下载到或没认出来（试过两次），平台不知道里面是什么，请看一眼" % ("、".join(lost[:8]) or "有 %d 页影像" % doc_failed))
 
+    other_man = [p for p in doc_pages_of(payload) if p.get("本人") == "不是"]
+    if other_man:   # 425
+        add("C-单据-本人", "材料", "发票和病历是不是被保人本人的", "待核", "%s 上读出来的姓名不是被保人，请看是不是传错了人" % "、".join(
+            "%s（%s）" % (_cmp_text(p.get("图片")).replace(".jpg", ""), _cmp_text(p.get("类型"))) for p in other_man[:6]))
+
     # 2. 费用清单（门诊发票也要配门诊清单）
     expense = payload.get("费用证据") or {}
     invs = (payload.get("发票证据") or {}).get("发票") or []
@@ -2136,7 +2187,7 @@ def compare(payload):
     rx = [p[k] for p in doc_pages if isinstance(p, dict) for k in ("处方金额", "申请单金额") if isinstance(p.get(k), (int, float))]
     by_rx = []
     if rx:
-        ward = {_cmp_text(i.get("来源图片")).replace(".jpg", "") or "发票" for i in invs if isinstance(i, dict) and i.get("住院")}
+        ward = ward_of(invs)
         for n in list(need):
             hit = next((x for x in rx if n[0] not in ward and n[1] and abs(n[1] - x) <= 0.01), None)
             if hit is not None:
@@ -2159,7 +2210,7 @@ def compare(payload):
             miss = _match_more(_unmatched_invoices(need, totals), doc_pages, invs, len(need))
             other = _other_stay(need, totals, [p for p in doc_pages if isinstance(p, dict)], invs)
             # 396：简易案件，住院那张有清单、只是门诊清单的金额和门诊发票对不上 → 不卡，给过（用户 12-23 批 0851）。门诊清单根本没交的还是待核
-            inp = {_cmp_text(i.get("来源图片")).replace(".jpg", "") or "发票" for i in invs if isinstance(i, dict) and i.get("住院")}
+            inp = ward_of(invs)
             if miss and material_case_type == "简易案件" and inp & {n for n, _ in need} and not inp & {n for n, _ in miss} and _list_copies(doc_pages)[0] >= len(need):
                 put("C-材料-清单", "费用清单", "通过", "住院清单有、门诊清单也交了，但金额对不上（%s）；简易案件不卡，给过" % "、".join("%s %.2f 元" % m for m in miss))
             elif other and other[2]:
@@ -2172,10 +2223,17 @@ def compare(payload):
                 put("C-材料-清单", "费用清单", "通过", ("有清单，但金额和发票对不上（发票 %.2f 元、清单 %.2f 元），扫一眼是不是同一次的：" % (other[0][1], other[1])
                                                   if other else "每张发票都有金额对得上的清单：") + seen_text(["费用清单"]))
         else:
+            # 425：清单上一个合计都没读到，原来直接给过、只在说明里提一句。现在再拿小计、每行金额、最大的几个数去对，都对不上就待核（打疫苗的除外：接种单上本来就没金额）
+            lost = _match_more([n for n in need if n[1] and not (rabies and n[0] not in ward_of(invs))], doc_pages, invs, len(need))
+            if len(need) == 1 and lost and _list_alike(lost[0], doc_pages, invs):
+                lost = []
             copies, detail_list = _list_copies(doc_pages)
             hint = ("（清单上没读到合计金额，按份数粗看可能有 %d 张发票没配清单，请扫一眼）" % (len(need) - copies)
                     if len(need) > copies and not detail_list else "")
-            put("C-材料-清单", "费用清单", "通过", "已见（逐页识别）：" + seen_text(["费用清单"]) + hint)
+            if lost:
+                put("C-材料-清单", "费用清单", "待核", "有清单，但没读到能和发票对上的金额（%s），请看是不是这张发票的清单" % "、".join("%s %.2f 元" % m for m in lost))
+            else:
+                put("C-材料-清单", "费用清单", "通过", "已见（逐页识别）：" + seen_text(["费用清单"]) + hint)
     elif expense.get("清单数"):
         put("C-材料-清单", "费用清单", "通过", "已见：费用清单 %s 张" % expense.get("清单数"))
     elif image_has("费用") and not docs["页数"]:

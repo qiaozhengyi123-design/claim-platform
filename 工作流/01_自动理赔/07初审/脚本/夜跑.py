@@ -36,7 +36,7 @@ def duty_ocr():
     """值守那边（07初审-一键 起的）正在认图没有。"""
     if os.name != "nt":
         return False
-    cmd = "@(Get-CimInstance Win32_Process -Filter \"Name like 'python%'\" | Where-Object { $_.CommandLine -match '影像识别' -and $_.CommandLine -match '--input' }).Count"
+    cmd = "@(Get-CimInstance Win32_Process -Filter \"Name like 'python%'\" | Where-Object { $_.CommandLine -match '影像识别' -and $_.CommandLine -match '--input' -and $_.CommandLine -notmatch '考题' }).Count"   # 425：考题是夜跑自己起的，不算值守
     try:
         out = subprocess.run(["powershell", "-NoProfile", "-Command", cmd], capture_output=True, text=True, timeout=60, creationflags=0x08000000).stdout
         return int((out or "0").strip() or 0) > 0
@@ -56,7 +56,7 @@ def pause(proc, on):
             k.CloseHandle(ctypes.c_void_p(h))
 
 
-def recognize(case_dir, until, busy=duty_ocr, cmd=None):
+def recognize(case_dir, until, busy=duty_ocr, cmd=None, wait=None):
     """重认一件；值守忙就停下等。到点了杀掉自己这件，返回 False。"""
     while busy():
         if datetime.now() >= until:
@@ -78,7 +78,7 @@ def recognize(case_dir, until, busy=duty_ocr, cmd=None):
         if b != held:
             pause(p, b)
             held = b
-        time.sleep(10 if cmd is None else 0.05)
+        time.sleep(wait or (10 if cmd is None else 0.05))
     return p.returncode == 0
 
 
@@ -138,10 +138,39 @@ def export_exam(old_dir, new_dir, repo):
     return git("push", "-q").returncode == 0
 
 
+KEEP = ("R1", "C-材料-", "C-单据-", "C-医保-", "C-医院-", "C-发票重复-")   # 考题只看材料这几类；保单、客户那几条接口包里不全
+
+
+def exam_pack(d, until, repo, run_cmd=recognize):
+    """425：一件考题（私有\\考题\\案件-X，里面有 接口包-X.json）：下图认图 → 跑规则 → 图和结论推私有仓库。返回给汇总的几句（只有编号和状态）。"""
+    pack = 回归样本._latest(d, "接口包-*.json")
+    if not 回归样本._latest(d, "单据识别-*.json"):
+        py = getattr(sys, "_base_executable", "") or sys.executable
+        if not run_cmd(d, until, cmd=[py, str(HERE / "影像识别.py"), "--input", str(pack), "--out", str(d)], wait=10):
+            return None
+    args = [sys.executable, str(HERE / "接口对比.py"), "--input", str(pack), "--out", str(d)]
+    for flag, pat in (("--docs", "单据识别-*.json"), ("--invoices", "费用发票明细-*.json"), ("--ocr", "影像OCR字段-*.json")):
+        f = 回归样本._latest(d, pat)
+        args += [flag, str(f)] if f else []
+    p = subprocess.run(args, cwd=str(HERE), capture_output=True, text=True, encoding="utf-8", errors="replace")
+    res = 回归样本._load(d / "对比结果.json")
+    if p.returncode or not res:
+        raise RuntimeError("规则没跑成：" + (p.stderr or p.stdout)[-200:])
+    odd = [r for r in res.get("规则") or [] if str(r.get("编号")).startswith(KEEP) and r.get("状态") != "通过"]
+    why = 回归样本._load(d / "补件原因.json") or {}
+    if repo:
+        dst = Path(repo) / "新案考试2" / d.name[-4:]
+        dst.mkdir(parents=True, exist_ok=True)
+        (dst / "结论.json").write_text(json.dumps({"没过的": [{k: r.get(k) for k in ("编号", "状态", "说明")} for r in odd], "补件原因": why}, ensure_ascii=False, indent=1), encoding="utf-8")
+        pushed = export_exam(d, d, repo)
+    return dict({"尾号": d.name[-4:], "页数": len(pages_of(d)), "没过的": ["%s %s" % (r.get("编号"), r.get("状态")) for r in odd], "补过件": bool(why)}, **({"已推": pushed} if repo else {}))
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--first", default=""); ap.add_argument("--exam", default=""); ap.add_argument("--tag", default="");   # 411：--exam 点名当考题的尾号；--tag 这一轮的名字（白天接着跑，别和昨晚那轮混）
     ap.add_argument("--exam-from", default=""); ap.add_argument("--recent", type=int, default=40)
+    ap.add_argument("--packs", default="", help="425：考题目录（私有\\考题），里面没认过、没判过的先做")
     ap.add_argument("--until", default="07:30"); ap.add_argument("--exam-repo", default=""); ap.add_argument("--selftest", action="store_true")
     a = ap.parse_args(argv)
     if a.selftest:
@@ -180,6 +209,23 @@ def main(argv=None):
         done.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
         if report.parent.is_dir() and (end or len(state["件"]) % 10 == 0):   # 410：每 10 件写一次，别每件都推一次 git
             report.write_text(json.dumps(dict(state, 说明="夜跑.py 自动写的：新版重认和原来的比，只比不改"), ensure_ascii=False, indent=2), encoding="utf-8")
+    papers = state.setdefault("考题", {})
+    for d in sorted(Path(a.packs).glob("案件-*")) if a.packs else []:
+        x = d.name[-4:]
+        if x in papers or not 回归样本._latest(d, "接口包-*.json"):
+            continue
+        try:
+            got = exam_pack(d, until, a.exam_repo)
+            if got is None:
+                if datetime.now() >= until:
+                    save("到点 %s" % a.until)
+                    return 0
+                raise RuntimeError("认图失败")
+            papers[x] = got
+        except Exception as e:
+            papers[x] = {"尾号": x, "出错": clean(e)}
+        save("还在跑" if len(papers) % 10 == 0 else "")
+        print("EXAM %s %s" % (x, papers[x]), flush=True)
     for n, x in enumerate(order, 1):
         if x in state["件"]:
             continue
@@ -235,6 +281,25 @@ def selftest():
         ok.append(("报错里的立案号只留尾号", clean("C:\\\\案件-LA00000020260101000123 坏了") == "C:\\\\案件-尾号0123 坏了"))
         ok.append(("值守忙就等，忙完接着", recognize(o, far, busy=lambda: next(calls, False), cmd=py) is True))
         ok.append(("到点就停", recognize(o, datetime.now() + timedelta(seconds=0.3), busy=lambda: False, cmd=[sys.executable, "-c", "import time;time.sleep(9)"]) is False))
+        d = Path(t) / "考题" / "案件-B0007"
+        shutil.copytree(n / "影像", d / "影像")
+        (d / "接口包-B.json").write_text("{}", encoding="utf-8")
+        (d / "补件原因.json").write_text(json.dumps({"原因": "缺清单"}, ensure_ascii=False), encoding="utf-8")
+        real, seen = subprocess.run, []
+
+        def fake(cmd, **kw):   # 规则那一步用假的：写一份结论
+            if "接口对比.py" in str(cmd):
+                seen.append(cmd)
+                (d / "对比结果.json").write_text(json.dumps({"规则": [{"编号": "C-材料-清单", "状态": "命中", "说明": "缺：费用清单"}, {"编号": "R7", "状态": "待核"}, {"编号": "R1", "状态": "通过"}]}, ensure_ascii=False), encoding="utf-8")
+            return real([sys.executable, "-c", ""], capture_output=True, text=True)
+        subprocess.run = fake
+        try:
+            shutil.copy2(n / "单据识别-A.json", d / "单据识别-B.json")
+            got = exam_pack(d, far, Path(t) / "repo")
+        finally:
+            subprocess.run = real
+        ok.append(("考题：跑规则、只报材料这几类、说明只进私有仓库", got["没过的"] == ["C-材料-清单 命中"] and got["补过件"] and "--docs" in seen[0]
+                   and json.loads((Path(t) / "repo" / "新案考试2" / "0007" / "结论.json").read_text(encoding="utf-8"))["补件原因"]["原因"] == "缺清单"))
     for name, good in ok:
         print(("  ✓ " if good else "  ✗ ") + name)
     print("自测：%d/%d 通过" % (sum(g for _, g in ok), len(ok)))

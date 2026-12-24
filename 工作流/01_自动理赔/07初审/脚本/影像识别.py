@@ -510,6 +510,15 @@ def doc_image_urls(bundle, host):
     return picks
 
 
+OWNER = {"名": ""}   # 425：这件案子的出险人姓名（接口包里的）。只用来比，页上只记「是/不是」，不存名字
+OWNER_TYPES = ("发票", "费用清单", "出院小结", "诊断证明", "门诊病历", "入院记录", "病案首页")
+
+
+def set_owner(bundle):
+    data = (bundle or {}).get("scanDetail") or {}
+    OWNER["名"] = str((data.get("data") if isinstance(data.get("data"), dict) else data).get("customername") or "").strip()
+
+
 def page_record(index, cat, lines, score, layout=None, qr=""):
     text = "\n".join(lines)
     kind, why = 单据规则.classify_why(text)
@@ -642,6 +651,8 @@ def page_record(index, cat, lines, score, layout=None, qr=""):
         dx = 单据规则.diagnosis(text)
         if dx:
             rec["诊断"] = dx   # 233：重疾按病种查材料
+    if OWNER["名"] and kind in OWNER_TYPES:
+        rec["本人"] = 单据规则.owner_check(lines, OWNER["名"])
     rec["证据"] = 单据规则.evidence(text)   # 237：重疾按病种查证据
     if kind == "户口本":
         rec["孙辈"] = 单据规则.grandchild_on_hukou(text)
@@ -1568,6 +1579,7 @@ def local_manifest(case_dir):
 def run(bundle, out_dir, host, docs=True):
     reg = ((bundle.get("registerDetail") or {}).get("data") or {}).get("registerInfoDTO") or {}
     known_name = str(reg.get("rgtantname") or "").strip()
+    set_owner(bundle)
     case_no = str(((bundle.get("registerDetail") or {}).get("data") or {}).get("registerInfoDTO", {}).get("rgtno") or "未知")
     engine = make_engine()
     id_ok, id_pages = run_id(engine, bundle, out_dir, host, case_no, known_name)
@@ -2080,6 +2092,9 @@ def redo_docs(case_dir):
         return 3
     case_no = docs[-1].stem.replace("单据识别-", "")
     old = json.loads(docs[-1].read_text(encoding="utf-8-sig"))
+    pack = sorted(out.glob("接口包-*.json"), key=lambda f: f.stat().st_mtime)
+    if pack:
+        set_owner(json.loads(pack[-1].read_text(encoding="utf-8-sig")))
     engine = make_engine()
     started, pages, redone = time.time(), [], 0
     for p in old.get("逐页") or []:
