@@ -85,7 +85,12 @@ $due = -not (Test-Path $Stamp) -or (((Get-Date) - (Get-Item $Stamp).LastWriteTim
 if (-not (Test-Path $Flag) -and -not $due) { exit 0 }
 
 # 上一轮没跑完就跳过（锁超过 90 分钟视为残留；标记留着，等这轮跑完下一分钟再跑）
-if (Test-Path $Lock) { if (((Get-Date) - (Get-Item $Lock).LastWriteTime).TotalMinutes -lt 90) { exit 0 } }
+# 421：超过 90 分钟也先看上一轮的一键还在不在跑——影像多的案子（0311 有 130 张）一轮能超过 90 分钟，不能当残留再开一轮；6 小时封顶
+if (Test-Path $Lock) {
+    $age = ((Get-Date) - (Get-Item $Lock).LastWriteTime).TotalMinutes
+    if ($age -lt 90) { exit 0 }
+    if ($age -lt 360 -and @(Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" | Where-Object { $_.CommandLine -like '*07初审-一键*' }).Count -gt 0) { exit 0 }
+}
 Set-Content $Lock (Get-Date -Format o)
 Remove-Item $Flag -Force -ErrorAction SilentlyContinue
 Set-Content $Stamp (Get-Date -Format o)

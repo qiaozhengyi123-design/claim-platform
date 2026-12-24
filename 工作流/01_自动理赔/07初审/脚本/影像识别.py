@@ -1236,6 +1236,15 @@ def link_continuations(pages):
     return pages
 
 
+def fetch_twice(url, wait=3):
+    """421：下载偶尔断一下，隔几秒再试一次。"""
+    try:
+        return fetch(url)
+    except Exception:
+        time.sleep(wait)
+        return fetch(url)
+
+
 def run_docs(engine, bundle, out_dir, host, case_no, extra_pages=()):
     picks = doc_image_urls(bundle, host)
     if not picks:
@@ -1245,17 +1254,22 @@ def run_docs(engine, bundle, out_dir, host, case_no, extra_pages=()):
     img_dir.mkdir(parents=True, exist_ok=True)
     pages, started = list(extra_pages), time.time()
     for index, (cat, url) in enumerate(picks, len(pages) + 1):
+        name = "单据-%02d.jpg" % index
         try:
-            data = fetch(url)
-            (img_dir / ("单据-%02d.jpg" % index)).write_bytes(data)
+            data = fetch_twice(url)
+            (img_dir / name).write_bytes(data)
             MANIFEST.append({"图片": "单据-%02d.jpg" % index, "类别": cat, "url": url, "md5": hashlib.md5(data).hexdigest()})
-            rec = doc_page(engine, index, cat, data)
+            try:
+                rec = doc_page(engine, index, cat, data)
+            except Exception:
+                rec = doc_page(engine, index, cat, data)   # 421：偶尔认图出错，再认一次
             save_upright(img_dir / ("单据-%02d.jpg" % index), data, rec)
             r0 = rec.get("识别") or {}
             MANIFEST[-1].update(内容键=content_key("", r0.get("类型"), r0), 清晰分=clear_score(rec.get("可信度"), 0))   # 245
             pages.append(rec)
         except Exception as exc:
-            pages.append({"序号": index, "类别": cat, "错误": str(exc)[:200]})
+            # 421：图下到了的写上图名，--redo 时能补认（0310 第 13 页认图失败，没图名，重认也跳过它）
+            pages.append(dict({"序号": index, "类别": cat, "错误": str(exc)[:200]}, **({"图片": name} if (img_dir / name).is_file() else {})))
     out = Path(out_dir)
     if not any("识别" in p for p in pages[len(extra_pages):]):
         # 115：一张都没下载/认出来（地址过期、断网）就不写单据识别——只剩户口本页会被当成「逐页认过、没发票没病历」误判缺件

@@ -454,7 +454,8 @@ def load_docs(path):
                 rows.append(dict(row["兼清单"], 图片=img))
     # 115：下载/认字失败的页（有「错误」没「识别」）记个数，材料规则据此不判缺（那页可能就是缺的那份）
     failed = sum(1 for p in pages if isinstance(p, dict) and p.get("错误") and not p.get("识别") and p.get("图片") not in fix)
-    return {"来源": data.get("模型"), "逐页": rows, "人工更正页数": sum(1 for r in rows if r.get("人工更正")), "没认出页数": failed}
+    return {"来源": data.get("模型"), "逐页": rows, "人工更正页数": sum(1 for r in rows if r.get("人工更正")), "没认出页数": failed,
+            "没认出的页": ["单据-%02d" % p["序号"] for p in pages if isinstance(p, dict) and p.get("错误") and not p.get("识别") and p.get("图片") not in fix and isinstance(p.get("序号"), int)]}
 
 
 def load_policy_occ(path):

@@ -2123,6 +2123,10 @@ def compare(payload):
     else:
         put("C-材料-发票", "发票", "命中", "缺：发票")
 
+    if doc_failed:   # 421：有一页根本没认出来，材料却都齐时照样给通过——那页可能是另一张发票。用户 12-24「我们怕的是错」
+        lost = (payload.get("单据识别") or {}).get("没认出的页") or []
+        add("C-单据-没认出", "材料", "有影像没认出来", "待核", "%s没下载到或没认出来（试过两次），平台不知道里面是什么，请看一眼" % ("、".join(lost[:8]) or "有 %d 页影像" % doc_failed))
+
     # 2. 费用清单（门诊发票也要配门诊清单）
     expense = payload.get("费用证据") or {}
     invs = (payload.get("发票证据") or {}).get("发票") or []
