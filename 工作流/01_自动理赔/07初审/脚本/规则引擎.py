@@ -823,6 +823,36 @@ def _match_more(miss, pages, invs, n_need):
             if not (len(ticket.get(n, "")) >= 8 and ticket[n] in linked) and not any(abs(a - x) <= max(0.5, a * 0.005) for x in pool)]
 
 
+def _page_dates(p):
+    """页上印的日期（识别时存的「指纹」里那些）。老记录没有就是空。"""
+    out = set()
+    for x in p.get("指纹") or []:
+        m = re.fullmatch(r"(20\d{2})(\d{2})(\d{2})", str(x))
+        if m:
+            try:
+                out.add(date(*map(int, m.groups())))
+            except ValueError:
+                pass
+    return out
+
+
+def _other_stay(need, totals, pages, invs):
+    """410：只有一张住院发票要配清单时，有清单不等于是它的清单（0854：发票是 7 月那次住院、清单是 11 月那次，平台却给了通过，用户和审核都没看出来）。
+    金额对不上，返回 (发票, 清单合计, 日期)：两边都读到两个以上日期、最近的也隔了 3 天以上 → 日期是 (发票最早日, 清单最早日)；
+    日期没读全或对得上 → 日期是 None（只在说明里提醒，不拦：清单合计常读错）。金额对得上返回 None。"""
+    if len(need) != 1 or not totals or not _unmatched_invoices(need, totals):
+        return None
+    if not _match_more(need, pages, invs, 2):   # 小计、金额列、页上最大的几个数里有这张票的钱 → 是它的清单
+        return None
+    name = need[0][0]
+    if not next((i for i in invs or [] if isinstance(i, dict) and i.get("住院") and (_cmp_text(i.get("来源图片")).replace(".jpg", "") or "发票") == name), None):
+        return None
+    inv_days = set().union(*[_page_dates(p) for p in pages if _cmp_text(p.get("图片")).replace(".jpg", "") == name] or [set()])
+    list_days = set().union(*[_page_dates(p) for p in pages if _cmp_text(p.get("类型")) == "费用清单"] or [set()])
+    far = len(inv_days) >= 2 and len(list_days) >= 2 and min(abs((a - b).days) for a in inv_days for b in list_days) > 3
+    return need[0], max(totals), (min(inv_days), min(list_days)) if far else None
+
+
 def analyze_docs(pages):
     """云识别逐页结果 → 单据层面的结论。纯函数。AI 认出来的东西只给待核，不直接判命中。"""
     pages = [p for p in (pages or []) if isinstance(p, dict)]
@@ -2060,15 +2090,20 @@ def compare(payload):
                   for t in (p.get("清单合计") or []) if isinstance(t, (int, float))]
         if totals:
             miss = _match_more(_unmatched_invoices(need, totals), doc_pages, invs, len(need))
+            other = _other_stay(need, totals, [p for p in doc_pages if isinstance(p, dict)], invs)
             # 396：简易案件，住院那张有清单、只是门诊清单的金额和门诊发票对不上 → 不卡，给过（用户 12-23 批 0851）。门诊清单根本没交的还是待核
             inp = {_cmp_text(i.get("来源图片")).replace(".jpg", "") or "发票" for i in invs if isinstance(i, dict) and i.get("住院")}
             if miss and material_case_type == "简易案件" and inp & {n for n, _ in need} and not inp & {n for n, _ in miss} and _list_copies(doc_pages)[0] >= len(need):
                 put("C-材料-清单", "费用清单", "通过", "住院清单有、门诊清单也交了，但金额对不上（%s）；简易案件不卡，给过" % "、".join("%s %.2f 元" % m for m in miss))
+            elif other and other[2]:
+                put("C-材料-清单", "费用清单", "待核", "清单和发票不是同一次住院：%s 是 %s 那次（%.2f 元），清单是 %s 那次（%.2f 元）；发票那次缺清单，清单那次缺发票" % (
+                    other[0][0], other[2][0].isoformat(), other[0][1], other[2][1].isoformat(), other[1]))
             elif miss:
                 put("C-材料-清单", "费用清单", "待核", "这几张发票找不到金额对得上的清单：%s；请看是不是没交清单" % "、".join(
                     "%s（%.2f 元）" % m for m in miss))
             else:
-                put("C-材料-清单", "费用清单", "通过", "每张发票都有金额对得上的清单：" + seen_text(["费用清单"]))
+                put("C-材料-清单", "费用清单", "通过", ("有清单，但金额和发票对不上（发票 %.2f 元、清单 %.2f 元），扫一眼是不是同一次的：" % (other[0][1], other[1])
+                                                  if other else "每张发票都有金额对得上的清单：") + seen_text(["费用清单"]))
         else:
             copies, detail_list = _list_copies(doc_pages)
             hint = ("（清单上没读到合计金额，按份数粗看可能有 %d 张发票没配清单，请扫一眼）" % (len(need) - copies)

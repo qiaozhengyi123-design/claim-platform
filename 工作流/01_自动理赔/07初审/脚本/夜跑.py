@@ -177,7 +177,7 @@ def main(argv=None):
     def save(end=""):
         state.update({"更新": datetime.now().isoformat(timespec="minutes"), "排了": len(order), "做完": len(state["件"]), "没做的": [x for x in order if x not in state["件"]], "停在": end})
         done.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
-        if report.parent.is_dir():
+        if report.parent.is_dir() and (end or len(state["件"]) % 10 == 0):   # 410：每 10 件写一次，别每件都推一次 git
             report.write_text(json.dumps(dict(state, 说明="夜跑.py 自动写的：新版重认和原来的比，只比不改"), ensure_ascii=False, indent=2), encoding="utf-8")
     for n, x in enumerate(order, 1):
         if x in state["件"]:
