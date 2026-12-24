@@ -198,6 +198,11 @@ def address_fix(people, evidence, age):
             b2 = b2[len(a2):]
         if [a2, b2] != [a, b]:
             out["说明"].append("%s地址写重复了，删掉重复的" % box[:-2])
+        if not (a2 and b2) and a2 + b2:   # 429：整个写在一段里、另一段空着的，按「镇/乡/街道/路/小区」拆成两段
+            m = re.match(r"(.{1,8}?(?:街道|镇(?!镇)|乡|路|街|大道|小区|花园|家园))(.+)$", a2 + b2)
+            if m:
+                a2, b2 = m.groups()
+                out["说明"].append("%s地址挤在一段里，拆成第四、第五段" % box[:-2])
         now[box] = [a2, b2]
     info = {box: _addr(v[0] + v[1]) for box, v in now.items()}
     proof = [_addr(x) for x in evidence or []]
@@ -239,6 +244,11 @@ def address_fix(people, evidence, age):
     if "申请人信息" in out["改"] and age is not None and age < 18 and (people.get("受托人") or {}).get("姓名"):
         out["改"]["受托人信息"] = list(out["改"]["申请人信息"])
     return out
+
+
+def address_shape(text):
+    """429：地址的样子（查改得对不对用，看不出是哪儿）：汉字换成〇，只留 省市区县镇乡村组… 这些字；数字换成 #。"""
+    return re.sub(r"\d+", "#", re.sub(r"[\u4e00-\u9fa5](?<![省市区县镇乡村组队路街道号栋幢楼单元室户庄屯苑园])", "〇", re.sub(r"[A-Za-z]", "a", str(text or ""))))
 
 
 def address_plan(bundle, pages, id_home=""):
