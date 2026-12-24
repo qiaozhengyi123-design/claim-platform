@@ -1236,11 +1236,16 @@ MANIFEST = []   # 194：这次下载的每张图（图片名/影像类别/下载
 _HUKOU_ONLY = ("户主", "户号", "户别", "籍贯", "曾用名", "婚姻", "文化程度", "兵役", "服务处所", "何时由何地", "宗教", "登记日期", "承办人", "常住人口", "户口")
 
 
+def _is_hukou_cover(lines):
+    """412：是不是户口本首页。「户别」两个字隔得开，常被认成单独的「户」「别」两行（0851，户主就读成了空）；户号也只有首页印。"""
+    return any("户别" in x or "注意事项" in x or "户号" in x for x in lines) or {"户", "别"} <= set(lines)
+
+
 def hukou_head_name(text):
     """396：户口本首页上的户主姓名（读不出返回空）。用户 12-23 批 0851「户口本首页就是申请人，关系很明确」。"""
     lines = [re.sub(r"\s+", "", x) for x in str(text or "").splitlines()]
     at = next((i for i, x in enumerate(lines) if "户主姓名" in x), None)
-    if at is None or not any("户别" in x or "注意事项" in x for x in lines):
+    if at is None or not _is_hukou_cover(lines):
         return ""
     after = [lines[at].split("户主姓名", 1)[1].lstrip(":：")] + lines[at + 1:]
     return next((x for x in after[:5] if re.fullmatch(r"[\u4e00-\u9fa5]{2,4}", x) and not re.search(r"户|住址|登记|机关|公安|派出所|签|专用|事项", x)), "")
@@ -1251,7 +1256,7 @@ def hukou_head(text):
     0850：同一张首页拍了两次，「户号」后面的号码都没读出来，姓名和住址两张读得一字不差。首页版式家家一样，只有这两样能分清是不是同一户。"""
     lines = [re.sub(r"\s+", "", x) for x in str(text or "").splitlines()]
     at = next((i for i, x in enumerate(lines) if "户主姓名" in x), None)
-    if at is None or not any("户别" in x or "注意事项" in x for x in lines):
+    if at is None or not _is_hukou_cover(lines):
         return ""
     label = r"户|住址|登记|机关|公安|派出所|签|专用|事项"
     after = [lines[at].split("户主姓名", 1)[1].lstrip(":：")] + lines[at + 1:]
@@ -1657,6 +1662,7 @@ def selftest():
     again = ["居民户口簿", "户别", "户主姓名", "页9.页", "张某某", "非农业家庭户口", "户号", "住址", "某某省某某县某某镇某某村", "省级公安机关"]
     hk = [content_key("\n".join(x), "户口本") for x in heads + [again, ["户别", "户主姓名", "住址", "户号"]]]
     checks = 清单金额.self_test() + [
+        ("412 「户别」拆成两行、姓名和标签之间隔着住址，也读得出户主；登记卡上没有户主", [hukou_head_name(chr(10).join(x)) for x in (["户", "户", "别", "户主姓名", "某省某县某镇某某村1号", "张某某"], ["常住人口登记卡", "姓名", "张某某", "户主或与户主关系", "子"])] == ["张某某", ""]),
         ("381 户口本首页重拍：户主和住址都一样才算同一张（0850），别的户、没读全的不算", bool(hk[0]) and hk[0] == hk[3] and len(set(hk[:3])) == 3 and hk[4] == ""),
         ("381 户口本传在别的类别里、本机重认，也用存下的键认重拍", content_key("", "户口本", {"户口本键": hk[0]}) == hk[0] and content_key("", "户口本", {}) == ""),
         ("263/264：户口本登记卡页缩图没读出号码 → 原图重认（单据、身份证明两条路都走）", _hukou_redo_demo()),
