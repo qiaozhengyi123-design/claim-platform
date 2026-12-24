@@ -564,7 +564,10 @@ def page_record(index, cat, lines, score, layout=None, qr=""):
     # 367：主脑看 1430 张真图教出来的（认图模型.py）。标题认出来的要 7 成把握才改，没标题的 5 成；没图可学的（身份证明类、户口本、银行卡…）不动
     guess, sure = 认图模型.predict(lines, (layout or {}).get("放大行") or [])
     learned = bool(guess and sure >= (认图模型.SURE if by_title else 认图模型.SURE_WEAK) and kind not in NOT_LEARNED and not str(cat).startswith("身份证明")
-                   and not (kind == "发票" and guess == "医保结算单" and ni >= 2))   # 有票头、票号的就是发票
+                   and not (kind == "发票" and guess == "医保结算单" and ni >= 2)   # 有票头、票号的就是发票
+                   # 416：入院记录、病程记录、出院记录正文写法差不多，学出来的会认混（8234 病程记录认成入院记录）→ 页头单独一行印着标题的，听标题的
+                   and not (by_title == kind and {kind, guess} <= {"入院记录", "住院病历", "出院小结"} and any(
+                       re.fullmatch(r"(首次)?(病程记录|入院记录|出院记录|出院小结)", re.sub(r"\s", "", x)) for x in lines[:4])))
     if learned and guess != kind:
         kind, why, odd_title = guess, "学出来的（把握 %d%%，关键词规则判的是%s）" % (sure * 100, kind), ""
         by_title = ""

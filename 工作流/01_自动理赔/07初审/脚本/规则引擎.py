@@ -626,6 +626,7 @@ def analyze_invoices(records):
     duplicate_numbers = []
     duplicate_pages = []
     detail = []
+    blank = []   # 416：一个金额都没读到的票 (页, 是不是住院票)
     short = []   # 411：自付没读全的票 (页, 最多还差多少)
     numberless = []   # 122：票号没认出但有金额的票，循环完再按金额去重计入（120 本机：0494/0571 金额整张丢）
     for index, item in enumerate(records, 1):
@@ -638,6 +639,8 @@ def analyze_invoices(records):
         names = [x for x in dict.fromkeys([payee] + [_cmp_text(c) for c in (item.get("收款单位候选") or [])]) if x]
         duplicated = bool(number) and number in seen
         page = _cmp_text(item.get("来源图片"))
+        if not duplicated and not any(_invoice_amount(item.get(k)) for k in ("金额合计", "合计", "金额", "现金支付", "个人账户支付", "统筹支付", "统筹推算")):
+            blank.append((page.replace(".jpg", "") or "发票", bool(item.get("住院"))))
         if item.get("自付上限") is not None and not duplicated and _invoice_amount(item["自付上限"]) - cash - account > 0.05:
             short.append((page.replace(".jpg", "") or "发票", round(_invoice_amount(item["自付上限"]) - cash - account, 2)))
         if number and not duplicated:
@@ -713,6 +716,7 @@ def analyze_invoices(records):
         "无票号计入张数": numberless_used,
         "真实自费": total,
         "对不上账": [_cmp_text(x.get("来源图片")).replace(".jpg", "") or "发票" for x in records if isinstance(x, dict) and x.get("金额自检")],   # 414
+        "没读到金额": blank,
         "自付没读全": short if fare_basis == "现金+个人账户" else [],
         "自费口径": fare_basis,
         # 与 R1 同一口径：≥4500 为普通；119：金额一个都没读到时不分类（不是 0 元）
@@ -1346,6 +1350,11 @@ def compare(payload):
         unsure = case_type == "简易案件" and total + sum(x for _, x in short) >= 4500
         if short:
             detail += "；%s 的自付金额没读全，最多还差 %.2f 元%s" % ("、".join(n for n, _ in short), sum(x for _, x in short), "，可能是普通案件，请看一眼" if unsure else "，不影响分类")
+        # 416：老式套打票印得太淡，金额一个都没读到（7325）——以前悄悄少算一张。住院票可能差很多，待核；门诊票只提一句
+        blank = invoice_analysis.get("没读到金额") or []
+        if blank:
+            unsure = unsure or (case_type == "简易案件" and any(w for _, w in blank))
+            detail += "；%s 没读到金额，没算进去，请看一眼" % "、".join(n for n, _ in blank)
         odd = [n for n in invoice_analysis.get("对不上账") or [] if n not in [x for x, _ in short]]
         if odd:
             detail += "；%s 的统筹、账户、现金加起来不等于合计，可能有数读错，请看一眼" % "、".join(odd)
