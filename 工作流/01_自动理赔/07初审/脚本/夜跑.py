@@ -100,6 +100,18 @@ def dup_names(d):
     return {x.get("图片"): str(x.get("依据") or "").split("（")[0] for x in (回归样本._load(d / "重复影像.json") or {}).get("重复") or []}
 
 
+def address_note(d, pages):
+    """427：理赔层地址会怎么改——先只记种类（说明里没有地址原文），不真改。"""
+    pack = 回归样本._latest(d, "接口包-*.json")
+    if not pack:
+        return {}
+    import 规则引擎
+    ocr = 回归样本._load(回归样本._latest(d, "影像OCR字段-*.json") or d / "_无") or {}
+    x = 规则引擎.address_plan(回归样本._load(pack) or {}, pages, str((ocr.get("字段") or {}).get("住址") or ""))
+    got = {"会改": x["说明"] if x["改"] else [], "人工": x["人工"] + ([x["受托人"]] if x["受托人"] else [])}
+    return {"地址": {k: v for k, v in got.items() if v}} if any(got.values()) else {}
+
+
 def summary(old_dir, new_dir):
     a, b, tail = pages_of(old_dir), pages_of(new_dir), new_dir.name[-4:]
     out = {"尾号": tail, "页数": len(b)}
@@ -119,6 +131,10 @@ def summary(old_dir, new_dir):
             (new_dir / "对比结果-新.json").write_text(json.dumps(new, ensure_ascii=False, indent=2), encoding="utf-8")
     except Exception as e:
         c["规则变了"] = ["没比成：%s" % clean(e)]
+    try:
+        c.update(address_note(new_dir, list(b.values())))
+    except Exception as e:
+        c["地址"] = {"没比成": clean(e)}
     return dict(out, **{k: v for k, v in c.items() if v})
 
 
@@ -163,7 +179,7 @@ def exam_pack(d, until, repo, run_cmd=recognize):
         dst.mkdir(parents=True, exist_ok=True)
         (dst / "结论.json").write_text(json.dumps({"没过的": [{k: r.get(k) for k in ("编号", "状态", "说明")} for r in odd], "补件原因": why}, ensure_ascii=False, indent=1), encoding="utf-8")
         pushed = export_exam(d, d, repo)
-    return dict({"尾号": d.name[-4:], "页数": len(pages_of(d)), "没过的": ["%s %s" % (r.get("编号"), r.get("状态")) for r in odd], "补过件": bool(why)}, **({"已推": pushed} if repo else {}))
+    return dict({"尾号": d.name[-4:], **address_note(d, list(pages_of(d).values())), "页数": len(pages_of(d)), "没过的": ["%s %s" % (r.get("编号"), r.get("状态")) for r in odd], "补过件": bool(why)}, **({"已推": pushed} if repo else {}))
 
 
 def main(argv=None):

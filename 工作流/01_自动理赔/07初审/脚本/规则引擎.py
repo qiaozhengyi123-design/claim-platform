@@ -164,43 +164,105 @@ def check_address(address):
 
 
 _AREAS = "偃师|孟津|伊川|嵩县|宜阳|新安|汝阳|栾川|洛宁|涧西|西工|老城|瀍河|洛龙|伊滨"
+_UNITS = "组|队|栋|幢|号楼|单元|室|号|户"
 
 
-def address_issues(applicant, insured, trustee, age):
-    """426：用户 12-24 讲的理赔层地址——五段：省、市、区（下拉选的）+ 第四段（镇、街道、小区）+ 第五段（村组、门牌、单元号）。
-    申请人、客户两处都看：缺哪段、写重复了、不够细的报出来；两处只要都合理就给过，同一个村（小区）却写了不同的组（楼栋、门牌）才算明显错误。
-    被保人未成年：受托人应该就是申请人，没填或不是同一个人 = 领款人录错了，转人工。返回问题列表；接口包没这些字段就是空。"""
-    out, full = [], {}
-    for name, person in (("申请人", applicant), ("客户", insured)):
-        seg = [re.sub(r"\s", "", str(x or "")) for x in (person or {}).get("地址") or []]
-        if len(seg) != 5 or not any(seg):
+def _addr(text):
+    """一段地址 → (在哪个村/小区, {单位: 数}, 村/小区后面那截原文)。村名只比最后三个字（前面粘着镇名）。"""
+    s = re.sub(r"\s|第(?=[\d一二三四五六七八九十])|[-—]", "", str(text or ""))
+    ms = list(re.finditer(r"([\u4e00-\u9fa5]{2})(村|小区|花园|家园|社区|苑|庄|屯)", s))
+    place, rest = (ms[-1].group(), s[ms[-1].end():]) if ms else ("", s)
+    nums = {}
+    for n, u in re.findall(r"(\d+|[一二三四五六七八九十]+)(%s)" % _UNITS, rest):
+        nums[u] = int(n) if n.isdigit() else _cn_int(n)
+    return place, nums, rest
+
+
+def address_fix(people, evidence, age):
+    """427：理赔层地址按现有资料改（用户 12-24）：写重复的删掉重复；缺组、缺门牌的照资料补；同一个村/小区、只有组或门牌不一样的，照资料改成一致；
+    不是同一个村镇小区的不动、给过。成年人两处是同一个人，一起改；未成年的受托人跟申请人走。资料 = 系统里另一处地址、身份证、病历、首页、户口本上印的地址。
+    返回 {"改": {"申请人信息": [第四段, 第五段], …}, "说明": [...], "人工": [...]}；省市区没选全、资料里找不到依据的进「人工」。"""
+    segs, out = {}, {"改": {}, "说明": [], "人工": []}
+    for box, who in (("申请人信息", "申请人"), ("客户信息", "出险人")):
+        seg = [re.sub(r"\s", "", str(x or "")) for x in ((people or {}).get(who) or {}).get("地址") or []]
+        if len(seg) == 5 and any(seg):
+            segs[box] = seg
+            if not all(seg[:3]):
+                out["人工"].append("%s地址的省市区没选全" % box[:-2])
+    now = {}
+    for box, seg in segs.items():   # ① 重复的删掉
+        a, b = seg[3], seg[4]
+        cut = lambda x: re.sub(r"^(?:[\u4e00-\u9fa5]{2,3}省)?(?:[\u4e00-\u9fa5]{2,3}市(?!场|政|民))?(?:(?:%s)(?:区|县|市)?)?" % _AREAS, "", x) or x
+        a2, b2 = cut(a), cut(b)
+        if len(a2) >= 2 and b2.startswith(a2) and len(b2) > len(a2):
+            b2 = b2[len(a2):]
+        if [a2, b2] != [a, b]:
+            out["说明"].append("%s地址写重复了，删掉重复的" % box[:-2])
+        now[box] = [a2, b2]
+    info = {box: _addr(v[0] + v[1]) for box, v in now.items()}
+    proof = [_addr(x) for x in evidence or []]
+
+    def vote(place, units=None):
+        """资料里这个村/小区的组、门牌：都一致才算数，返回 (那截原文, 几处支持)。"""
+        hit = [(n, r) for p, n, r in proof if p and p == place and n]
+        if not hit:
+            return "", 0
+        best = max(hit, key=lambda h: (sum(all(h[0].get(u, v) == v for u, v in o.items()) for o, _ in hit), len(h[0])))
+        ok = sum(all(best[0].get(u, v) == v for u, v in o.items()) for o, _ in hit)
+        return (re.match(r"(?:(?:\d+|[一二三四五六七八九十]+)(?:%s))+" % _UNITS, best[1]) or re.match("", "")).group(), ok if ok * 2 > len(hit) else 0
+    for box in list(now):   # ② 缺组、缺门牌的补
+        place, nums, rest = info[box]
+        if nums or not segs[box][3] + segs[box][4]:
             continue
-        lack = [n for n, v in zip(("省", "市", "区县", "第四段（镇、街道、小区）", "第五段（村组、门牌号）"), seg) if not v]
-        tail = seg[3] + seg[4]
-        if lack:
-            out.append("%s地址没填%s" % (name, "、".join(lack)))
-        elif re.search(r"省|市(?!场|政|民)|(?:%s)(?:区|县|市)" % _AREAS, tail) or (len(seg[3]) >= 2 and seg[4].startswith(seg[3])):
-            out.append("%s地址写重复了（后两段里又写了一遍前面的）" % name)
-        else:
-            out += ["%s地址：%s" % (name, x) for x in _cmp_issues(check_address("某省某市某区" + tail))]
-        full[name] = tail
-    if len(full) == 2:
-        # 同一个村、同一个小区，组/栋/单元/室/号却不一样
-        place = lambda s: set(re.findall(r"([\u4e00-\u9fa5]{2,3}(?:村|小区|花园|家园|苑))", s))
-        nums = lambda s: {u: n for n, u in re.findall(r"([\d一二三四五六七八九十]+)\s*(组|栋|幢|号楼|单元|室|号)", s)}
-        a, b = full["申请人"], full["客户"]
-        x, y = nums(a), nums(b)
-        cn = lambda v: str(int(v)) if v.isdigit() else str(_cn_int(v))
-        odd = [u for u in x if u in y and cn(x[u]) != cn(y[u])]
-        if place(a) & place(b) and odd:
-            out.append("申请人和客户的地址同一个地方、%s却不一样" % "、".join(odd))
-    if age is not None and age < 18 and trustee is not None:
-        same = lambda k: str((trustee or {}).get(k) or "").strip().upper() == str((applicant or {}).get(k) or "").strip().upper()
-        if not (trustee.get("姓名") or trustee.get("证件号")):
-            out.append("未成年件没有受托人：领款人可能录错了，转人工")
-        elif not same("姓名") or (trustee.get("证件号") and (applicant or {}).get("证件号") and not same("证件号")):
-            out.append("未成年件受托人和申请人不是同一个人：领款人可能录错了，转人工")
+        other = [i for b, i in info.items() if b != box and i[0] == place and place and i[1]]
+        text, n = vote(place)
+        if not n and other:
+            text, n = other[0][2], 1
+        if text and n:
+            now[box][1] += text
+            info[box] = _addr(now[box][0] + now[box][1])
+            out["说明"].append("%s地址缺组或门牌，照资料补上" % box[:-2])
+        elif not check_address("某省某市某区" + "".join(now[box]))["通过"]:
+            out["人工"].append("%s地址缺组或门牌，资料里也没找到" % box[:-2])
+    if len(now) == 2:   # ③ 同一个地方、数不一样的改一致
+        (b1, i1), (b2, i2) = info.items()
+        differ = [u for u in i1[1] if u in i2[1] and i1[1][u] != i2[1][u]]
+        if i1[0] and i1[0] == i2[0] and differ:
+            back = {b: sum(1 for p, n, _ in proof if p == i[0] and any(u in n for u in differ) and all(n.get(u, i[1][u]) == i[1][u] for u in differ)) for b, i in info.items()}
+            win, lose = (b1, b2) if back[b1] > back[b2] else (b2, b1)
+            if back[win] > back[lose]:
+                now[lose] = list(now[win])
+                out["说明"].append("两处地址同一个地方、%s不一样，照资料改成一致" % "、".join(differ))
+            else:
+                out["人工"].append("两处地址同一个地方、%s不一样，资料里看不出哪个对" % "、".join(differ))
+    out["改"] = {b: v for b, v in now.items() if v != segs[b][3:]}
+    if "申请人信息" in out["改"] and age is not None and age < 18 and (people.get("受托人") or {}).get("姓名"):
+        out["改"]["受托人信息"] = list(out["改"]["申请人信息"])
     return out
+
+
+def address_plan(bundle, pages, id_home=""):
+    """427：接口包 + 这件认出来的单据 → 地址怎么改、受托人有没有问题（一键、夜跑共用）。"""
+    people = relation_people(bundle)
+    scan = ((bundle or {}).get("scanDetail") or {}).get("data") or (bundle or {}).get("scanDetail") or {}
+    try:
+        age = calc_age(str(scan.get("custbirthday") or "")[:10])
+    except Exception:
+        age = None
+    proof = [x for p in pages or [] if isinstance(p, dict) for x in p.get("家庭地址") or []] + ([id_home] if id_home else [])
+    return dict(address_fix(people, proof, age), 受托人=trustee_issue(people, age), 未成年=age is not None and age < 18)
+
+
+def trustee_issue(people, age):
+    """426：未成年的受托人就该是申请人；没有、或不是同一个人 = 领款人录错了，转人工（用户说极少）。接口包没这栏不看。"""
+    t, a = (people or {}).get("受托人"), (people or {}).get("申请人") or {}
+    if age is None or age >= 18 or t is None:
+        return ""
+    if not (t.get("姓名") or t.get("证件号")):
+        return "未成年件没有受托人：领款人可能录错了，转人工"
+    if t.get("姓名") != a.get("姓名") or (t.get("证件号") and a.get("证件号") and t["证件号"] != a["证件号"]):
+        return "未成年件受托人和申请人不是同一个人：领款人可能录错了，转人工"
+    return ""
 
 
 def _cn_int(v):

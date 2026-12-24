@@ -651,6 +651,10 @@ def page_record(index, cat, lines, score, layout=None, qr=""):
         dx = 单据规则.diagnosis(text)
         if dx:
             rec["诊断"] = dx   # 233：重疾按病种查材料
+    if kind not in ("发票", "费用清单"):
+        homes = 单据规则.home_addresses(lines)
+        if homes:
+            rec["家庭地址"] = homes   # 427：只存本机
     if OWNER["名"] and kind in OWNER_TYPES:
         rec["本人"] = 单据规则.owner_check(lines, OWNER["名"])
     rec["证据"] = 单据规则.evidence(text)   # 237：重疾按病种查证据
