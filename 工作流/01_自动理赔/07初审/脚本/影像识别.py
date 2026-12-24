@@ -686,7 +686,7 @@ def invoices_from(pages):
                      "收款单位候选": r.get("医院候选", []), "狂犬": bool(r.get("狂犬")),
                      "金额合计": r.get("金额合计", 0), "现金支付": r.get("现金支付", 0),
                      "个人账户支付": r.get("个人账户支付", 0), "统筹支付": r.get("统筹支付"), "统筹推算": r.get("统筹推算"),   # 369：没读到就是空，别写成 0（写成 0 就成了「医保没报」）
-                    
+                     "自付上限": 单据规则.self_pay_cap(r),
                      "住院": bool(r.get("住院")), "费用构成": r.get("费用构成", {}), "只收诊费": bool(r.get("只收诊费")), "明细": r.get("明细", []), "来源图片": p["图片"],
                      "金额来源": r.get("金额来源", "认字"), "二维码金额": r.get("二维码金额"), "金额不一致": r.get("金额不一致", ""),
                      "票号来源": r.get("票号来源", "认字"), "票号不一致": r.get("票号不一致", ""), "查验链接": r.get("查验链接", "")})
@@ -763,7 +763,9 @@ def doc_page(engine, index, cat, data):
         sides = {"上": other[:y0], "下": other[y1:], "左": other[:, :x0], "右": other[:, x1:]}
         lst = one_page(engine, index, cat, jpg(max(sides.values(), key=lambda m: m.shape[0] * m.shape[1])))["识别"]
         LAST_TEXT.pop("合拍", None)
-        if inv.get("类型") == "发票" and inv.get("金额合计") and lst.get("类型") == "费用清单":
+        # 411：旁边露出别的清单一个角（0858-06：只有两三个数、没标题没合计）不算合拍
+        real = lst.get("清单合计") or lst.get("清单标题") or lst.get("页码") or (lst.get("金额个数") or 0) >= 6
+        if inv.get("类型") == "发票" and inv.get("金额合计") and lst.get("类型") == "费用清单" and real:
             keep = {k: rec["识别"][k] for k in ("转正", "转正方向", "倒置纠正") if k in rec["识别"]}
             for r in (inv, lst):
                 for k in ("转正", "转正方向", "倒置纠正"):
@@ -836,6 +838,7 @@ def one_page(engine, index, cat, data):
     rec = hukou_full_res(engine, index, cat, data, rec, turned)
     rec = list_full_res(engine, index, cat, data, rec, turned)
     rec = invoice_full_res(engine, index, cat, data, rec, turned, first_text if first_text != "\n".join(lines) else "")
+    单据规则.fill_payment(rec["识别"])   # 411
     LAST_TEXT["行"] = lines
     if flipped:
         rec["识别"]["倒置纠正"] = True
@@ -2007,7 +2010,8 @@ def make_engine(model=None):
     # 354：用户 12-22「重任务白天不要做」——规定了 DSH 也会忘（12-21、12-22 两天白天各跑了 5 小时），锁进认字引擎：
     # 每天 08:00~18:00 只有 07初审-一键（值守跑新件，CLAIM_OCR_CALLER=一键）能认字；别的脚本（体检、逐页重认、手写的循环）一律拒绝，18:00 后照常
     import time as _t
-    if 8 <= _t.localtime().tm_hour < 18 and os.environ.get("CLAIM_OCR_CALLER", "") != "一键":
+    # 411：用户 12-24「不用放今晚了，最近年底没那么多案子，火力全开」——年底前白天也放行（夜跑.py 会给值守让路），2027-01-01 起自动恢复
+    if _t.localtime().tm_year >= 2027 and 8 <= _t.localtime().tm_hour < 18 and os.environ.get("CLAIM_OCR_CALLER", "") != "一键":
         raise SystemExit("DAYTIME_BLOCK 白天 08:00~18:00 只有值守跑新件能认字；重认/体检/逐页认图请 18:00 以后再跑")
     from rapidocr import RapidOCR
     model = (model if model is not None else os.environ.get("CLAIM_OCR_MODEL", "")).strip().lower()

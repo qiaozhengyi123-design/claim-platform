@@ -102,6 +102,9 @@ TYPE_RULES = [
     ("门诊病历", lambda s: any(k in s for k in ("门诊病历", "门急诊病历", "门(急)诊病历", "就诊记录"))),
     # 067：病理报告单独一类（重疾/癌症必须要，原来混在检查报告里）
     ("病理报告", lambda s: any(k in s for k in _PATHO)),
+    # 411：感染病原体测序报告的说明页、检测范围页（0858-44/46/47），没有「报告单」这类字
+    ("检查报告", lambda s: not re.search(r"查房|病程|主诉|医嘱", s) and (sum(k in s for k in ("测序", "耐药基因", "毒力基因", "病原体", "序列数", "相对丰度")) >= 2
+                                                              or (s.count("菌") >= 15 and s.count("病毒") >= 3))),
     # 345：费用明细里的项目名「X线摄影成像」「计算机体层成像（CT）」不算检查报告（DSH 342：0815-06）——有数量/单价+金额表头的不认
     ("检查报告", lambda s: not (("数量" in s or "单价" in s) and "金额" in s) and any(k in s for k in ("报告单", "检查报告", "检验报告", "影像诊断", "图文报告",
                                                         "成像", "检查所见", "超声所见", "影像所见", "检查结论"))),
@@ -449,7 +452,7 @@ def title_type(titles):
     for line in titles or []:
         t = _flat(line)
         for kind, keys in TITLE_RULES:
-            if any(k in t for k in keys):
+            if any(k in (t.replace("病理科", "") if kind == "病理报告" else t) for k in keys):   # 411：病理科也出感染检测（0858 四页），「病理科」三个字不算
                 return kind
     # 309：标题里带「结算」、长得像单据标题（以 凭证/单/表… 结尾）的，都是结算类（DSH 308：「出院结算凭证」不在词表，被正文金额带成清单）
     for line in titles or []:
@@ -561,6 +564,84 @@ def cn_upper_amount(text):
     return value if value > 0 else None
 
 
+_PAY = ("统筹支付", "个人账户支付", "现金支付")
+# 411：不是这三项、但也替病人付了钱的栏目。这些不是 0 就不能用「合计减另外两项」
+_OTHER_FUND = r"(?:大病补充保险报销|大额[（(]病[)）]保险报销|其他医保支付|医疗救助|公务员补助|师职补助|医院负担)[:：]?(\d+(?:\.\d{1,2})?)"
+
+
+def fix_payments(out, text):
+    """411：三项支付没读准的，用票面合计对账改过来（新案考试 0851~0859：6 张错的都是这几种）。只改对得上账的，改了记在「金额对账」。"""
+    s = "\n".join(re.sub(r"\s", "", ln) for ln in (text or "").splitlines())
+    total = out.get("金额合计")
+    if any(float(x) > 0 for x in re.findall(_OTHER_FUND, s)):
+        out["有其他报销"] = True
+    if not total:
+        return out
+    # 普通电子发票的备注「统筹：0 账户：130.54 现金：50.96」（0851-03）：三个数加起来正好是合计才用
+    n = r"[:：](\d+(?:\.\d{1,2})?)\s*"
+    m = re.search("统筹" + n + "账户" + n + "现金" + n, s)
+    if m and abs(sum(map(float, m.groups())) - total) < 0.011:
+        out.update(zip(_PAY, map(float, m.groups())))
+        out["金额对账"] = "备注里的统筹、账户、现金"
+        return out
+    # 老式套打发票字印低了一行（0851-04）：「统筹记帐：/现金支付：」两个栏目挨着，后面第一个数是统筹的。票上另有一个数 = 合计减它，才算对上
+    m = re.search(r"统筹记[帐账][:：]?\n现金支付[:：]?\n?(\d+\.\d{1,2})", s)
+    if m:
+        out.pop("现金支付", None)
+        own = [float(x) for x in re.findall(r"(?<![\d.,])(\d+\.\d{2})(?![\d.])", s) if abs(total - float(m.group(1)) - float(x)) <= 0.1]
+        if own:
+            out.update({"统筹支付": round(total - own[0], 2), "现金支付": own[0], "个人账户支付": 0.0, "金额对账": "套打错行，按栏目顺序和合计对出来的"})
+        return out
+    # 现金被红章盖住，只读出开头几位（0854-01「2872.44」读成「2」，后面跟着乱字）：应付的数正好以它开头，才换
+    pool, acct, cash = (out.get(k) for k in _PAY)
+    m = re.search(r"现金支付[:：]?\n?(\d+)([^\d.,\n个大其退人账])", s)
+    if m and pool is not None and cash == float(m.group(1)) and not out.get("有其他报销"):
+        due = round(total - pool - (acct or 0), 2)
+        if due > cash and ("%.2f" % due).startswith(m.group(1)):
+            out.update({"现金支付": due, "个人账户支付": acct or 0.0, "金额对账": "现金被章盖住只读出开头，按合计减统筹算"})
+            return out
+    # 三项都读到了、加起来却不等于合计：多半是认错一位数字（老发票 19 张不平里 12 张是这样）。拿大写金额当裁判
+    pay = {k: out.get(k) for k in _PAY}
+    if None in pay.values() or abs(sum(pay.values()) - total) < 0.011 or out.get("有其他报销"):
+        return out
+    m = re.search(r"大写[)）]?[:：]?\n?([" + _CN_ALL + r"]{2,})", s)
+    upper = (cn_upper_amount(m.group(1)) if m else None) or next((v for v in (cn_upper_amount(x) for x in s.split("\n") if len(x) >= 3 and re.fullmatch("[" + _CN_ALL + "]+", x)) if v), None)
+    if upper and abs(sum(pay.values()) - upper) < 0.011:
+        out.update({"金额合计": upper, "金额对账": "小写合计认错，按大写"})
+    elif upper and abs(upper - total) < 0.011:
+        fix = []
+        for k, v in pay.items():
+            want = round(total - sum(pay.values()) + v, 2)
+            x, y = "%.2f" % v, "%.2f" % want
+            if v > 0 and want > 0 and len(x) == len(y) and sum(c != d for c, d in zip(x, y)) == 1:
+                fix.append((k, want))
+        if len(fix) == 1:   # 两项都说得通时分不清是哪个错，不改
+            out.update({fix[0][0]: fix[0][1], "金额对账": "%s认错一位数，按合计（大写小写一致）改" % fix[0][0]})
+    return out
+
+
+def self_pay_cap(r):
+    """411：现金或个人账户没读到、或者三项加起来不够合计 → 自付最多可能是 合计 − 统筹；都读全、对得上账的返回 None。"""
+    pay = [r.get(k) for k in _PAY]
+    if not r.get("金额合计") or (None not in pay and r["金额合计"] - sum(pay) < 0.05):
+        return None
+    return round(r["金额合计"] - (pay[0] if pay[0] is not None else r.get("统筹推算") or 0), 2)
+
+
+def fill_payment(out):
+    """411：合计和另外两项都读到、只缺一项 → 缺的 = 合计 − 另外两项（0858 三张：个人账户被红章盖住）。所有认字都试完了才调。
+    有别的报销（大病、救助…）不算；住院票账户缺、现金又不是 0 时，差出来的钱说不准是现金读错还是账户，不算。"""
+    miss = [k for k in _PAY if out.get(k) is None]
+    if out.get("类型") != "发票" or not out.get("金额合计") or len(miss) != 1 or miss[0] == "统筹支付" or out.get("有其他报销"):
+        return out   # 缺统筹的走原来的「统筹推算」
+    left = round(out["金额合计"] - sum(out[k] for k in _PAY if k != miss[0]), 2)
+    if left < -0.05 or (miss[0] == "个人账户支付" and left > 0.05 and out["现金支付"] > 0):
+        return out
+    out[miss[0]] = max(left, 0.0)
+    out["金额对账"] = "%s没读到，按合计减另外两项算" % miss[0]
+    return out
+
+
 def invoice_fields(text):
     """发票上抠：号码（查重用）、合计、医院、各支付项。抠不到的不写。"""
     s = _flat(text)
@@ -592,6 +673,7 @@ def invoice_fields(text):
     if not out.get("金额合计") and all(out.get(k) is not None for k in ("统筹支付", "个人账户支付", "现金支付")):
         # 303：总金额栏读不到（DSH 302：0694 三张），统筹+个人账户+现金三项都读到 → 相加记「金额推算」，只给清单对发票用，不当票面金额
         out["金额推算"] = round(out["统筹支付"] + out["个人账户支付"] + out["现金支付"], 2)
+    fix_payments(out, text)
     if out.get("统筹支付") is None and re.search(r"医保.{0,2}型[:：]?(?:普通|全)?自费", re.sub(r"\s", "", s)):
         out["统筹推算"] = 0.0   # 374：票上写着「医保类型：自费」就是医保没报
     elif out.get("统筹支付") is None and out.get("金额合计") and out.get("现金支付") is not None and (
@@ -1049,6 +1131,20 @@ def selftest():
         ("门诊病历写医嘱口服仍是门诊病历", classify("门诊病历 主诉 咳嗽 医嘱：口服 阿莫西林") == "门诊病历"),
         ("诊断证明写医嘱口服仍是诊断证明", classify("诊断证明书 住院号 99 诊断 骨折 医嘱：口服 休息") == "诊断证明"),
         ("三维成像图文报告", classify("三维彩色成像图文报告 超声所见 胎儿") == "检查报告"),
+        ("411：病理科出的感染检测不是病理报告，真病理照认", title_type(["某医院病理科", "常见感染病原体检测"]) != "病理报告" and title_type(["某医院病理科", "病理检查报告单"]) == "病理报告"),
+        ("411：病原体测序报告的说明页、检测范围页 = 检查报告；病程里提到的不算", [classify(t) for t in ("相对丰度：将病原体按细菌真菌分类 突变率 耐药基因 第3页/共6页", "大肠杆菌" * 16 + "腺病毒" * 4, "查房记录 病原体测序未检出耐药基因")].count("检查报告") == 2),
+        ("411：电子发票备注「统筹：账户：现金：」加起来等于合计才用", [invoice_fields("电子发票（普通发票）\n(小写)¥100.00\n统筹：0\n账户：70.50\n现金：%s" % c).get("个人账户支付") for c in ("29.50", "39.50")] == [70.5, None]),
+        ("411：老式套打发票错行，按合计对出来；对不出来就不当读到了", [[f.get(k) for k in ("统筹支付", "现金支付")] for f in (invoice_fields("费用合计：1000.00\n合计(大写)壹仟元整\n%s\n统筹记帐：\n现金支付：\n700.0\n个人账" % x) for x in ("299.95", "250.00"))]
+         == [[700.05, 299.95], [None, None]]),
+        ("411：现金被章盖住只读出开头 → 合计减统筹；整数现金后面没乱字、有别的报销的不动", [invoice_fields("(小写)1000.00\n医保统筹基金支付：600.00\n个人账户支付：0\n%s" % t).get("现金支付") for t in ("现金支付：\n4阳布", "现金支付：4", "医疗救助：10\n现金支付：\n4阳布", "现金支付：\n7阳布")]
+         == [400.0, 4.0, 4.0, 7.0]),
+        ("411：认错一位数，大写金额当裁判；两项都可能错的不改", [[f.get("金额合计"), f.get("统筹支付"), f.get("现金支付")] for f in (invoice_fields("金额合计（大写）：%s\n(小写)%s\n医保统筹基金支付：%s\n个人账户支付：0\n现金支付：%s" % x) for x in (
+            ("壹仟元整", "1600.00", "600.00", "400.00"), ("壹仟元整", "1000.00", "600.00", "480.00"), ("壹仟元整", "1000.00", "0", "7000.00"), ("壹仟元整", "1000.00", "600.05", "400.05")))]
+         == [[1000.0, 600.0, 400.0], [1000.0, 600.0, 400.0], [1000.0, 0.0, 1000.0], [1000.0, 600.05, 400.05]]),
+        ("411：自付没读全 → 给出最多可能是多少", [self_pay_cap(dict({"金额合计": 100.0}, **x)) for x in ({"统筹支付": 60.0, "现金支付": 40.0, "个人账户支付": 0.0}, {"统筹支付": 60.0}, {"统筹支付": 60.0, "现金支付": 3.0, "个人账户支付": 0.0}, {})] == [None, 40.0, 40.0, 100.0]),
+        ("411：只缺一项 → 合计减另外两项；缺账户但现金不是 0、钱又对不上的不算", [fill_payment(dict({"类型": "发票", "金额合计": 100.0}, **x)).get(k) for k, x in (
+            ("个人账户支付", {"统筹支付": 60.0, "现金支付": 0.0}), ("个人账户支付", {"统筹支付": 0.0, "现金支付": 100.0}), ("个人账户支付", {"统筹支付": 60.0, "现金支付": 3.0}),
+            ("现金支付", {"统筹支付": 60.0, "个人账户支付": 10.0}), ("现金支付", {"统筹支付": 60.0, "个人账户支付": 10.0, "有其他报销": True}))] == [40.0, 0.0, None, 30.0, None]),
         ("病理报告单独认", classify("病理诊断报告单 病理号 B999 镜下所见 免疫组化") == "病理报告"),
         ("标题定类型：病案首页", title_type(["某县人民医院", "住院病案首页"]) == "病案首页"),
         ("标题定类型：住院费用清单算清单不算病历", title_type(["住院费用清单"]) == "费用清单"),

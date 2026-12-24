@@ -65,7 +65,7 @@ def recognize(case_dir, until, busy=duty_ocr, cmd=None):
     # 虚拟环境里的 python.exe 只是个壳，真干活的是它再起的子进程——暂停、停掉壳没用，直接用底下那个 python
     env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONPATH=os.pathsep.join(x for x in sys.path if "site-packages" in x))
     p = subprocess.Popen(cmd or [getattr(sys, "_base_executable", "") or sys.executable, str(HERE / "影像识别.py"), "--redo", str(case_dir)], cwd=str(HERE), env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                         creationflags=0x08000000 if os.name == "nt" else 0)
+                         creationflags=0x08000040 if os.name == "nt" else 0)   # 411：0x40 = 最低优先级，自动付款、值守、浏览器要用电脑时先给它们
     held = False
     while p.poll() is None:
         if datetime.now() >= until:
@@ -140,7 +140,8 @@ def export_exam(old_dir, new_dir, repo):
 
 def main(argv=None):
     ap = argparse.ArgumentParser()
-    ap.add_argument("--first", default=""); ap.add_argument("--exam-from", default=""); ap.add_argument("--recent", type=int, default=40)
+    ap.add_argument("--first", default=""); ap.add_argument("--exam", default=""); ap.add_argument("--tag", default="");   # 411：--exam 点名当考题的尾号；--tag 这一轮的名字（白天接着跑，别和昨晚那轮混）
+    ap.add_argument("--exam-from", default=""); ap.add_argument("--recent", type=int, default=40)
     ap.add_argument("--until", default="07:30"); ap.add_argument("--exam-repo", default=""); ap.add_argument("--selftest", action="store_true")
     a = ap.parse_args(argv)
     if a.selftest:
@@ -148,7 +149,7 @@ def main(argv=None):
     now = datetime.now()
     until = datetime.combine(now.date(), datetime.strptime(a.until, "%H:%M").time())
     until += timedelta(days=1) if until <= now else timedelta(0)
-    day = (now if now.hour >= 12 else now - timedelta(days=1)).strftime("%Y%m%d")
+    day = a.tag or (now if now.hour >= 12 else now - timedelta(days=1)).strftime("%Y%m%d")
     root = BASE / "私有" / "夜跑" / day
     root.mkdir(parents=True, exist_ok=True)
     lock = open(root / "夜跑.lock", "a+")
@@ -166,7 +167,7 @@ def main(argv=None):
             if 回归样本._latest(d, "单据识别-*.json") and any((d / "影像").glob("单据-*.jpg")):
                 cases[d.name[-4:]] = d
     order = [x for x in a.first.split(",") if x in cases]
-    exam = sorted(x for x in cases if a.exam_from and x >= a.exam_from)
+    exam = [x for x in a.exam.split(",") if x in cases] + sorted(x for x in cases if a.exam_from and x >= a.exam_from)
     order += [x for x in exam if x not in order]
     order += [x for x in sorted(cases, reverse=True) if x not in order][:max(0, a.recent)]
     done = root / "进度.json"

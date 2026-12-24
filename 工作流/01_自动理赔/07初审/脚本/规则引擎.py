@@ -626,6 +626,7 @@ def analyze_invoices(records):
     duplicate_numbers = []
     duplicate_pages = []
     detail = []
+    short = []   # 411：自付没读全的票 (页, 最多还差多少)
     numberless = []   # 122：票号没认出但有金额的票，循环完再按金额去重计入（120 本机：0494/0571 金额整张丢）
     for index, item in enumerate(records, 1):
         item = item if isinstance(item, dict) else {}
@@ -637,6 +638,8 @@ def analyze_invoices(records):
         names = [x for x in dict.fromkeys([payee] + [_cmp_text(c) for c in (item.get("收款单位候选") or [])]) if x]
         duplicated = bool(number) and number in seen
         page = _cmp_text(item.get("来源图片"))
+        if item.get("自付上限") is not None and not duplicated and _invoice_amount(item["自付上限"]) - cash - account > 0.05:
+            short.append((page.replace(".jpg", "") or "发票", round(_invoice_amount(item["自付上限"]) - cash - account, 2)))
         if number and not duplicated:
             seen.add(number)
             unique.append({
@@ -709,6 +712,7 @@ def analyze_invoices(records):
         "去重后张数": len(counted),
         "无票号计入张数": numberless_used,
         "真实自费": total,
+        "自付没读全": short if fare_basis == "现金+个人账户" else [],
         "自费口径": fare_basis,
         # 与 R1 同一口径：≥4500 为普通；119：金额一个都没读到时不分类（不是 0 元）
         "案件类型": classify_case(total) if total > 0 else None,
@@ -1336,8 +1340,13 @@ def compare(payload):
             detail = "现金+个人账户 %.2f 元 → %s" % (total, case_type)
         if invoice_analysis.get("无票号计入张数"):
             detail += "（含 %d 张没认出票号的票，按金额去重计入）" % invoice_analysis["无票号计入张数"]
-        add("R1", "案件", "案件分类（发票自费）", "通过", detail)
-        rules[-1].update({"案件类型": case_type, "费用合计": total, "自费口径": invoice_analysis.get("自费口径")})
+        # 411：有票的自付没读全（被章盖住）时，以前当 0 元算。按最多可能的算会到 4500 → 不敢定简易；到不了就只提一句
+        short = invoice_analysis.get("自付没读全") or []
+        unsure = case_type == "简易案件" and total + sum(x for _, x in short) >= 4500
+        if short:
+            detail += "；%s 的自付金额没读全，最多还差 %.2f 元%s" % ("、".join(n for n, _ in short), sum(x for _, x in short), "，可能是普通案件，请看一眼" if unsure else "，不影响分类")
+        add("R1", "案件", "案件分类（发票自费）", "待核" if unsure else "通过", detail)
+        rules[-1].update(dict({} if unsure else {"案件类型": case_type}, 费用合计=total, 自费口径=invoice_analysis.get("自费口径")))
     elif expense_total not in (None, ""):
         try:
             total = float(expense_total)
