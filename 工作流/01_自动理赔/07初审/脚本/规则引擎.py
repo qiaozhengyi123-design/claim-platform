@@ -634,6 +634,8 @@ def analyze_invoices(records):
         number = _cmp_text(item.get("发票号码"))
         cash = _invoice_amount(item.get("现金支付"))
         account = _invoice_amount(item.get("个人账户支付"))
+        if cash + account == 0 and item.get("统筹支付") == 0 and _invoice_amount(item.get("金额合计")) > 0:
+            cash = _invoice_amount(item["金额合计"])   # 417：扫码付的票三项都印 0，钱是客户自己掏的 → 整张算自付（8776 三张，原来和别的票一起算时被当成 0 元）
         payee = _cmp_text(item.get("收款单位"))
         # 065：一张票上常有两个院名（用户批文「治疗医院边上还有一个医院名称」），哪个对上都算
         names = [x for x in dict.fromkeys([payee] + [_cmp_text(c) for c in (item.get("收款单位候选") or [])]) if x]
