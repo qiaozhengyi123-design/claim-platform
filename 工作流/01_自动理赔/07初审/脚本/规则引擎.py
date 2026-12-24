@@ -847,6 +847,27 @@ def _page_dates(p):
     return out
 
 
+_EXAM_FEES = {"检查费": False, "放射费": False, "化验费": True}   # 值 = 要的是不是化验单
+
+
+def _spent_on_exam(name, invs, pages):
+    """419：用户 12-24 批 0302「我会去事故证明里翻一下发票诊察日期那天的检查报告有没有」——门诊发票只收检查费、化验费（可以带挂号诊察费），
+    票上那天的报告在（检查费要检查报告，化验费要化验单）→ 知道钱花在哪，不用清单。返回那几张报告的图名；有别的收费、对不上日期、金额没读全都返回空。"""
+    inv = next((i for i in invs or [] if isinstance(i, dict) and (_cmp_text(i.get("来源图片")).replace(".jpg", "") or "发票") == name), {})
+    total = _invoice_amount(inv.get("金额合计"))
+    fees = {k: _invoice_amount(v) or 0 for k, v in (inv.get("费用构成") or {}).items() if not any(w in str(k) for w in _SMALL_FEES)}
+    if inv.get("住院") or not total or not fees or set(fees) - set(_EXAM_FEES) or abs(sum(_invoice_amount(v) or 0 for v in inv["费用构成"].values()) - total) > 0.5:
+        return []
+    days = set().union(*[_page_dates(p) for p in pages if _cmp_text(p.get("图片")).replace(".jpg", "") == name] or [set()])
+    out = []
+    for lab in {_EXAM_FEES[k] for k in fees}:
+        hit = next((p for p in pages if p.get("页日期") and bool(p.get("化验单")) == lab and _page_dates({"指纹": p["页日期"]}) & days), None)
+        if not hit:
+            return []
+        out.append(_cmp_text(hit.get("图片")).replace(".jpg", ""))
+    return sorted(out)
+
+
 def _other_stay(need, totals, pages, invs):
     """410：只有一张住院发票要配清单时，有清单不等于是它的清单（0854：发票是 7 月那次住院、清单是 11 月那次，平台却给了通过，用户和审核都没看出来）。
     金额对不上，返回 (发票, 清单合计, 日期)：两边都读到两个以上日期、最近的也隔了 3 天以上 → 日期是 (发票最早日, 清单最早日)；
@@ -2096,7 +2117,7 @@ def compare(payload):
     doc_pages = (payload.get("单据识别") or {}).get("逐页") or []
     # 400：门诊发票有金额一样的处方笺 → 处方笺就是它的清单（用户 12-23 批 0815「处方笺1就是54.84发票的清单」）
     need = _invoices_needing_list(invs)
-    rx = [p["处方金额"] for p in doc_pages if isinstance(p, dict) and isinstance(p.get("处方金额"), (int, float))]
+    rx = [p[k] for p in doc_pages if isinstance(p, dict) for k in ("处方金额", "申请单金额") if isinstance(p.get(k), (int, float))]
     by_rx = []
     if rx:
         ward = {_cmp_text(i.get("来源图片")).replace(".jpg", "") or "发票" for i in invs if isinstance(i, dict) and i.get("住院")}
@@ -2104,8 +2125,14 @@ def compare(payload):
             hit = next((x for x in rx if n[0] not in ward and n[1] and abs(n[1] - x) <= 0.01), None)
             if hit is not None:
                 rx.remove(hit); need.remove(n); by_rx.append("%s %.2f 元" % n)
-    if by_rx and not need:
-        put("C-材料-清单", "费用清单", "通过", "处方笺写着药品和金额，和发票对得上，当清单用：%s" % "、".join(by_rx))
+    by_exam = []
+    for n in list(need):   # 419：钱花在检查上、当天的报告也在
+        got = _spent_on_exam(n[0], invs, [p for p in doc_pages if isinstance(p, dict)])
+        if got:
+            need.remove(n); by_exam.append("%s 只收检查、化验费，票上那天的报告有（%s）" % (n[0], "、".join(got)))
+    if (by_rx or by_exam) and not need:
+        put("C-材料-清单", "费用清单", "通过", "；".join((["处方笺、检查申请单写着项目和金额，和发票对得上，当清单用：%s" % "、".join(by_rx)] if by_rx else [])
+                                                 + (["%s，知道钱花在哪，不用清单" % "；".join(by_exam)] if by_exam else [])))
     elif seen("费用清单"):
         # 141→143：一张发票配一份清单（用户批 0626：有一张发票没清单却判通过）。按金额对：清单页读出的「合计」和发票票面合计逐张对，
         # 对不上的发票 → 待核。清单上一个合计都没读到（老案件没重新认图、或认不出）就按份数粗看，只在说明里提醒、不改判
