@@ -881,3 +881,6 @@ button, input, select, textarea { font: inherit; }
 .wf-current-case.is-running { color: #175cd3; font-weight: 600; }
 .wf-current-case.is-running::before { content: ""; display: inline-block; width: 7px; height: 7px; margin-right: 6px; border-radius: 50%; background: #2e90fa; animation: wfPulse 1.2s ease-in-out infinite; vertical-align: middle; }
 @keyframes wfPulse { 0%, 100% { opacity: .25; } 50% { opacity: 1; } }
+
+/* 422 理赔月报：起止日期、机构 */
+.mr-in { height: 34px; padding: 0 8px; border: 1px solid #d0d5dd; border-radius: 8px; font: inherit; background: #fff; color: inherit; }

@@ -1358,16 +1358,30 @@
         <span class="wf-back">${icon('arrow-right', 16)}</span>
         <div><h2>${escapeHtml(wf.name)}</h2><p>${escapeHtml(wf.desc || '')}</p></div>
       </header>
-      <div class="wf-actions"><button class="button primary" id="mrFetch">自动取上个月</button><label class="button" style="cursor:pointer">选结案清单 Excel<input type="file" id="mrFile" accept=".xlsx,.xls" hidden></label>
-        <span class="wf-hint">自动取要 5 分钟左右；自己丢 Excel 的，表里要有：立案号、赔款总金额、理赔业务结案时间、疾病名称</span></div>
+      <div class="wf-actions" style="flex-wrap:wrap">
+        <span>结案日期</span><input type="date" id="mrFrom" class="mr-in"><span>到</span><input type="date" id="mrTo" class="mr-in">
+        <button class="link-btn" data-mr="last">上个月</button><button class="link-btn" data-mr="this">本月</button><button class="link-btn" data-mr="year">今年</button>
+        <select id="mrOrg" class="mr-in"><option value="">全洛阳</option></select>
+        <button class="button primary" id="mrGo">出汇总</button>
+        <label class="button" style="cursor:pointer">选结案清单 Excel<input type="file" id="mrFile" accept=".xlsx,.xls" hidden></label>
+        <span class="wf-hint">取过的月份几秒就好，没取过的一个月 5 分钟左右。自己丢 Excel 的，表里要有：立案号、赔款总金额、理赔业务结案时间、疾病名称</span></div>
       <div id="mrOut"><div class="desk-empty">${icon('layers', 22, 1.5)}<span>每月 2 号起自动做上个月的（1 月做上一年全年的），做好了飞书告诉你</span></div></div>`;
     $('.wf-head', box).onclick = closeDeskResults;
     const out = $('#mrOut');
+    const span = (kind) => {   // 422：上个月 / 本月 / 今年 → 填好起止日期
+      const now = new Date(); const y = now.getFullYear(); const m = now.getMonth();
+      const f = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+      const [a, b] = kind === 'last' ? [new Date(y, m - 1, 1), new Date(y, m, 0)] : kind === 'this' ? [new Date(y, m, 1), now] : [new Date(y, 0, 1), now];
+      $('#mrFrom').value = f(a); $('#mrTo').value = f(b);
+    };
+    $$('[data-mr]', box).forEach((b) => { b.onclick = () => span(b.dataset.mr); });
+    span('last');
     const show = (r) => {
+      const name = `${r.org || ''}${r.period || `${r.year}年${r.month ? r.month + '月' : ''}`}`;
       const rows = (r.all || []).map(([k, v], i) => `<tr${i < 3 ? ' style="font-weight:600"' : ''}><td style="padding:2px 12px 2px 0">${escapeHtml(k)}</td><td style="text-align:right">${v} 件</td></tr>`).join('');
       out.innerHTML = `<div style="display:flex;gap:20px;align-items:flex-start;flex-wrap:wrap;padding:12px 4px">
           <div><img src="${r.image}&t=${Date.now()}" style="width:360px;border-radius:8px;box-shadow:0 2px 12px rgba(0,0,0,.25)" alt="海报">
-            <div style="margin-top:8px;display:flex;gap:8px"><a class="button primary" href="${r.image}" download="理赔海报-${r.year}年${r.month ? r.month + '月' : ''}.png">下载图片</a><a class="button" href="${r.detail}" download="分类明细-${r.year}年${r.month ? r.month + '月' : ''}.csv">下载分类明细</a>${r.xlsx ? `<a class="button" href="${r.xlsx}" download>明细 Excel</a>` : ''}</div></div>
+            <div style="margin-top:8px;display:flex;gap:8px"><a class="button primary" href="${r.image}" download="理赔海报-${escapeHtml(name)}.png">下载图片</a><a class="button" href="${r.detail}" download="分类明细-${escapeHtml(name)}.csv">下载分类明细</a>${r.xlsx ? `<a class="button" href="${r.xlsx}" download>明细 Excel</a>` : ''}</div></div>
           <div style="flex:1;min-width:300px">
             <h3 style="margin:0 0 6px">文案</h3>
             <textarea id="mrText" style="width:100%;height:270px;font:inherit;padding:8px" readonly>${escapeHtml(r.text)}</textarea>
@@ -1383,18 +1397,19 @@
     const poll = async () => {   // 在取就每 5 秒问一次，取完了显示；离开这个页面就停
       while ($('#mrOut') === out) {
         const d = await api('/api/monthly/last');
-        const btn = $('#mrFetch');
-        btn.disabled = d.busy;
+        const pick = $('#mrOrg');
+        if (pick.options.length === 1) (d.orgs || []).forEach((o) => pick.add(new Option(o, o)));
+        $('#mrGo').disabled = d.busy;
         if (!d.busy) { if (d.fetchError) out.innerHTML = `<div class="desk-empty">${escapeHtml(d.fetchError)}</div>`; else if (d.last) show(d.last); return; }
-        out.innerHTML = '<div class="desk-empty">正在取结案明细，一个月的 5 分钟左右、全年的要久一些，可以先去忙别的…</div>';
-        await new Promise((ok) => setTimeout(ok, 5000));
+        out.innerHTML = `<div class="desk-empty">${escapeHtml(d.note || '正在做…')}</div>`;
+        await new Promise((ok) => setTimeout(ok, d.note ? 5000 : 1500));
       }
     };
     const fail = (e) => { out.innerHTML = `<div class="desk-empty">${escapeHtml(e.message)}</div>`; };
     poll().catch(() => {});
-    $('#mrFetch').onclick = async () => {
-      $('#mrFetch').disabled = true;
-      try { await api('/api/monthly/fetch', { method: 'POST', body: '{}' }); await poll(); } catch (e) { fail(e); $('#mrFetch').disabled = false; }
+    $('#mrGo').onclick = async () => {
+      $('#mrGo').disabled = true;
+      try { await api('/api/monthly/range', { method: 'POST', body: JSON.stringify({ from: $('#mrFrom').value, to: $('#mrTo').value, org: $('#mrOrg').value }) }); await poll(); } catch (e) { fail(e); $('#mrGo').disabled = false; }
     };
     $('#mrFile').onchange = async (event) => {
       const file = event.target.files[0];

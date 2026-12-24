@@ -4,8 +4,8 @@ from PIL import Image, ImageDraw, ImageFont, ImageFilter
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 F_CN = os.path.join(HERE, "字体", "NotoSansSC-Bold-子集.otf")          # 原海报的中文是思源黑体粗体，这里带了只含用得到的字的子集
-F_BIG = os.path.join(HERE, "字体", "Montserrat-Black-数字.ttf")        # 397 / 256.19 这种粗圆数字
-F_NUM = os.path.join(HERE, "字体", "Anton-Regular.ttf")               # 116 / 81 / 32 这种瘦高数字
+F_SUB = os.path.join(HERE, "字体", "NotoSansSC-Regular-机构名.otf")    # 422：标语下面那行机构名
+F_NUM = os.path.join(HERE, "字体", "Anton-Regular.ttf")               # 所有数字。422：原来大数字用另一种宽字体硬压窄，4562 和 2818.56 压得不一样扁，下面三行又是瘦高的
 CN_MONTH = ["", "一", "二", "三", "四", "五", "六", "七", "八", "九", "十", "十一", "十二"]
 
 # 三张小贴士卡片在底板上的位置；原海报这三类的卡片直接从底板上取
@@ -51,6 +51,7 @@ def vgrad(w, h, stops):
     return g.resize((w, h))
 
 
+NUM_STRETCH = 1.12   # 原海报件数的数字比 Anton 略宽一点，全图统一
 GOLD_FACE = [(0, (255, 244, 200)), (0.3, (250, 224, 150)), (0.55, (240, 196, 105)), (1, (200, 138, 45))]
 GOLD_SIDE = [(0, (150, 100, 30)), (1, (90, 55, 12))]
 
@@ -87,19 +88,31 @@ def paste_flat(img, mask, x, y, color, shadow=True):
     img.paste(Image.new("RGB", mask.size, color), (x, y), mask)
 
 
-def gold_number(img, digits, unit, cx, bottom, digit_h, fnum, unit_size, depth, max_w, gap=6):
-    """数字 + 单位（件/万），整体以 cx 居中，数字底部对齐 bottom；数字太宽就横向压窄到 max_w（原海报的数字也是压窄的）"""
-    probe = font(fnum, 100)
-    l, t, r, b = probe.getbbox("0")
-    size = int(100 * digit_h / (b - t))
-    dm = text_mask(digits, font(fnum, size))
-    if dm.width > max_w:
-        dm = dm.resize((max_w, dm.height), Image.LANCZOS)
+def gold_number(img, digits, unit, cx, bottom, digit_h, unit_size, depth, gap=5):
+    """数字 + 单位（件/万），整体以 cx 居中，数字底部对齐 bottom。字形不压扁；太长（上亿）整体缩小，两边都离中间竖线远一点。"""
+    l, t, r, b = font(F_NUM, 100).getbbox("0")
+    dm = text_mask(digits, font(F_NUM, int(100 * digit_h / (b - t))), NUM_STRETCH)
+    if dm.width > 330:
+        dm = dm.resize((330, int(dm.height * 330 / dm.width)), Image.LANCZOS)
     um = text_mask(unit, font(F_CN, unit_size))
-    total = dm.width + gap + um.width
-    x = int(cx - total / 2)
+    x = int(cx - (dm.width + gap + um.width) / 2)
     paste_gold(img, dm, x, bottom - dm.height, depth)
     paste_gold(img, um, x + dm.width + gap, bottom - um.height + 2, max(2, depth // 3))
+
+
+def org_line(img, org):
+    """422：标语下面印的是「民生保险洛阳中支」，做一家机构的时候换成那家的名字：先用上下两边的底色把原字盖掉，再写。"""
+    x0, x1, y0, y1 = 292, 652, 367, 405
+    box = img.crop((x0, y0, x1, y1))
+    top, bot = img.crop((x0, y0 - 1, x1, y0)), img.crop((x0, y1, x1, y1 + 1))
+    k = Image.linear_gradient("L").resize(box.size)
+    img.paste(Image.composite(bot.resize(box.size), top.resize(box.size), k), (x0, y0))
+    text = "民生保险" + org
+    f, gap = font(F_SUB, 29), min(15, (x1 - x0 - 12 - 29 * len(text)) // max(1, len(text) - 1))
+    x = 471 - (29 * len(text) + gap * (len(text) - 1)) / 2
+    d = ImageDraw.Draw(img)
+    for i, ch in enumerate(text):
+        d.text((x + i * (29 + gap), 384), ch, font=f, fill=(252, 222, 142), anchor="lm")
 
 
 def centered(img, text, fnt, cx, cy, color, shadow=True, max_w=None):
@@ -133,17 +146,19 @@ def tip_card(tpl, cat, slot):
     return card
 
 
-def render(tpl_path, out_path, year, month, cases, wan, top3):
-    """top3: [(类名, 件数), ...] 最多 3 个；month=0 是全年的（403）"""
+def render(tpl_path, out_path, period, month, cases, wan, top3, org=""):
+    """top3: [(类名, 件数), ...] 最多 3 个；period 是「2026年1月」「2026年」「2026年1月5日-2月10日」；month 不是 0 时飘带写「一月理赔疾病类型」（原海报的写法）；org 空 = 全洛阳"""
     tpl = Image.open(tpl_path).convert("RGB")
     img = tpl.copy()
     # 胶囊：2026年11月理赔情况汇总（深蓝字，无阴影）
-    centered(img, f"{year}年{month}月理赔情况汇总" if month else f"{year}年理赔情况汇总", font(F_CN, 34), 470, 442, (8, 26, 74), shadow=False, max_w=440)
+    centered(img, f"{period}理赔情况汇总", font(F_CN, 34), 470, 442, (8, 26, 74), shadow=False, max_w=440)
+    if org:
+        org_line(img, org)
     # 大数字
-    gold_number(img, str(cases), "件", 250, 641, 95, F_BIG, 46, 8, max_w=72 * len(str(cases)))
-    gold_number(img, wan, "万", 683, 641, 95, F_BIG, 46, 8, max_w=min(308, 58 * len(wan)))
+    gold_number(img, str(cases), "件", 241, 638, 86, 44, 7)
+    gold_number(img, wan, "万", 685, 638, 86, 44, 7)
     # 飘带：十一月理赔疾病类型TOP3
-    centered(img, f"{CN_MONTH[month]}月理赔疾病类型TOP3" if month else f"{year}年理赔疾病类型TOP3", font(F_CN, 34), 471, 697, (255, 255, 255), max_w=405)
+    centered(img, f"{CN_MONTH[month]}月理赔疾病类型TOP3" if month else f"{period.split('年')[0]}年理赔疾病类型TOP3" if len(period) < 12 else "理赔疾病类型TOP3", font(F_CN, 34), 471, 697, (255, 255, 255), max_w=405)
     # 三行：病种名 + 件数
     for i, (cat, n) in enumerate(top3[:3]):
         cy = [781, 903, 1020][i]
@@ -155,10 +170,14 @@ def render(tpl_path, out_path, year, month, cases, wan, top3):
             paste_flat(img, s, 251 + m.width - 2, cy - s.height // 2 + 1, (255, 255, 255))
         bottom = [827, 945, 1064][i]
         probe = font(F_NUM, 100).getbbox("0")
-        nm = text_mask(str(n), font(F_NUM, int(100 * 76 / (probe[3] - probe[1]))), 1.12)   # 原海报件数数字高约 76 像素
+        nm = text_mask(str(n), font(F_NUM, int(100 * 76 / (probe[3] - probe[1]))), NUM_STRETCH)   # 原海报件数数字高约 76 像素
         um = text_mask("件", font(F_CN, 30))
         right = 845
         x = right - um.width - 6 - nm.width
+        if x < 660:   # 422：四位数会压到虚线上（1038）→ 把数字底下那段虚线盖掉
+            y = [821, 940, 1055][i]
+            strip = tpl.crop((x - 14, y - 12, 660, y - 5))
+            img.paste(strip, (x - 14, y - 3))
         paste_gold(img, nm, x, bottom - nm.height, 4)
         paste_gold(img, um, right - um.width, bottom - um.height + 1, 2)
     # 健康小贴士卡片，跟着前三的顺序

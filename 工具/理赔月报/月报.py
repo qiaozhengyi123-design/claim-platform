@@ -18,7 +18,7 @@ COLS = {  # 表头认法：哪一列是什么（按关键词找，表头叫法�
 }
 TEXT_NAME = {"骨骼/运动系统疾病": "骨骼、运动系统疾病"}   # 文案里用顿号
 
-TEXT_TPL = """【民生保险洛阳中支】
+TEXT_TPL = """【民生保险{org}】
  {period}理赔情况汇总
 📊 理赔数据 结案案件｜
 {cases}件 赔付金额｜{wan}万元
@@ -70,10 +70,24 @@ def to_num(v):
         return 0.0
 
 
+def period_of(a, b):
+    """422：起止日期 → 标题写法：整月「2026年1月」、整年「2026年」、几个整月「2026年1-3月」、别的写到日。第二个返回值是月份（只有整月才有）"""
+    whole = a.day == 1 and (b + datetime.timedelta(days=1)).day == 1
+    if whole and (a.year, a.month) == (b.year, b.month):
+        return "%d年%d月" % (a.year, a.month), a.month
+    if whole and a.year == b.year:
+        return ("%d年" % a.year if (a.month, b.month) == (1, 12) else "%d年%d-%d月" % (a.year, a.month, b.month)), 0
+    end = "%d月%d日" % (b.month, b.day)
+    if a.year != b.year:
+        end = "%d年" % b.year + end
+    return "%d年%d月%d日" % (a.year, a.month, a.day) + ("" if a == b else "-" + end), 0
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--rows"); ap.add_argument("--xlsx"); ap.add_argument("--out", required=True)
     ap.add_argument("--year", action="store_true", help="403：全年的，标题不写月份")
+    ap.add_argument("--from", dest="start"); ap.add_argument("--to", dest="end"); ap.add_argument("--org", default="", help="422：选了起止日期、机构的（行已经筛好）")
     a = ap.parse_args(argv)
     table = json.load(open(a.rows, encoding="utf-8")) if a.rows else read_xlsx(a.xlsx)
     # 找表头行：前 10 行里第一个能认出全部列的
@@ -99,6 +113,9 @@ def main(argv=None):
     if a.year:
         month = 0
     period = "%d年%d月" % (year, month) if month else "%d年" % year
+    if a.start and a.end:
+        d1, d2 = (datetime.date.fromisoformat(x) for x in (a.start, a.end))
+        (period, month), year = period_of(d1, d2), d1.year
     cases = len(rows)
     wan = "%.2f" % (round(sum(x["金额"] for x in rows) / 10000 + 1e-9, 2))
     cnt = collections.Counter(x["类别"] for x in rows)
@@ -106,21 +123,29 @@ def main(argv=None):
     top3 = ranked[:3]
 
     os.makedirs(a.out, exist_ok=True)
-    poster = os.path.join(a.out, "理赔海报-%s.png" % period)
-    海报.render(os.path.join(HERE, "底板.png"), poster, year, month, cases, wan, top3)
+    poster = os.path.join(a.out, "理赔海报-%s%s.png" % (a.org, period))
+    海报.render(os.path.join(HERE, "底板.png"), poster, period, month, cases, wan, top3, a.org)
     lines = "\n".join("%s｜%d件 " % (TEXT_NAME.get(k, k), v) for k, v in top3).rstrip()
-    text = TEXT_TPL.format(period=period, cases=cases, wan=wan, lines=lines)
+    text = TEXT_TPL.format(org=a.org or "洛阳中支", period=period, cases=cases, wan=wan, lines=lines)
     with open(os.path.join(a.out, "文案.txt"), "w", encoding="utf-8") as f:
         f.write(text)
     with open(os.path.join(a.out, "分类明细.csv"), "w", encoding="utf-8-sig", newline="") as f:
         w = csv.writer(f); w.writerow(["立案号", "赔款金额", "疾病名称", "归到"])
         for x in rows:
             w.writerow([x["立案号"], x["金额"], x["疾病"], x["类别"]])
-    res = {"ok": True, "year": year, "month": month, "cases": cases, "wan": wan, "top3": top3, "all": cnt.most_common(),
+    res = {"ok": True, "year": year, "month": month, "period": period, "org": a.org, "cases": cases, "wan": wan, "top3": top3, "all": cnt.most_common(),
            "other": [x["疾病"] for x in rows if x["类别"] == "其他"], "poster": poster, "text": text,
-           "monthsMixed": len({(x["结案"].year, x["结案"].month) for x in rows if x["结案"]}) > 1}
+           "monthsMixed": not a.start and len({(x["结案"].year, x["结案"].month) for x in rows if x["结案"]}) > 1}
     print("RESULT=" + json.dumps(res, ensure_ascii=False))
 
+
+if __name__ == "__main__" and "--selftest" in sys.argv:
+    D = datetime.date
+    want = [((2026, 1, 1), (2026, 1, 31), ("2026年1月", 1)), ((2026, 1, 1), (2026, 12, 31), ("2026年", 0)), ((2026, 1, 1), (2026, 3, 31), ("2026年1-3月", 0)),
+            ((2024, 2, 1), (2024, 2, 29), ("2024年2月", 2)), ((2026, 1, 5), (2026, 2, 10), ("2026年1月5日-2月10日", 0)), ((2025, 12, 5), (2026, 1, 3), ("2025年12月5日-2026年1月3日", 0)), ((2026, 1, 5), (2026, 1, 5), ("2026年1月5日", 0))]
+    bad = [x for x in want if period_of(D(*x[0]), D(*x[1])) != x[2]]
+    print("自测：%d/%d 通过" % (len(want) - len(bad), len(want)), bad or "")
+    sys.exit(1 if bad else 0)
 
 if __name__ == "__main__":
     main()
