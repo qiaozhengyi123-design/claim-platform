@@ -162,9 +162,13 @@ def export_exam(old_dir, new_dir, repo):
 KEEP = ("R1", "C-材料-", "C-单据-", "C-医保-", "C-医院-", "C-发票重复-")   # 考题只看材料这几类；保单、客户那几条接口包里不全
 
 
+MADE = re.compile("申请书|声明")   # 系统按客户填的生成的，不是客户拍的
+
+
 def first_batch(pack):
     """446：用户 12-25「排在个税声明后面的就是我联系客户补的件」「日期最早的一批就是客户传的」（DSH 444 验过 7 件：都是当天补的，晚 41~322 分钟）。
-    比个税声明晚传 10 分钟以上的图 = 补件；没有个税声明的，看是不是比最早那天晚。返回 (只留客户第一次传的接口包, 去掉几张)。"""
+    450：真补件的分类名都是「补充资料-…」（主脑看 25 件：446 只按时间，把系统最后生成的 3 张理赔申请书也当成补件，23 件干净的冤枉剔掉）
+    → 分类叫「补充资料」的 = 补件；别的类比个税声明晚传 10 分钟以上的也算，申请书、声明这种系统生成的不算。返回 (只留客户第一次传的接口包, 去掉几张)。"""
     when = lambda x: re.sub(r"\D", "", str((x or {}).get("createTime") or ""))[:14]
     groups = [(str(s.get("subTypeName") or ""), o) for s in ((pack.get("images") or {}).get("data") or {}).get("subInfo") or [] if isinstance(s, dict) for o in s.get("otherInfos") or [] if isinstance(o, dict)]
     times = [when(u) for _, o in groups for u in o.get("urlInfos") or [] if len(when(u)) == 14]
@@ -173,8 +177,8 @@ def first_batch(pack):
         return pack, 0
     last = (datetime.strptime(min(tax), "%Y%m%d%H%M%S") + timedelta(minutes=10)).strftime("%Y%m%d%H%M%S") if tax else min(times)[:8] + "235959"
     cut = 0
-    for _, o in groups:
-        keep = [u for u in o.get("urlInfos") or [] if len(when(u)) != 14 or when(u) <= last]
+    for n, o in groups:
+        keep = [u for u in o.get("urlInfos") or [] if not n.startswith("补充资料") and (len(when(u)) != 14 or when(u) <= last or MADE.search(n))]
         cut += len(o.get("urlInfos") or []) - len(keep)
         o["urlInfos"] = keep
     return pack, cut
@@ -192,18 +196,25 @@ def late_gap(pack):
     out = {}
     for x, n in sorted(rows):
         m = round((t(x) - t(base)).total_seconds() / 60)
-        if m > 0:
+        if m > 0 or n.startswith("补充资料"):
             key = next((k for k in out if m - k[1] <= 5), None)   # 5 分钟内接着传的算一批
             n0, kinds = out.pop(key) if key else (0, set())
             out[(key[0] if key else m, m)] = (n0 + 1, kinds | {re.sub(r"\d", "", n)})
     return ["晚%d分 %d张 %s" % (a, c, "、".join(sorted(k))) for (a, _), (c, k) in out.items()]
 
 
+def seen_supp(d):
+    """450：缺材料的考题，得真看见过「补充资料」那几张、并且已经拿掉了，才知道剩下的是补件前的样子；没看见的不打分。"""
+    return any("补充资料" in x for x in 回归样本._load(d / "晚传.json") or []) and "夜跑自动" in str((回归样本._load(d / "补件原因.json") or {}).get("怎么分的"))
+
+
 def split_exam(d, pack):
     """认图前：缺材料的只留补件前的图；没写备注却有补件的不是干净件，返回 False 不当考题。"""
-    data, cut = first_batch(回归样本._load(pack) or {})
-    if cut and not (d / "晚传.json").is_file():   # 原包一会儿就裁掉了，先记下来
-        (d / "晚传.json").write_text(json.dumps(late_gap(回归样本._load(pack) or {}), ensure_ascii=False), encoding="utf-8")
+    whole = 回归样本._load(pack) or {}
+    late = late_gap(whole)
+    data, cut = first_batch(whole)
+    if cut or not (d / "晚传.json").is_file():   # 原包一会儿就裁掉了，先记下来
+        (d / "晚传.json").write_text(json.dumps(late, ensure_ascii=False), encoding="utf-8")
     why = 回归样本._load(d / "补件原因.json")
     if not cut:
         return True
@@ -213,7 +224,7 @@ def split_exam(d, pack):
         (d / "旧识别").mkdir(exist_ok=True)
         f.replace(d / "旧识别" / f.name)
     pack.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
-    (d / "补件原因.json").write_text(json.dumps(dict(why, 图="补件前", 怎么分的="个税声明时间（夜跑自动）"), ensure_ascii=False), encoding="utf-8")
+    (d / "补件原因.json").write_text(json.dumps(dict(why, 图="补件前", 怎么分的="补充资料类（夜跑自动）"), ensure_ascii=False), encoding="utf-8")
     return True
 
 
@@ -238,7 +249,7 @@ def exam_pack(d, until, repo, run_cmd=recognize):
         raise RuntimeError("规则没跑成：" + (p.stderr or p.stdout)[-200:])
     odd = [r for r in res.get("规则") or [] if str(r.get("编号")).startswith(KEEP) and r.get("状态") != "通过"]
     why = 回归样本._load(d / "补件原因.json") or {}
-    score = 考分.mark([str(r.get("编号")) + ("（交通）" if "交通事故" in str(r.get("说明")) else "") for r in res.get("规则") or [] if r.get("状态") in ("命中", "待核")], why.get("原因", ""), why.get("图") != "补全后")
+    score = 考分.mark([str(r.get("编号")) + ("（交通）" if "交通事故" in str(r.get("说明")) else "") for r in res.get("规则") or [] if r.get("状态") in ("命中", "待核")], why.get("原因", ""), seen_supp(d))
     out = dict({"尾号": d.name[-4:], **address_note(d, list(pages_of(d).values())), "页数": len(pages_of(d)), "没过的": ["%s %s" % (r.get("编号"), r.get("状态")) for r in odd], "补过件": bool(why)}, **score, **({"晚传": w} if (w := 回归样本._load(d / "晚传.json")) else {}), **({"用时分": t["分"]} if (t := 回归样本._load(d / "用时.json")) else {}))
     # 439：几百件考题的图全推上去装不下 → 只推单数尾号里答错的（练习题）；双数尾号当考试题，图不给主脑看
     if repo and score.get("得分") not in (None, "对") and 考分.practice(d.name) and not (d / "已推.txt").is_file():
@@ -426,7 +437,8 @@ def selftest():
         d = Path(t) / "考题" / "案件-B0007"
         shutil.copytree(n / "影像", d / "影像")
         (d / "接口包-B.json").write_text("{}", encoding="utf-8")
-        (d / "补件原因.json").write_text(json.dumps({"原因": "缺清单"}, ensure_ascii=False), encoding="utf-8")
+        (d / "晚传.json").write_text('["晚9分 1张 补充资料-事件-费用类"]', encoding="utf-8")
+        (d / "补件原因.json").write_text(json.dumps({"原因": "缺清单", "怎么分的": "夜跑自动"}, ensure_ascii=False), encoding="utf-8")
         real, seen = subprocess.run, []
 
         def fake(cmd, **kw):   # 规则那一步用假的：写一份结论
@@ -439,8 +451,10 @@ def selftest():
             shutil.copy2(n / "单据识别-A.json", d / "单据识别-B.json")
             got = exam_pack(d, far, Path(t) / "repo")
             sent = [(Path(t) / "repo" / "新案考试2" / "0007").exists()]
-            (d / "补件原因.json").write_text(json.dumps({"原因": "缺发票"}, ensure_ascii=False), encoding="utf-8")
+            (d / "补件原因.json").write_text(json.dumps({"原因": "缺发票", "怎么分的": "夜跑自动"}, ensure_ascii=False), encoding="utf-8")
             miss = exam_pack(d, far, Path(t) / "repo")
+            (d / "晚传.json").write_text('["晚90分 3张 理赔申请书"]', encoding="utf-8")
+            sent.append(exam_pack(d, far, Path(t) / "repo").get("得分"))
         finally:
             subprocess.run = real
         img = lambda *g: {"images": {"data": {"subInfo": [{"subTypeName": n, "otherInfos": [{"urlInfos": [{"createTime": t} for t in ts]}]} for n, *ts in g]}}}
@@ -450,6 +464,8 @@ def selftest():
         ok.append(("446 个税声明后面传的是补件；没有声明按最早那天", (left(a1[0]), a1[1], left(a2[0]), a2[1]) == ([1, 1], 1, [2], 1) and first_batch({})[1] == 0))
         ok.append(("449 晚传的几批、隔多久", late_gap(img(("事件1-费用类", "2026-10-08 09:00:00", "2026-10-08 09:50:00", "2026-10-08 09:52:00"), ("个人税收居民身份声明文件", "2026-10-08 09:00:00"), ("补充资料", "2026-10-08 12:00:00")))
                    == ["晚50分 2张 事件-费用类", "晚180分 1张 补充资料"]))
+        a3 = first_batch(img(("费用类", "2026-10-08 09:00:00"), ("理赔申请书", "2026-10-08 12:00:00"), ("个人税收居民身份声明文件", "2026-10-08 09:00:00"), ("补充资料-事件1-费用类", "2026-10-08 09:05:00")))
+        ok.append(("450 系统后生成的申请书不算补件，「补充资料」才是", (left(a3[0]), a3[1]) == ([1, 1, 1, 0], 1)))
         x = Path(t) / "考题" / "案件-B0009"
         x.mkdir(parents=True)
         (x / "接口包-B.json").write_text(json.dumps(img(("费用类", "2026-10-08 09:00:00", "2026-10-09 09:00:00"))), encoding="utf-8")
@@ -462,7 +478,7 @@ def selftest():
         RULE_JSON.append(d / "补件原因.json")
         ok.append(("445 规则文件变了，版本就变 → 判过的会重判", v != rule_ver() and len(v) == 8))
         RULE_JSON.pop()
-        ok.append(("439 考题自动打分：报对的不推图，单数尾号答错的才推", got["得分"] == "对" and sent == [False] and miss["得分"] == "报了别的"))
+        ok.append(("439/450 考题自动打分：报对的不推图，单数尾号答错的才推；没见到补件的不打分", got["得分"] == "对" and sent == [False, None] and miss["得分"] == "报了别的"))
         ok.append(("考题：跑规则、只报材料这几类、说明只进私有仓库", got["没过的"] == ["C-材料-清单 命中"] and got["补过件"] and "--docs" in seen[0]
                    and json.loads((Path(t) / "repo" / "新案考试2" / "0007" / "结论.json").read_text(encoding="utf-8"))["补件原因"]["原因"] == "缺发票"))
     for name, good in ok:
