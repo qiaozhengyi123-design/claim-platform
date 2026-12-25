@@ -32,6 +32,7 @@ import 回归样本
 import 考分
 import 规则引擎
 HERE, BASE = Path(__file__).resolve().parent, 回归样本.BASE
+SELF = Path(__file__).read_bytes()
 PRIVATE = ("身份证明", "身份证", "户口本", "出生证明", "银行卡")   # 这几类页的图和内容不外传
 INV = ("金额合计", "统筹支付", "现金支付", "个人账户支付")
 
@@ -202,8 +203,10 @@ def exam_pack(d, until, repo, run_cmd=recognize):
         return {"尾号": d.name[-4:], "不算": "没写备注但补过件"}
     if not 回归样本._latest(d, "单据识别-*.json"):
         py = getattr(sys, "_base_executable", "") or sys.executable
+        t0 = time.time()
         if not run_cmd(d, until, cmd=[py, str(HERE / "影像识别.py"), "--input", str(pack), "--out", str(d)], wait=10):
             return None
+        (d / "用时.json").write_text(json.dumps({"分": round((time.time() - t0) / 60, 1)}), encoding="utf-8")   # 448：自己记速度（含给值守让路的时间）
     args = [sys.executable, str(HERE / "接口对比.py"), "--input", str(pack), "--out", str(d)]
     for flag, pat in (("--docs", "单据识别-*.json"), ("--invoices", "费用发票明细-*.json"), ("--ocr", "影像OCR字段-*.json")):
         f = 回归样本._latest(d, pat)
@@ -215,7 +218,7 @@ def exam_pack(d, until, repo, run_cmd=recognize):
     odd = [r for r in res.get("规则") or [] if str(r.get("编号")).startswith(KEEP) and r.get("状态") != "通过"]
     why = 回归样本._load(d / "补件原因.json") or {}
     score = 考分.mark([str(r.get("编号")) + ("（交通）" if "交通事故" in str(r.get("说明")) else "") for r in res.get("规则") or [] if r.get("状态") in ("命中", "待核")], why.get("原因", ""), why.get("图") != "补全后")
-    out = dict({"尾号": d.name[-4:], **address_note(d, list(pages_of(d).values())), "页数": len(pages_of(d)), "没过的": ["%s %s" % (r.get("编号"), r.get("状态")) for r in odd], "补过件": bool(why)}, **score)
+    out = dict({"尾号": d.name[-4:], **address_note(d, list(pages_of(d).values())), "页数": len(pages_of(d)), "没过的": ["%s %s" % (r.get("编号"), r.get("状态")) for r in odd], "补过件": bool(why)}, **score, **({"用时分": t["分"]} if (t := 回归样本._load(d / "用时.json")) else {}))
     # 439：几百件考题的图全推上去装不下 → 只推单数尾号里答错的（练习题）；双数尾号当考试题，图不给主脑看
     if repo and score.get("得分") not in (None, "对") and 考分.practice(d.name) and not (d / "已推.txt").is_file():
         dst = Path(repo) / "新案考试2" / d.name[-4:]
@@ -228,6 +231,22 @@ def exam_pack(d, until, repo, run_cmd=recognize):
 
 
 RULE_JSON = [规则引擎.rule_file(n) for n in ("资料标准.json", "重疾证据.json")]
+
+
+def speed(papers):
+    """448：认图多快，每件几分钟、每页几秒。"""
+    ps = [p for p in papers.values() if p.get("用时分") and p.get("页数")]
+    mins, pages = sum(p["用时分"] for p in ps), sum(p["页数"] for p in ps)
+    return {"件": len(ps), "页": pages, "每件分": round(mins / len(ps), 1), "每页秒": round(mins * 60 / pages, 1)} if ps else {}
+
+
+def whole_new():
+    """448：夜跑.py 换了新版、而且文件是完整的（正复制到一半的不算）。"""
+    now = Path(__file__).read_bytes()
+    try:
+        return now != SELF and now.rstrip().endswith(b"sys.exit(main())") and bool(compile(now, "夜跑.py", "exec"))
+    except (SyntaxError, ValueError):
+        return False
 
 
 def rule_ver():
@@ -261,7 +280,7 @@ def main(argv=None):
         if os.name == "nt":
             import msvcrt
             lock.seek(0)
-            msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+            msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)   # 448：最多等 10 秒，自己换新版重开时等旧的退干净
     except OSError:
         print("NIGHT_SKIP 已经有一个夜跑在跑")
         return 0
@@ -287,10 +306,15 @@ def main(argv=None):
         if report.parent.is_dir() and ((end and final) or time.time() - said[0] > 3600):   # 445：一小时写一次（重判几百件时别每件都推一次 git），收工时必写
             said[0] = time.time()
             brief = {t: p for t, p in papers.items() if p.get("出错") or (p.get("得分") not in (None, "对") and 考分.practice(t))}   # 439：几百件全写太长，只写练习里答错的
-            report.write_text(json.dumps(dict(state, 考分=考分.total(papers), 考题做完=len(papers), 不算的=sum("不算" in p for p in papers.values()), 考题=brief, 说明="夜跑.py 自动写的：新版重认和原来的比，只比不改"), ensure_ascii=False, indent=2), encoding="utf-8")
+            report.write_text(json.dumps(dict(state, 考分=考分.total(papers), 考题做完=len(papers), 速度=speed(papers), 不算的=sum("不算" in p for p in papers.values()), 考题=brief, 说明="夜跑.py 自动写的：新版重认和原来的比，只比不改"), ensure_ascii=False, indent=2), encoding="utf-8")
     papers = state.setdefault("考题", {})
     def do_packs(most=0):   # 430：每做一件老案子之前都看一眼有没有新取来的考题，有就先做。返回 False = 到点了
         # 439：按取来的先后做（取的时候就把缺材料的和干净的掺开了）；most = 认完几件考题就去做一件老案子，别让老案子一直排不上
+        if a.packs and whole_new():   # 448：夜跑.py 自己换了新版 → 存好进度，用同样的参数自己重开，不用谁来停了再开
+            save()
+            print("NIGHT_RELOAD", flush=True)
+            subprocess.Popen([sys.executable, str(Path(__file__).resolve())] + (argv or sys.argv[1:]), cwd=str(HERE))
+            os._exit(0)
         ver = rule_ver()
         if state.get("规则版本") not in (None, ver):
             importlib.reload(考分)
@@ -410,6 +434,7 @@ def selftest():
         (x / "补件原因.json").write_text('{"原因": "缺清单", "图": "补全后"}', encoding="utf-8")
         ok.append(("446 没写备注却补过件的不当干净考题；写了的只留补件前", clean_out is False and split_exam(x, x / "接口包-B.json") and 回归样本._load(x / "补件原因.json")["图"] == "补件前"
                    and left(回归样本._load(x / "接口包-B.json")) == [1]))
+        ok.append(("448 速度自己算", speed({"1": {"用时分": 5.0, "页数": 20}, "2": {"用时分": 3.0, "页数": 12}, "3": {}}) == {"件": 2, "页": 32, "每件分": 4.0, "每页秒": 15.0} and speed({}) == {}))
         v = rule_ver()
         RULE_JSON.append(d / "补件原因.json")
         ok.append(("445 规则文件变了，版本就变 → 判过的会重判", v != rule_ver() and len(v) == 8))
