@@ -27,6 +27,24 @@ BOXES = (("申请人信息", "申请人"), ("客户信息", "出险人"))
 KEEP = set("省市区县镇乡村街道路巷组号栋幢楼单元室户小社花园家苑")
 
 
+HUMAN = {   # 451：初审时人会动手改的栏（看 5 件真改动定的），别的多半是提交时系统自己写的
+    "地址": r"address$|street$|(rgt|postal)?(province|city|county)$", "职业": r"occupation$", "医院": r"hospital(name|code)$", "其他医院名": r"otherHospitalname$",
+    "出险日期": r"accstartdate$", "就诊日期": r"medaccdate$", "出险原因": r"accident(reason|type)1$", "事故地点": r"accidentsite$", "备注和描述": r"(remark|curedesc)$",
+    "受托人": r"assignee\w*$", "电话": r"(phone|mobile|tel)\w*$", "领款账户": r"(bank|accno|accname|payee)\w*$", "姓名证件": r"(name|idno|idtype)$",
+}
+
+
+def human(diff):
+    """{栏: 怎么改的}：空的填上 / 改了 / 清空了。"""
+    out = {}
+    for k, (a, b) in diff.items():
+        leaf = re.sub(r"\[\d+\]", "", k).split(".")[-1]
+        name = next((n for n, r in sorted(HUMAN.items(), key=lambda x: x[0] == "姓名证件") if re.search(r, leaf, re.I) and not (n == "医院" and "other" in leaf)), "")
+        if name:
+            out.setdefault(name, set()).add("空的填上" if not a else "清空了" if not b else "改了")
+    return {k: "改了" if "改了" in v else sorted(v)[0] for k, v in out.items()}
+
+
 def leaves(x, path=""):
     """接口包摊平成 {栏目路径: 值}。"""
     if isinstance(x, dict):
@@ -68,7 +86,7 @@ def address(old, new, pages, home=""):
 
 def one(old, new, pages, home=""):
     diff = changed(old, new)
-    return {"改了的栏": sorted({re.sub(r"\[\d+\]", "", k).split("data.")[-1] for k in diff}), "地址": address(old, new, pages, home)}, diff
+    return {"改了的栏": sorted({re.sub(r"\[\d+\]", "", k).split("data.")[-1] for k in diff}), "人改的": human(diff), "地址": address(old, new, pages, home)}, diff
 
 
 def main():
@@ -98,6 +116,7 @@ def main():
     box.mkdir(parents=True, exist_ok=True)
     (box / "明细.json").write_text(json.dumps(detail, ensure_ascii=False, indent=1), encoding="utf-8")
     out = {"件数": len(rows), "少一份接口包没比的": skip, "地址结果": dict(Counter(x["结果"] for r in rows for x in r["地址"])),
+           "人改的栏": {k: dict(Counter(r["人改的"][k] for r in rows if k in r["人改的"])) for k in HUMAN if any(k in r["人改的"] for r in rows)},
            "各栏改了几件": dict(Counter(k for r in rows for k in r["改了的栏"]).most_common()), "逐件": rows}
     Path(a.out).write_text(json.dumps(out, ensure_ascii=False, indent=1), encoding="utf-8")
     print(json.dumps({k: v for k, v in out.items() if k != "逐件"}, ensure_ascii=False, indent=1))
@@ -116,6 +135,7 @@ def selftest():
         ("改得一样、都没改", kinds(pack(dup, ok), pack(ok, ok)) == ["改得一样", "都没改"]),
         ("平台多改、平台漏改", kinds(pack(dup, ok), pack(dup, ["东王镇", "东王村3号"])) == ["用户没改平台要改", "用户改了平台没改"]),
         ("改了哪些栏认得出，不带值", r["改了的栏"] == ["registerDetail.registerInfoDTO.rgtantaddress", "registerDetail.registerInfoDTO.rgtoccupation"] or r["改了的栏"] == ["registerInfoDTO.rgtantaddress", "registerInfoDTO.rgtoccupation"]),
+        ("451 人改的栏归类", r["人改的"] == {"地址": "改了", "职业": "改了"} and human({"x.hospitalname": ("", "某院"), "x.otherHospitalname": ("某院", ""), "x.modifydate": ("1", "2")}) == {"医院": "空的填上", "其他医院名": "清空了"}),
         ("地址样子看得出重复、看不出地名", look("东王镇|东王镇东王村2号", "东王镇|东王村2号") == ["AB镇|AB镇AB村a号", "AB镇|AB村a号"] and "东" not in json.dumps(r, ensure_ascii=False)),
     ]
     for n, v in checks:

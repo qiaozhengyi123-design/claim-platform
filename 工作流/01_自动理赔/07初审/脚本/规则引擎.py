@@ -216,7 +216,7 @@ def address_fix(people, evidence, age):
     now = {}
     for box, seg in segs.items():   # ① 重复的删掉
         a, b = seg[3], seg[4]
-        a2, b2 = cut(a), cut(b)   # 431：第四段只写了个区县名的，去掉就空了，下面从第五段里拆
+        a2, b2 = re.sub(r"(镇|乡|村|街道)\1$", r"\1", cut(a)), cut(b)   # 451：「某某镇镇」多打一个字（0866 用户改过）。431：第四段只写了个区县名的，去掉就空了，下面从第五段里拆
         if not a2 + b2:
             a2, b2 = a, b
         a2, b2 = _dedup(a2, b2)

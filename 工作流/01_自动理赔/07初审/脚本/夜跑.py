@@ -337,11 +337,12 @@ def main(argv=None):
         done.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
         if report.parent.is_dir() and ((end and final) or time.time() - said[0] > 3600):   # 445：一小时写一次（重判几百件时别每件都推一次 git），收工时必写
             said[0] = time.time()
-            brief = {t: p for t, p in papers.items() if p.get("出错") or (p.get("得分") not in (None, "对") and 考分.practice(t))}   # 439：几百件全写太长，只写练习里答错的
-            report.write_text(json.dumps(dict(state, 考分=考分.total(papers), 考题做完=len(papers), 速度=speed(papers), 晚传={t: p["晚传"] for t, p in papers.items() if p.get("晚传")}, 不算的=sum("不算" in p for p in papers.values()), 考题=brief, 说明="夜跑.py 自动写的：新版重认和原来的比，只比不改"), ensure_ascii=False, indent=2), encoding="utf-8")
+            fresh = {t: p for t, p in papers.items() if p.get("版本") == state.get("规则版本")}   # 451：规则变了还没轮到重判的不算进成绩，免得新旧混着
+            brief = {t: p for t, p in fresh.items() if p.get("出错") or (p.get("得分") not in (None, "对") and 考分.practice(t))}   # 439：几百件全写太长，只写练习里答错的
+            report.write_text(json.dumps(dict(state, 考分=考分.total(fresh), 考题做完=len(fresh), 等重判=len(papers) - len(fresh), 速度=speed(fresh), 晚传={t: p["晚传"] for t, p in fresh.items() if p.get("晚传")}, 不算的=sum("不算" in p for p in fresh.values()), 考题=brief, 说明="夜跑.py 自动写的：新版重认和原来的比，只比不改"), ensure_ascii=False, indent=2), encoding="utf-8")
     papers = state.setdefault("考题", {})
     def do_packs(most=0):   # 430：每做一件老案子之前都看一眼有没有新取来的考题，有就先做。返回 False = 到点了
-        # 439：按取来的先后做（取的时候就把缺材料的和干净的掺开了）；most = 认完几件考题就去做一件老案子，别让老案子一直排不上
+        # 451：认过图的先重判（几秒一件），再按取来的先后认新的（取的时候就把缺材料的和干净的掺开了）；most = 认完几件考题就去做一件老案子，别让老案子一直排不上
         if a.packs and whole_new():   # 448：夜跑.py 自己换了新版 → 存好进度，用同样的参数自己重开，不用谁来停了再开
             save()
             print("NIGHT_RELOAD", flush=True)
@@ -352,7 +353,7 @@ def main(argv=None):
             importlib.reload(考分)
         state["规则版本"] = ver
         new, packs = 0, [(回归样本._latest(d, "接口包-*.json"), d) for d in (Path(a.packs).glob("案件-*") if a.packs else []) if papers.get(d.name[-4:], {}).get("版本") != ver]
-        for _, d in sorted((p.stat().st_mtime, d) for p, d in packs if p):
+        for _, _, d in sorted((not 回归样本._latest(d, "单据识别-*.json"), p.stat().st_mtime, d) for p, d in packs if p):
             x = d.name[-4:]
             if most and new >= most:
                 break
