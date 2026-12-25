@@ -9,6 +9,8 @@
       python 夜跑.py --selftest
 """
 import argparse
+import hashlib
+import importlib
 import json
 import os
 import re
@@ -28,6 +30,7 @@ for _s in (sys.stdout, sys.stderr):
 
 import 回归样本
 import 考分
+import 规则引擎
 HERE, BASE = Path(__file__).resolve().parent, 回归样本.BASE
 PRIVATE = ("身份证明", "身份证", "户口本", "出生证明", "银行卡")   # 这几类页的图和内容不外传
 INV = ("金额合计", "统筹支付", "现金支付", "个人账户支付")
@@ -188,18 +191,32 @@ def exam_pack(d, until, repo, run_cmd=recognize):
     return out
 
 
+RULE_JSON = [规则引擎.rule_file(n) for n in ("资料标准.json", "重疾证据.json")]
+
+
+def rule_ver():
+    """445：判分用到的这几个文件的指纹。改了规则就变 → 判过的自己重判（图不重认），不用谁来停了重开。"""
+    h = hashlib.md5()
+    for p in [HERE / (n + ".py") for n in ("规则引擎", "单据规则", "接口对比", "对比台-CLI", "清单金额", "考分")] + RULE_JSON:
+        h.update(p.read_bytes() if p.is_file() else b"")
+    return h.hexdigest()[:8]
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--first", default=""); ap.add_argument("--exam", default=""); ap.add_argument("--tag", default="");   # 411：--exam 点名当考题的尾号；--tag 这一轮的名字（白天接着跑，别和昨晚那轮混）
     ap.add_argument("--exam-from", default=""); ap.add_argument("--recent", type=int, default=40)
     ap.add_argument("--packs", default="", help="425：考题目录（私有\\考题），里面没认过、没判过的先做")
-    ap.add_argument("--until", default="07:30"); ap.add_argument("--exam-repo", default=""); ap.add_argument("--selftest", action="store_true")
+    ap.add_argument("--until", default="07:30", help="HH:MM，或 445：整的日期时间 2026-12-28T08:30，一口气跑几天"); ap.add_argument("--exam-repo", default=""); ap.add_argument("--selftest", action="store_true")
     a = ap.parse_args(argv)
     if a.selftest:
         return selftest()
     now = datetime.now()
-    until = datetime.combine(now.date(), datetime.strptime(a.until, "%H:%M").time())
-    until += timedelta(days=1) if until <= now else timedelta(0)
+    if "T" in a.until:
+        until = datetime.fromisoformat(a.until)
+    else:
+        until = datetime.combine(now.date(), datetime.strptime(a.until, "%H:%M").time())
+        until += timedelta(days=1) if until <= now else timedelta(0)
     day = a.tag or (now if now.hour >= 12 else now - timedelta(days=1)).strftime("%Y%m%d")
     root = BASE / "私有" / "夜跑" / day
     root.mkdir(parents=True, exist_ok=True)
@@ -226,16 +243,23 @@ def main(argv=None):
     repo = next((p for p in (HERE, *HERE.parents) if (p / "与Claude").is_dir()), None) or Path(os.environ.get("CLAIM_REPO", "")) or BASE
     report = Path(repo) / "与Claude" / "反馈单" / ("夜跑-%s.json" % day)
 
-    def save(end=""):
+    said = [time.time() - 3000]   # 开跑十分钟后写第一次
+
+    def save(end="", final=True):
         state.update({"更新": datetime.now().isoformat(timespec="minutes"), "排了": len(order), "做完": len(state["件"]), "没做的": [x for x in order if x not in state["件"]], "停在": end})
         done.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
-        if report.parent.is_dir() and (end or len(state["件"]) % 10 == 0):   # 410：每 10 件写一次，别每件都推一次 git
+        if report.parent.is_dir() and ((end and final) or time.time() - said[0] > 3600):   # 445：一小时写一次（重判几百件时别每件都推一次 git），收工时必写
+            said[0] = time.time()
             brief = {t: p for t, p in papers.items() if p.get("出错") or (p.get("得分") not in (None, "对") and 考分.practice(t))}   # 439：几百件全写太长，只写练习里答错的
             report.write_text(json.dumps(dict(state, 考分=考分.total(papers), 考题做完=len(papers), 考题=brief, 说明="夜跑.py 自动写的：新版重认和原来的比，只比不改"), ensure_ascii=False, indent=2), encoding="utf-8")
     papers = state.setdefault("考题", {})
     def do_packs(most=0):   # 430：每做一件老案子之前都看一眼有没有新取来的考题，有就先做。返回 False = 到点了
         # 439：按取来的先后做（取的时候就把缺材料的和干净的掺开了）；most = 认完几件考题就去做一件老案子，别让老案子一直排不上
-        new, packs = 0, [(回归样本._latest(d, "接口包-*.json"), d) for d in (Path(a.packs).glob("案件-*") if a.packs else []) if d.name[-4:] not in papers]
+        ver = rule_ver()
+        if state.get("规则版本") not in (None, ver):
+            importlib.reload(考分)
+        state["规则版本"] = ver
+        new, packs = 0, [(回归样本._latest(d, "接口包-*.json"), d) for d in (Path(a.packs).glob("案件-*") if a.packs else []) if papers.get(d.name[-4:], {}).get("版本") != ver]
         for _, d in sorted((p.stat().st_mtime, d) for p, d in packs if p):
             x = d.name[-4:]
             if most and new >= most:
@@ -251,7 +275,8 @@ def main(argv=None):
                 papers[x] = got
             except Exception as e:
                 papers[x] = {"尾号": x, "出错": clean(e)}
-            save("还在跑" if len(papers) % 10 == 0 else "")
+            papers[x]["版本"] = ver
+            save()
             print("EXAM %s %s" % (x, papers[x]), flush=True)
         return True
 
@@ -287,7 +312,7 @@ def main(argv=None):
         save()
         print("NIGHT %d/%d %s" % (n, len(order), x), flush=True)
     while do_packs() and a.packs and datetime.now() < until:   # 439：做完了也不收工，等新考题取过来
-        save("手上的做完了，等新考题")
+        save("手上的做完了，等新考题", final=False)
         time.sleep(min(600, max(0, (until - datetime.now()).total_seconds())))
     if a.packs:
         return 0
@@ -337,6 +362,10 @@ def selftest():
             miss = exam_pack(d, far, Path(t) / "repo")
         finally:
             subprocess.run = real
+        v = rule_ver()
+        RULE_JSON.append(d / "补件原因.json")
+        ok.append(("445 规则文件变了，版本就变 → 判过的会重判", v != rule_ver() and len(v) == 8))
+        RULE_JSON.pop()
         ok.append(("439 考题自动打分：报对的不推图，单数尾号答错的才推", got["得分"] == "对" and sent == [False] and miss["得分"] == "报了别的"))
         ok.append(("考题：跑规则、只报材料这几类、说明只进私有仓库", got["没过的"] == ["C-材料-清单 命中"] and got["补过件"] and "--docs" in seen[0]
                    and json.loads((Path(t) / "repo" / "新案考试2" / "0007" / "结论.json").read_text(encoding="utf-8"))["补件原因"]["原因"] == "缺发票"))
