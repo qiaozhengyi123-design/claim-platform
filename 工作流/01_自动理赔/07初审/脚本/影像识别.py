@@ -602,6 +602,8 @@ def page_record(index, cat, lines, score, layout=None, qr=""):
         rec["户口本键"] = content_key(text, kind)
     if kind == "费用清单" and not rec.get("清单合计") and (layout or {}).get("合计行"):
         rec["清单合计"] = layout["合计行"]   # 287：按位置读到的合计（标签同一行右边）
+    if kind == "费用清单" and not rec["有合计行"] and not rec.get("清单合计") and 单据规则.whole_total(lines):
+        rec["清单合计"] = 单据规则.whole_total(lines)   # 436
     if kind == "费用清单":
         if (layout or {}).get("小计行") and not 单据规则.list_subtotals(text):
             rec["小计"] = layout["小计行"]

@@ -14,6 +14,7 @@
 import argparse
 import importlib.util
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -107,6 +108,9 @@ def build_images(sub_info):
     }
 
 
+CAUSE_KEY = ""   # 436：subCaseDetails 里「出险原因」是哪个字段，DSH 查到后填这里（要的是带「意外」「疾病」字样的那个；只有代码就先空着）
+
+
 def build_payload(bundle, mapping):
     reg = ((_data(bundle.get("registerDetail")) or {}).get("registerInfoDTO")) or {}
     scan = _data(bundle.get("scanDetail")) or {}
@@ -140,6 +144,17 @@ def build_payload(bundle, mapping):
     days = {_text(c.get("accstartdate"))[:10] for c in scan.get("scanCases") or [] if isinstance(c, dict)} - {""}
     if len(days) == 1:   # 435：只有一个事件才当出险日期，不然 C-出险日期 这条跑不起来
         inputs["accident_date"] = days.pop()
+    # 436：申请的是医疗还是重疾，接口里写着（DSH 434 查到）。页面上勾的「疾病」就是重疾
+    cases = [((c or {}).get("subCaseDetails") or {}) for c in (_data(bundle.get("registerDetail")) or {}).get("caseDetailDTOList") or [] if isinstance(c, dict)]
+    names = " ".join(_text(c.get("claimReasonsName")) for c in cases if isinstance(c, dict))
+    checked = (["疾病"] if re.search("重疾|疾病", names) else []) + (["医疗"] if "医疗" in names else [])
+    if checked:
+        inputs["claim_checked"] = checked
+    cause = next((_text(c.get(CAUSE_KEY)) for c in cases if CAUSE_KEY and isinstance(c, dict) and _text(c.get(CAUSE_KEY))), "")
+    if cause:
+        inputs["accident_cause"] = cause
+        if "医疗" in checked:
+            inputs["medical_kind"] = "意外伤害医疗" if re.search(r"(?<!非)意外", cause) else "住院医疗"
     first = relation[0] if relation and isinstance(relation[0], dict) else {}
     if _text(first.get("appntno")) and _text(first.get("insuredno")):
         inputs["applicant_is_insured"] = first["appntno"] == first["insuredno"]
@@ -152,7 +167,7 @@ def build_payload(bundle, mapping):
     images = build_images(images_raw) if images_raw else None
     gaps += [
         _gap("未采集", "理赔层事件表", "待补 EDI 事件接口或详情页事件表"),
-        _gap("未采集", "事故日期", "立案详情里没有可靠的事故日期字段，R5 记待核"),
+        *([] if inputs.get("accident_date") else [_gap("未采集", "事故日期", "接口里没有、或者有几个不一样的，R5 记待核")]),
         _gap("未采集", "险种与保险期间", "policylist 不含险种名称/止期，需 polContQueryByOne"),
         _gap("未采集", "自付金额", "接口不含，需费用影像或发票"),
     ]
@@ -263,7 +278,10 @@ def selftest():
     status = lambda code: (rules.get(code) or {}).get("状态")
     bad_mock = dict(MOCK, relation={"code": "500", "data": None})
     bad = build_payload(bad_mock, CLI._load_json(规则引擎.rule_file("结构映射-07初审.json")))
+    ask = lambda names: build_payload(dict(MOCK, registerDetail={"code": "0", "data": dict(MOCK["registerDetail"]["data"], caseDetailDTOList=[{"subCaseDetails": {"claimReasonsName": names}}])}),
+                                      CLI._load_json(规则引擎.rule_file("结构映射-07初审.json")))["规则输入"].get("claim_checked")
     checks = [
+        ("436 申请责任从接口取：医疗、重疾（页面上叫疾病）、两样都有、没写", [ask(x) for x in ("00-医疗", "04-重疾、09-豁免", "0002-疾病、0003-医疗", "")] == [["医疗"], ["疾病"], ["疾病", "医疗"], None]),
         ("三份输出文件都生成", files_ok),
         ("保单层来自关系接口", payload["保单层"][0]["insured_name"] == "张三"),
         ("出险人能在被保险人里找到", status("B-一致-1") == "通过"),
