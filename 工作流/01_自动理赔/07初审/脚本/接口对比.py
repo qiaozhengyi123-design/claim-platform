@@ -71,7 +71,7 @@ def build_extra(reg, scan):
         "customer_no": _text(scan.get("customerno")),
         "id_type": _text(reg.get("rgtidtype") or scan.get("customeridtype")),
         "id_no": id_no,
-        "birth_date": _text(reg.get("rgtbirthday") or scan.get("custbirthday"))[:10],
+        "birth_date": _text(scan.get("custbirthday") or reg.get("rgtbirthday"))[:10],   # 435：先用出险人的；原来先用申请人的，未成年件算成了家长的年龄（0869）
         "gender": gender,
         "gender_raw": gender,
         "occupation_code": resolve_occupation(occupation_raw),
@@ -137,6 +137,9 @@ def build_payload(bundle, mapping):
 
     extra = build_extra(reg, scan)
     inputs = CLI.apply_extra({}, extra)
+    days = {_text(c.get("accstartdate"))[:10] for c in scan.get("scanCases") or [] if isinstance(c, dict)} - {""}
+    if len(days) == 1:   # 435：只有一个事件才当出险日期，不然 C-出险日期 这条跑不起来
+        inputs["accident_date"] = days.pop()
     first = relation[0] if relation and isinstance(relation[0], dict) else {}
     if _text(first.get("appntno")) and _text(first.get("insuredno")):
         inputs["applicant_is_insured"] = first["appntno"] == first["insuredno"]

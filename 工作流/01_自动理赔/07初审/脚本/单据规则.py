@@ -789,6 +789,8 @@ def invoice_fields(text):
     elif any(w in s for w in SMALL_FEES) and not any(k in s.replace("产前检查费", "") for k in FEE_ITEMS if k not in SMALL_FEES):
         out["只收诊费"] = True   # 152：诊察费后面隔「1/项」金额抠不到（0626 单据-02/04），费用构成空就靠这个免清单
     detail = specific_items(text)
+    if not detail and not items and re.search("磁卡|就诊卡费|病历本|工本费", s) and not any(k in s for k in FEE_ITEMS if k not in SMALL_FEES):
+        detail = ["就诊卡、病历本"]   # 435：看项目是什么，不看钱多少（8778 病历磁卡 1 元）
     total = out.get("金额合计")
     if total and out.get("统筹支付") is None and out.get("个人账户支付") is None:
         # 434：没走医保的票，统筹、账户两栏空着不印 0（0195），卫生院老式统一发票连现金栏都空、只在「结算形式」写着现金（9791、0453）→ 就是全自费，不用反复重读、不报没读全
@@ -1307,6 +1309,7 @@ def selftest():
          and invoice_fields("医疗门诊收费票据 西药费 1/元 94.00 红苗 收款单位 某市疾病预防控制中心").get("明细") == ["疾控中心打疫苗"]),
         ("434：现金就是合计、统筹账户空着 → 按 0；老式统一发票结算形式是现金的一样；现金不等于合计的不动", [[invoice_fields(x).get(k) for k in ("统筹支付", "个人账户支付", "现金支付")] for x in (
             "医疗门诊收费票据\n(小写) 80.55\n医保统筹基金支付：\n现金支付:80.55\n个人账户支付：", "河南医疗机构住院收费统一发票\n结算形式：\n现金\n(小写) 1500.55\n统筹记帐：", "医疗门诊收费票据\n(小写) 80.55\n现金支付:26.42")] == [[0.0, 0.0, 80.55], [0.0, 0.0, 1500.55], [None, None, 26.42]]),
+        ("435：就诊卡、病历本写明了项目；带着药费的不算", [invoice_fields(x).get("明细") for x in ("医疗门诊收费票据\n病历磁卡费\n1.00/卡\n(小写) 1.00", "医疗门诊收费票据\n病历本\n西药费\n5.00\n(小写) 6.00")] == [["就诊卡、病历本"], None]),
         ("434：发票上的名字两处读成一样才算是别人的", [owner_check(["交款人：李四光", "姓名：李四光"], "王小明"), owner_check(["交款人：李四光", "姓名：甲乙丙"], "王小明"), owner_check(["姓名：李四光", "门诊清单"], "王小明")] == ["不是", "", "不是"]),
         ("432：备注简写的狂苗、狂免也认", invoice_fields("医疗门诊收费票据 西药费 1/元 94.00 狂苗").get("明细") == ["狂苗"] and rabies("狂免 5/元")),
         ("狂犬/免疫球蛋白", rabies("人用狂犬病疫苗 1 支") and rabies("狂犬病人免疫球蛋白") and not rabies("破伤风") and not rabies("破伤风人免疫球蛋白 1 支")),

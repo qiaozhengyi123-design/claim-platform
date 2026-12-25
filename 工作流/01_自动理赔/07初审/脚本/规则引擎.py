@@ -295,7 +295,9 @@ def accident_day_issue(day, family, pages):
     days = sorted(d for d, n in votes.items() if n >= 2)
     if not days or day in votes:
         return "", day if day in votes else ""
-    if day > days[0] if family == "意外" else family == "疾病":
+    # 意外可以隔几天才去看，隔一个月以上就不像了（0871：写的日期比住院早了好几个月）
+    early = (_parse_date(days[0]) - _parse_date(day)).days
+    if early < 0 or family == "疾病" or early > 30:
         return "客户写的出险日期是 %s，发票、病历上印的入院/就诊日期是 %s，出险日期可能写错了，请核对" % (day, "、".join(days[:3])), ""
     return "", ""
 
@@ -937,7 +939,14 @@ def _list_copies(pages):
     return max(starts, len(groups)) + loose, detail
 
 
-TINY = 20.0   # 432：门诊小票不超过这个数，没清单不卡（就诊卡 1 元、9 块的药）；数是主脑先定的，等用户拍板
+VISIT_FREE = 30.0   # 435：用户 12-25「要看这个费用的项目是什么，诊查费 30 以下可以不要，西药费这些几块钱也要，我们所说不要的是挂号费，仅用金额大小卡会漏掉很多」
+WITH_EXAM = 20.0    # 434：检查、化验时顺带的采血、耗材（只认治疗费、材料费，药费不算），加起来不超过这个数
+
+
+def _list_free(fees):
+    """435：这几项是不是都不用清单——挂号费不论多少；诊查费、一般诊疗费加起来 30 元以下。别的项目再少也要。"""
+    visit = sum(_invoice_amount(v) or 0 for k, v in fees.items() if "挂号" not in str(k))
+    return bool(fees) and all(any(w in str(k) for w in _SMALL_FEES) for k in fees) and visit <= VISIT_FREE
 
 
 def _vaccine_ticket(inv):
@@ -953,14 +962,15 @@ def _invoices_needing_list(invs):
         if not isinstance(inv, dict):
             continue
         amounts = tuple(_invoice_amount(inv.get(k)) for k in ("金额合计", "现金支付", "个人账户支付"))
-        if not any(amounts) or inv.get("明细") or _vaccine_ticket(inv) or (not inv.get("住院") and 0 < (amounts[0] or 0) <= TINY):
+        if not any(amounts) or inv.get("明细") or _vaccine_ticket(inv):
             continue
         fees = inv.get("费用构成") or {}
         got = sum(_invoice_amount(v) or 0 for v in fees.values())
         # 365：只认出诊察费、但离票面还差一截 = 别的项目没认出来，不能当「只收诊费」免掉
-        if (fees and all(any(w in str(k) for w in _SMALL_FEES) for k in fees) and not (amounts[0] and got and got < amounts[0] - 0.5)) or (not fees and inv.get("只收诊费")):
+        if (_list_free(fees) and not (amounts[0] and got and got < amounts[0] - 0.5)) or (not fees and inv.get("只收诊费") and max(a or 0 for a in amounts) <= VISIT_FREE):
             continue   # 152：费用构成没抠到、但票面只有诊察/挂号费的也免（0626）
-        small = sum(_invoice_amount(v) or 0 for k, v in fees.items() if any(w in str(k) for w in _SMALL_FEES))
+        little = {k: v for k, v in fees.items() if any(w in str(k) for w in _SMALL_FEES)}
+        small = sum(_invoice_amount(v) or 0 for v in little.values()) if _list_free(little) else 0
         if small and amounts[0] and small >= amounts[0] - 0.5:
             continue   # 356：诊查费/挂号费已经占满整张票的钱，别的项目名是认字带出来的（用户 12-22 批 0840：12 块诊查费就是挂号费）
         key = _cmp_text(inv.get("发票号码")) or amounts
@@ -1055,9 +1065,12 @@ def _spent_on_exam(name, invs, pages):
     票上那天的报告在（检查费要检查报告，化验费要化验单）→ 知道钱花在哪，不用清单。返回那几张报告的图名；有别的收费、对不上日期、金额没读全都返回空。"""
     inv = next((i for i in invs or [] if isinstance(i, dict) and (_cmp_text(i.get("来源图片")).replace(".jpg", "") or "发票") == name), {})
     total = _invoice_amount(inv.get("金额合计"))
-    fees = {k: _invoice_amount(v) or 0 for k, v in (inv.get("费用构成") or {}).items() if not any(w in str(k) for w in _SMALL_FEES)}
+    fees = {k: _invoice_amount(v) or 0 for k, v in (inv.get("费用构成") or {}).items()}
+    little = {k: v for k, v in fees.items() if any(w in str(k) for w in _SMALL_FEES)}
+    if not little or _list_free(little):
+        fees = {k: v for k, v in fees.items() if k not in little}
     extra = [k for k in fees if k not in _EXAM_FEES]   # 434：检查时顺带的几块钱材料、治疗费（采血、铺巾）不算（0151 材料、0460 治疗 5 元）
-    if 0 < sum(fees[k] for k in extra) <= TINY and len(extra) < len(fees):
+    if 0 < sum(fees[k] for k in extra) <= WITH_EXAM and len(extra) < len(fees) and all(re.search("治疗费|材料费", str(k)) for k in extra):
         fees = {k: v for k, v in fees.items() if k in _EXAM_FEES}
     if inv.get("住院") or not total or not fees or set(fees) - set(_EXAM_FEES) or abs(sum(_invoice_amount(v) or 0 for v in inv["费用构成"].values()) - total) > 0.5:
         return []
@@ -2455,7 +2468,7 @@ def compare(payload):
             named = sorted({k for inv in invs for k in inv["明细"]})
             put("C-材料-清单", "费用清单", "通过", "没清单，但发票已写明具体项目（%s），不用清单" % "、".join(named))
         elif invs and not need and all(_invoice_amount(inv.get("金额合计")) for inv in invs):   # 432
-            put("C-材料-清单", "费用清单", "通过", "没清单，但每张票都看得出钱花在哪（写明了项目、疾控中心打疫苗、只收挂号诊察费，或不超过 %g 元的小票），不用清单" % TINY)
+            put("C-材料-清单", "费用清单", "通过", "没清单，但每张票都看得出钱花在哪（写明了项目、疾控中心打疫苗、只收挂号费或 %g 元以下的诊查费），不用清单" % VISIT_FREE)
         else:
             note = ("；发票费用构成：" + "、".join("%s %.2f" % kv for kv in sorted(parts.items(), key=lambda kv: -kv[1]))) if parts else ""
             put("C-材料-清单", "费用清单", "命中", "缺：费用清单，需补件（发票只写大类看不出具体项目）" + note)
