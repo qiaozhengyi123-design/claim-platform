@@ -2,7 +2,7 @@
   "任务号": "431-地址改法改准",
   "执行方": "DSH（桌面会话）",
   "执行时间": "2026-12-24 19:04~19:12",
-  "结论": "**T1 过（材料 266/266、规则测试全过）。T2 重扫：要「改」的 17 条（16 个尾号，0798 两条）、「人工」0 件、「提示」3 件（0704、0797、0810）。改前/改后都过了 address_shape。T3 未做：单里说 08:30 以后看，现在 19 点没到点。**",
+  "结论": "**T1 过（材料 266/266、规则测试全过）。T2 重扫：要「改」的 17 条（16 个尾号，0798 两条）、「人工」0 件、「提示」3 件（0704、0797、0810）。改前/改后都过了 address_shape。T3 已在 12-25 10:10 补看：三块 联系地址 都是 5 个 input（省市区 3 个 el-select 只读下拉，第4、5段是能打字的 el-input，没点修改前也能编辑），那个勾默认是勾上的。**",
   "T1_同步自测": {
     "同步": "50 文件",
     "材料规则测试.py": "266/266 通过",
@@ -276,5 +276,29 @@
       }
     ]
   },
-  "T3_地址框": "未做（单里要求明早 08:30 以后，值守第一次打开初审详细页时看；现在 19 点没到时间）"
+  "T3_地址框": {
+    "做的时间": "12-25 10:10，值守开着一件初审详细页（票在值守手里），我只读探针，没点任何按钮、没输入",
+    "申请人信息": {
+      "联系地址 input 数": 5,
+      "1-3": "placeholder 省/市/区县：在 el-select 里（inSelect=true），input readonly=true、disabled=false → 只能下拉选",
+      "4": "placeholder 乡/镇/街道/门牌号：纯 el-input（不是 el-select），readonly=false、disabled=false → 能打字",
+      "5": "placeholder 详细地址：纯 el-input，readonly=false、disabled=false → 能打字"
+    },
+    "客户信息": {
+      "联系地址 input 数": 5,
+      "1-3": "省/市/区县：el-select，readonly=true",
+      "4": "placeholder 乡/镇/街道门牌号（el-input，readonly=false）",
+      "5": "placeholder 详细地址（el-input，readonly=false）"
+    },
+    "受托人信息": {
+      "联系地址 input 数": 5,
+      "1-3": "省/市/区县：el-select，readonly=true",
+      "4": "placeholder 乡/镇/街道/门牌号（el-input，readonly=false）",
+      "5": "placeholder 受托人详细地址（el-input，readonly=false）"
+    },
+    "没点「修改」前能不能编辑": "第四、第五段 input 的 readOnly=false、disabled=false、外层 .el-input 没有 is-disabled 类，所在 fieldset 也没 disabled → **没点修改前第四、第五段就是可编辑的（能打字）**；省市区那 3 个 readonly=true 且在 el-select 里（下拉）",
+    "class": "所有 input 都是 class=el-input__inner，外层 el-input el-input--mini el-input--suffix；第 4、5 段的 input 没有 suffix 图标（就是普通 el-input）",
+    "另外": "页面上还有一个第 4 个「联系地址」（占位符是 出险人详细地址，出险人那块，不在你说的三块里），结构一样 5 个 input。页面按钮里有 修改/保存/删除 等（我没点）",
+    "勾选框": "「客户默认此次信息为最新信息并同步至其他保单」：input type=checkbox，**checked=true（默认是勾上的）**"
+  }
 }
