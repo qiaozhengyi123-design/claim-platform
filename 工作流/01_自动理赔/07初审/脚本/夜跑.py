@@ -251,8 +251,8 @@ def exam_pack(d, until, repo, run_cmd=recognize):
     why = 回归样本._load(d / "补件原因.json") or {}
     score = 考分.mark([str(r.get("编号")) + ("（交通）" if "交通事故" in str(r.get("说明")) else "") for r in res.get("规则") or [] if r.get("状态") in ("命中", "待核")], why.get("原因", ""), seen_supp(d))
     out = dict({"尾号": d.name[-4:], **address_note(d, list(pages_of(d).values())), "页数": len(pages_of(d)), "没过的": ["%s %s" % (r.get("编号"), r.get("状态")) for r in odd], "补过件": bool(why)}, **score, **({"晚传": w} if (w := 回归样本._load(d / "晚传.json")) else {}), **({"用时分": t["分"]} if (t := 回归样本._load(d / "用时.json")) else {}))
-    # 439：几百件考题的图全推上去装不下 → 只推单数尾号里答错的（练习题）；双数尾号当考试题，图不给主脑看
-    if repo and score.get("得分") not in (None, "对") and 考分.practice(d.name) and not (d / "已推.txt").is_file():
+    # 439：几百件考题的图全推上去装不下 → 只推单数尾号里答错的（练习题），答对的抽五分之一（尾号倒数第二位 0、5），免得蒙对的没人看；双数尾号当考试题，图不给主脑看
+    if repo and score.get("得分") and 考分.practice(d.name) and (score["得分"] != "对" or d.name[-2] in "05") and not (d / "已推.txt").is_file():
         dst = Path(repo) / "新案考试2" / d.name[-4:]
         dst.mkdir(parents=True, exist_ok=True)
         (dst / "结论.json").write_text(json.dumps({"没过的": [{k: r.get(k) for k in ("编号", "状态", "说明")} for r in odd], "补件原因": why, "得分": score}, ensure_ascii=False, indent=1), encoding="utf-8")
@@ -434,7 +434,7 @@ def selftest():
         ok.append(("报错里的立案号只留尾号", clean("C:\\\\案件-LA00000020260101000123 坏了") == "C:\\\\案件-尾号0123 坏了"))
         ok.append(("值守忙就等，忙完接着", recognize(o, far, busy=lambda: next(calls, False), cmd=py) is True))
         ok.append(("到点就停", recognize(o, datetime.now() + timedelta(seconds=0.3), busy=lambda: False, cmd=[sys.executable, "-c", "import time;time.sleep(9)"]) is False))
-        d = Path(t) / "考题" / "案件-B0007"
+        d = Path(t) / "考题" / "案件-B0017"
         shutil.copytree(n / "影像", d / "影像")
         (d / "接口包-B.json").write_text("{}", encoding="utf-8")
         (d / "晚传.json").write_text('["晚9分 1张 补充资料-事件-费用类"]', encoding="utf-8")
@@ -450,7 +450,7 @@ def selftest():
         try:
             shutil.copy2(n / "单据识别-A.json", d / "单据识别-B.json")
             got = exam_pack(d, far, Path(t) / "repo")
-            sent = [(Path(t) / "repo" / "新案考试2" / "0007").exists()]
+            sent = [(Path(t) / "repo" / "新案考试2" / "0017").exists()]
             (d / "补件原因.json").write_text(json.dumps({"原因": "缺发票", "怎么分的": "夜跑自动"}, ensure_ascii=False), encoding="utf-8")
             miss = exam_pack(d, far, Path(t) / "repo")
             (d / "晚传.json").write_text('["晚90分 3张 理赔申请书"]', encoding="utf-8")
@@ -480,7 +480,7 @@ def selftest():
         RULE_JSON.pop()
         ok.append(("439/450 考题自动打分：报对的不推图，单数尾号答错的才推；没见到补件的不打分", got["得分"] == "对" and sent == [False, None] and miss["得分"] == "报了别的"))
         ok.append(("考题：跑规则、只报材料这几类、说明只进私有仓库", got["没过的"] == ["C-材料-清单 命中"] and got["补过件"] and "--docs" in seen[0]
-                   and json.loads((Path(t) / "repo" / "新案考试2" / "0007" / "结论.json").read_text(encoding="utf-8"))["补件原因"]["原因"] == "缺发票"))
+                   and json.loads((Path(t) / "repo" / "新案考试2" / "0017" / "结论.json").read_text(encoding="utf-8"))["补件原因"]["原因"] == "缺发票"))
     for name, good in ok:
         print(("  ✓ " if good else "  ✗ ") + name)
     print("自测：%d/%d 通过" % (sum(g for _, g in ok), len(ok)))
