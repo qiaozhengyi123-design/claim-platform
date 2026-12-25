@@ -497,7 +497,8 @@ def title_type(titles):
     if any(re.fullmatch(r".{0,16}(?:普通|住院|出院|门诊|医保|医疗保险).{0,4}结算", t) for t in flat_all):
         return "医保结算单"
     # 433：「出院证（出院记录单）」就是出院记录（用户批 0867「有些医院是这样的」；0765、0815、0840、0844 也是），不是只有几行字的出院证
-    if any("出院证" in t and re.search("出院记录|出院小结", t) for t in flat_all):
+    # 438：括号里认错一个字的也算（「出院证（出院记泉）」），后面还跟着一个「出院记/出院小」就是两个名字写在一起
+    if any(re.search("出院证.{0,4}出院(记|小结|.录)|出院(记录|小结).{0,4}出院证", t) for t in flat_all):
         return "出院小结"
     for line in titles or []:
         t = _flat(line)
