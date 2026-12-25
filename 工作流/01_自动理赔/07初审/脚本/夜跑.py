@@ -180,9 +180,30 @@ def first_batch(pack):
     return pack, cut
 
 
+def late_gap(pack):
+    """449：每批晚传的图比个税声明（没有就比最早一张）晚几分钟、几张、什么类——看 10 分钟这条线划得对不对。只有数字和影像分类名。"""
+    when = lambda x: re.sub(r"\D", "", str((x or {}).get("createTime") or ""))[:14]
+    rows = [(when(u), str(s.get("subTypeName") or "")) for s in ((pack.get("images") or {}).get("data") or {}).get("subInfo") or [] if isinstance(s, dict)
+            for o in s.get("otherInfos") or [] if isinstance(o, dict) for u in o.get("urlInfos") or [] if len(when(u)) == 14]
+    if not rows:
+        return []
+    t = lambda x: datetime.strptime(x, "%Y%m%d%H%M%S")
+    base = min([x for x, n in rows if "税收" in n and "声明" in n] or [min(rows)[0]])
+    out = {}
+    for x, n in sorted(rows):
+        m = round((t(x) - t(base)).total_seconds() / 60)
+        if m > 0:
+            key = next((k for k in out if m - k[1] <= 5), None)   # 5 分钟内接着传的算一批
+            n0, kinds = out.pop(key) if key else (0, set())
+            out[(key[0] if key else m, m)] = (n0 + 1, kinds | {re.sub(r"\d", "", n)})
+    return ["晚%d分 %d张 %s" % (a, c, "、".join(sorted(k))) for (a, _), (c, k) in out.items()]
+
+
 def split_exam(d, pack):
     """认图前：缺材料的只留补件前的图；没写备注却有补件的不是干净件，返回 False 不当考题。"""
     data, cut = first_batch(回归样本._load(pack) or {})
+    if cut and not (d / "晚传.json").is_file():   # 原包一会儿就裁掉了，先记下来
+        (d / "晚传.json").write_text(json.dumps(late_gap(回归样本._load(pack) or {}), ensure_ascii=False), encoding="utf-8")
     why = 回归样本._load(d / "补件原因.json")
     if not cut:
         return True
@@ -200,7 +221,7 @@ def exam_pack(d, until, repo, run_cmd=recognize):
     """425：一件考题（私有\\考题\\案件-X，里面有 接口包-X.json）：下图认图 → 跑规则 → 图和结论推私有仓库。返回给汇总的几句（只有编号和状态）。"""
     pack = 回归样本._latest(d, "接口包-*.json")
     if not split_exam(d, pack):
-        return {"尾号": d.name[-4:], "不算": "没写备注但补过件"}
+        return {"尾号": d.name[-4:], "不算": "没写备注但补过件", "晚传": 回归样本._load(d / "晚传.json") or []}
     if not 回归样本._latest(d, "单据识别-*.json"):
         py = getattr(sys, "_base_executable", "") or sys.executable
         t0 = time.time()
@@ -218,7 +239,7 @@ def exam_pack(d, until, repo, run_cmd=recognize):
     odd = [r for r in res.get("规则") or [] if str(r.get("编号")).startswith(KEEP) and r.get("状态") != "通过"]
     why = 回归样本._load(d / "补件原因.json") or {}
     score = 考分.mark([str(r.get("编号")) + ("（交通）" if "交通事故" in str(r.get("说明")) else "") for r in res.get("规则") or [] if r.get("状态") in ("命中", "待核")], why.get("原因", ""), why.get("图") != "补全后")
-    out = dict({"尾号": d.name[-4:], **address_note(d, list(pages_of(d).values())), "页数": len(pages_of(d)), "没过的": ["%s %s" % (r.get("编号"), r.get("状态")) for r in odd], "补过件": bool(why)}, **score, **({"用时分": t["分"]} if (t := 回归样本._load(d / "用时.json")) else {}))
+    out = dict({"尾号": d.name[-4:], **address_note(d, list(pages_of(d).values())), "页数": len(pages_of(d)), "没过的": ["%s %s" % (r.get("编号"), r.get("状态")) for r in odd], "补过件": bool(why)}, **score, **({"晚传": w} if (w := 回归样本._load(d / "晚传.json")) else {}), **({"用时分": t["分"]} if (t := 回归样本._load(d / "用时.json")) else {}))
     # 439：几百件考题的图全推上去装不下 → 只推单数尾号里答错的（练习题）；双数尾号当考试题，图不给主脑看
     if repo and score.get("得分") not in (None, "对") and 考分.practice(d.name) and not (d / "已推.txt").is_file():
         dst = Path(repo) / "新案考试2" / d.name[-4:]
@@ -252,7 +273,7 @@ def whole_new():
 def rule_ver():
     """445：判分用到的这几个文件的指纹。改了规则就变 → 判过的自己重判（图不重认），不用谁来停了重开。"""
     h = hashlib.md5()
-    for p in [HERE / (n + ".py") for n in ("规则引擎", "单据规则", "接口对比", "对比台-CLI", "清单金额", "考分")] + RULE_JSON:
+    for p in [HERE / (n + ".py") for n in ("规则引擎", "单据规则", "接口对比", "对比台-CLI", "清单金额", "考分", "夜跑")] + RULE_JSON:
         h.update(p.read_bytes() if p.is_file() else b"")
     return h.hexdigest()[:8]
 
@@ -306,7 +327,7 @@ def main(argv=None):
         if report.parent.is_dir() and ((end and final) or time.time() - said[0] > 3600):   # 445：一小时写一次（重判几百件时别每件都推一次 git），收工时必写
             said[0] = time.time()
             brief = {t: p for t, p in papers.items() if p.get("出错") or (p.get("得分") not in (None, "对") and 考分.practice(t))}   # 439：几百件全写太长，只写练习里答错的
-            report.write_text(json.dumps(dict(state, 考分=考分.total(papers), 考题做完=len(papers), 速度=speed(papers), 不算的=sum("不算" in p for p in papers.values()), 考题=brief, 说明="夜跑.py 自动写的：新版重认和原来的比，只比不改"), ensure_ascii=False, indent=2), encoding="utf-8")
+            report.write_text(json.dumps(dict(state, 考分=考分.total(papers), 考题做完=len(papers), 速度=speed(papers), 晚传={t: p["晚传"] for t, p in papers.items() if p.get("晚传")}, 不算的=sum("不算" in p for p in papers.values()), 考题=brief, 说明="夜跑.py 自动写的：新版重认和原来的比，只比不改"), ensure_ascii=False, indent=2), encoding="utf-8")
     papers = state.setdefault("考题", {})
     def do_packs(most=0):   # 430：每做一件老案子之前都看一眼有没有新取来的考题，有就先做。返回 False = 到点了
         # 439：按取来的先后做（取的时候就把缺材料的和干净的掺开了）；most = 认完几件考题就去做一件老案子，别让老案子一直排不上
@@ -427,6 +448,8 @@ def selftest():
         a1 = first_batch(img(("费用类", "2026-10-08 09:00:00", "2026-10-08 09:50:00"), ("个人税收居民身份声明文件", "2026-10-08 09:03:42")))
         a2 = first_batch(img(("费用类", "2026-10-08 09:00:00", "2026-10-08 18:00:00", "2026-10-09 09:00:00")))
         ok.append(("446 个税声明后面传的是补件；没有声明按最早那天", (left(a1[0]), a1[1], left(a2[0]), a2[1]) == ([1, 1], 1, [2], 1) and first_batch({})[1] == 0))
+        ok.append(("449 晚传的几批、隔多久", late_gap(img(("事件1-费用类", "2026-10-08 09:00:00", "2026-10-08 09:50:00", "2026-10-08 09:52:00"), ("个人税收居民身份声明文件", "2026-10-08 09:00:00"), ("补充资料", "2026-10-08 12:00:00")))
+                   == ["晚50分 2张 事件-费用类", "晚180分 1张 补充资料"]))
         x = Path(t) / "考题" / "案件-B0009"
         x.mkdir(parents=True)
         (x / "接口包-B.json").write_text(json.dumps(img(("费用类", "2026-10-08 09:00:00", "2026-10-09 09:00:00"))), encoding="utf-8")
