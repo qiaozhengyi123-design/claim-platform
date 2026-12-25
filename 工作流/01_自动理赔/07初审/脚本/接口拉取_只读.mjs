@@ -15,7 +15,7 @@
  * 输出：原始\案件-<立案号>\接口包-<立案号>.json
  * 退出码：0 成功；2 无案件号；3 找不到详情页；4 浏览器不支持 CDP 网络监听；5 一个接口都没抓到
  */
-import { writeFile, readFile, mkdir } from "node:fs/promises";
+import { writeFile, readFile, mkdir, copyFile, constants } from "node:fs/promises";
 
 const BASE = "C:/Users/qzy/Desktop/智能体平台总工作区/保单层与理赔层信息对比";
 const REQ = BASE + "/_请求-打开案件.json";
@@ -120,6 +120,9 @@ if (!got.length) {
 const dir = BASE + "/原始/案件-" + CASE;
 await mkdir(dir, { recursive: true });
 const file = dir + "/接口包-" + CASE + ".json";
+const first = dir + "/首次接口包-" + CASE + ".json";   // 437：第一次拉到的留一份不覆盖（人改之前的样子），结案后和 改前改后.py 比
+await copyFile(file, first, constants.COPYFILE_EXCL).catch(() => {});   // 已经有老接口包、还没留过的，留老的那份
 await writeFile(file, JSON.stringify(bundle, null, 1), "utf8");
+if (!lost.length) await copyFile(file, first, constants.COPYFILE_EXCL).catch(() => {});
 log("saved " + file);
 console.log("API_OK=" + CASE + " got=" + got.join(",") + (lost.length ? " missing=" + lost.join(",") : ""));

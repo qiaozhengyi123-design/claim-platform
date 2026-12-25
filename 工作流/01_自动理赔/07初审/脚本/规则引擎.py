@@ -166,6 +166,27 @@ def check_address(address):
 
 _AREAS = "偃师|孟津|伊川|嵩县|宜阳|新安|汝阳|栾川|洛宁|涧西|西工|老城|瀍河|洛龙|伊滨"
 _UNITS = "组|队|栋|幢|号楼|单元|室|号|户"
+_PLACE_END = "镇|乡|村|街道|路|街|大道|巷|小区|社区|花园|家园|苑|庄|屯"
+# 县名后面带「县/区/市」，或者后面跟着完整的镇名，才是多写的县名；「宜阳镇」「宜阳村」「洛龙路」里的不是（437）
+_AREA_HEAD = r"^(?:[\u4e00-\u9fa5]{2,3}省)?(?:[\u4e00-\u9fa5]{2,3}市(?!场|政|民))?(?:嵩县|(?:%s)(?:(?:区|县|市)(?!场|政|民|城(?!关))|$|(?=[\u4e00-\u9fa5]{2,4}(?:镇|乡|街道))(?!镇|乡|村|街|路|大道|社区|小区|花园|家园|县|区|市)))?" % _AREAS
+
+
+def _dedup(a, b):
+    """437：用户 12-25「不能单一的重复，比如西坪镇西坪村2号就不算重复」——整个地名（带镇、村、路、小区这些字）一模一样写了两遍才算重复，只是名字一样不算。
+    a、b 是第四、第五段，返回删完的两段。"""
+    end = r"(?:%s)$" % _PLACE_END
+    whole = lambda x, rest: bool(re.search(end, x)) and not re.match("[镇乡村街路道区巷民委口政坊]", rest)   # 「西坪村」和「西坪村民组」、「花园」和「花园路」不是一个
+    head = lambda x: not x or bool(re.search(end, x))                                                         # 前面断在一个地名后面
+    a, b = (re.sub(r"([\u4e00-\u9fa5]{2,}?(?:%s))\1(?![镇乡村街路道区巷民委口政坊])" % _PLACE_END, r"\1", x) for x in (a, b))
+    if not a or not b:
+        return a, b
+    if b.startswith(a) and (a == b or whole(a, b[len(a):])):
+        return a, b[len(a):]
+    k = a.find(b)
+    if k >= 0 and head(a[:k]) and (whole(b, a[k + len(b):]) or ((re.search(r"\d", b) or len(b) >= 3) and k + len(b) == len(a))):   # 第五段在第四段里已经写过了
+        return (a[:k], b) if k and k + len(b) == len(a) else (a, "")
+    k = next((k for k in range(min(len(a), len(b)) - 1, 2, -1) if a.endswith(b[:k]) and head(a[:-k]) and whole(b[:k], b[k:])), 0)   # 第四段末尾、第五段开头是同一个村
+    return (a[:-k], b) if k else (a, b)
 
 
 def _addr(text):
@@ -185,7 +206,7 @@ def address_fix(people, evidence, age):
     返回 {"改": {"申请人信息": [第四段, 第五段], …}, "说明": [...], "人工": [...], "提示": [...]}；省市区没选全、两处号不一样又看不出哪个对的进「人工」；
     缺组/门牌、资料里也没有的只「提示」，不拦（431）。"""
     segs, out = {}, {"改": {}, "说明": [], "人工": [], "提示": []}
-    cut = lambda x: re.sub(r"^(?:[\u4e00-\u9fa5]{2,3}省)?(?:[\u4e00-\u9fa5]{2,3}市(?!场|政|民))?(?:(?:%s)(?:区|县|市)?)?" % _AREAS, "", x)
+    cut = lambda x: re.sub(_AREA_HEAD, "", x)
     for box, who in (("申请人信息", "申请人"), ("客户信息", "出险人")):
         seg = [re.sub(r"\s", "", str(x or "")) for x in ((people or {}).get(who) or {}).get("地址") or []]
         if len(seg) == 5 and any(seg):
@@ -198,18 +219,13 @@ def address_fix(people, evidence, age):
         a2, b2 = cut(a), cut(b)   # 431：第四段只写了个区县名的，去掉就空了，下面从第五段里拆
         if not a2 + b2:
             a2, b2 = a, b
-        if len(a2) >= 2 and b2.startswith(a2):
-            b2 = b2[len(a2):]
-        elif len(b2) >= 2 and a2.startswith(b2):   # 431：第五段是第四段的前半截（0825）
-            b2 = ""
-        elif len(b2) >= 3 and a2.endswith(b2):     # 431：第五段是第四段的后半截（0810）
-            a2 = a2[:-len(b2)]
+        a2, b2 = _dedup(a2, b2)
         if [a2, b2] != [a, b]:
             out["说明"].append("%s地址写重复了，删掉重复的" % box[:-2])
         if not (a2 and b2) and a2 + b2:   # 429：整个写在一段里、另一段空着的，按「镇/乡/街道/路/小区」拆成两段
             full = a2 + b2
             town = next((t.group(1) for t in (re.match(r"([\u4e00-\u9fa5]{1,4}(?:镇|乡|街道))(.{3,})", cut(re.sub(r"\s", "", e))) for e in evidence or []) if t and t.group(2)[:3] == full[:3]), "")
-            m = re.match(r"(.{1,8}?(?:街道|镇(?!镇)|乡|路|街|大道|小区|花园|家园))(.+)$", town + full) or re.match(r"(.{1,8}?村)(.+)$", full)   # 431：没写镇的照资料补上镇；资料也没有就从村名后面拆
+            m = re.match(r"((?:(?!路|村)[\u4e00-\u9fa5]){2,4}?(?:街道|镇(?!镇)|乡))(.+)$", town + full) or re.match(r"(.{1,8}?(?:街道|镇(?!镇)|乡|路|街|大道|小区|花园|家园))(.+)$", town + full) or re.match(r"(.{1,8}?村)(.+)$", full)   # 431：没写镇的照资料补上镇；资料也没有就从村名后面拆
             if m:
                 a2, b2 = m.groups()
                 out["说明"].append("%s地址挤在一段里，拆成第四、第五段" % box[:-2])
@@ -250,7 +266,7 @@ def address_fix(people, evidence, age):
                 out["说明"].append("两处地址同一个地方、%s不一样，照资料改成一致" % "、".join(differ))
             else:
                 out["人工"].append("两处地址同一个地方、%s不一样，资料里看不出哪个对" % "、".join(differ))
-    out["改"] = {b: v for b, v in now.items() if v != segs[b][3:]}
+    out["改"] = {b: v for b, v in now.items() if v != segs[b][3:] and all(v)}   # 437：改完有一段是空的就不动
     out["原"] = {b: [str(x or "") for x in people["申请人" if b == "申请人信息" else "出险人"]["地址"][3:]] for b in out["改"]}   # 433：页面上还是这个才改，别人改过就不动
     if "申请人信息" in out["改"] and age is not None and age < 18 and (people.get("受托人") or {}).get("姓名"):
         out["改"]["受托人信息"] = list(out["改"]["申请人信息"])
