@@ -108,7 +108,7 @@ def build_images(sub_info):
     }
 
 
-CAUSE_KEY = ""   # 436：subCaseDetails 里「出险原因」是哪个字段，DSH 查到后填这里（要的是带「意外」「疾病」字样的那个；只有代码就先空着）
+CAUSE_KEY = "accidenttypeName"   # 436：subCaseDetails 里「出险原因」是哪个字段，DSH 查到后填这里（要的是带「意外」「疾病」字样的那个；只有代码就先空着）
 
 
 def build_payload(bundle, mapping):
