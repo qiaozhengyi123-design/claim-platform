@@ -1009,11 +1009,15 @@ def _match_more(miss, pages, invs, n_need):
     subs, cols, tops = nums("小计"), nums("金额列合计"), nums("金额候选")
     rows = [sum(x for x in (p.get("清单金额") or {}).get("明细") or [] if isinstance(x, (int, float))) for p in lists]   # 425：每行金额加起来（单页、几页一起）
     pool = [x for g in subs + cols + tops for x in g] + rows + [sum(rows)] + [sum(g) for g in subs] + [sum(x for g in subs for x in g), sum(x for g in cols for x in g)]
+    # 434：洛阳几家医院的清单每页表头印「甲类 5000.00」「乙类 1200.00」，丙类（自费）只在最后一页 → 甲+乙（+发票上的自费）就是合计。
+    # 末页拍暗了、总金额读不出时靠它对（0474）。两个都得是大数，差几分钱才算
+    big, own = sorted({x for g in tops for x in g}), {round(a, 2): [_invoice_amount(i.get("自费")) or 0 for i in invs or [] if isinstance(i, dict) and abs((_invoice_amount(i.get("金额合计")) or 0) - a) < 0.01] for _, a in miss}
+    classed = lambda a: n_need == 1 and any(x >= a * 0.1 and y >= a * 0.1 and abs(a - x - y - z) <= 0.02 for i, x in enumerate(big) for y in big[i + 1:] for z in [0] + own[round(a, 2)])
     digits = lambda v: re.sub(r"\D", "", str(v or ""))
     linked = {digits(p.get("关联票号")) for p in lists} - {""}
     ticket = {_cmp_text(i.get("来源图片")).replace(".jpg", "") or "发票": digits(i.get("发票号码")) for i in invs or [] if isinstance(i, dict)}
     return [(n, a) for n, a in miss
-            if not (len(ticket.get(n, "")) >= 8 and ticket[n] in linked) and not any(abs(a - x) <= max(0.5, a * 0.005) for x in pool)]
+            if not (len(ticket.get(n, "")) >= 8 and ticket[n] in linked) and not any(abs(a - x) <= max(0.5, a * 0.005) for x in pool) and not classed(a)]
 
 
 def ward_of(invs):
@@ -1052,9 +1056,13 @@ def _spent_on_exam(name, invs, pages):
     inv = next((i for i in invs or [] if isinstance(i, dict) and (_cmp_text(i.get("来源图片")).replace(".jpg", "") or "发票") == name), {})
     total = _invoice_amount(inv.get("金额合计"))
     fees = {k: _invoice_amount(v) or 0 for k, v in (inv.get("费用构成") or {}).items() if not any(w in str(k) for w in _SMALL_FEES)}
+    extra = [k for k in fees if k not in _EXAM_FEES]   # 434：检查时顺带的几块钱材料、治疗费（采血、铺巾）不算（0151 材料、0460 治疗 5 元）
+    if 0 < sum(fees[k] for k in extra) <= TINY and len(extra) < len(fees):
+        fees = {k: v for k, v in fees.items() if k in _EXAM_FEES}
     if inv.get("住院") or not total or not fees or set(fees) - set(_EXAM_FEES) or abs(sum(_invoice_amount(v) or 0 for v in inv["费用构成"].values()) - total) > 0.5:
         return []
     days = set().union(*[_page_dates(p) for p in pages if _cmp_text(p.get("图片")).replace(".jpg", "") == name] or [set()])
+    days |= {d + timedelta(days=n) for d in days for n in (1, 2, 3)}   # 434：交了钱隔一两天才做、才出报告（0460：26 号的票，27 号的报告）
     out = []
     for lab in {_EXAM_FEES[k] for k in fees}:
         hit = next((p for p in pages if p.get("页日期") and bool(p.get("化验单")) == lab and _page_dates({"指纹": p["页日期"]}) & days), None)
@@ -2370,7 +2378,8 @@ def compare(payload):
         lost = (payload.get("单据识别") or {}).get("没认出的页") or []
         add("C-单据-没认出", "材料", "有影像没认出来", "待核", "%s没下载到或没认出来（试过两次），平台不知道里面是什么，请看一眼" % ("、".join(lost[:8]) or "有 %d 页影像" % doc_failed))
 
-    other_man = [p for p in doc_pages_of(payload) if p.get("本人") == "不是"]
+    # 434：只看发票、清单（钱的事）；病案首页的名字常被公章盖住，读错了就冤枉（0415、9553）
+    other_man = [p for p in doc_pages_of(payload) if p.get("本人") == "不是" and _cmp_text(p.get("类型")) in ("发票", "费用清单")]
     if other_man:   # 425
         add("C-单据-本人", "材料", "发票和病历是不是被保人本人的", "待核", "%s 上读出来的姓名不是被保人，请看是不是传错了人" % "、".join(
             "%s（%s）" % (_cmp_text(p.get("图片")).replace(".jpg", ""), _cmp_text(p.get("类型"))) for p in other_man[:6]))
@@ -2801,7 +2810,8 @@ def compare(payload):
     core_full = bool(cls) and cls != "重疾" and all(r["状态"] == "通过" for r in rules if r["编号"] in (
         "C-材料-发票", "C-材料-清单", "C-材料-病历", "C-材料-出院记录", "C-材料-住院病历"))
     blurred = collections.Counter(docs.get("模糊类型") or [])
-    spare = lambda t: core_full and t not in ("发票", "费用清单", "出院小结") and (not std(MATERIAL_OF_TYPE.get(t, "")) or doc_types.get(t, 0) > blurred[t])
+    # 434：出院记录有两页以上看得清，跟着的一页看不清也不卡（0308 是一张淡得没字的心电图，跟着前一页认成了出院记录）
+    spare = lambda t: core_full and t not in ("发票", "费用清单") and (t != "出院小结" or doc_types.get(t, 0) - blurred[t] >= 2) and (not std(MATERIAL_OF_TYPE.get(t, "")) or doc_types.get(t, 0) > blurred[t])
     # 187：住院/意外医疗里检查报告、医嘱单看不清没关系，只有申请重疾才要检查报告（用户批 0689/0688/0669）——没分出类时用
     relaxed = []
     if cls and docs.get("模糊类型"):
