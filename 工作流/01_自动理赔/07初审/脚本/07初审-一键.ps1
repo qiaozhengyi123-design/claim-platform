@@ -428,6 +428,24 @@ function Do-Case([string]$no) {
                 Say ('改出险原因：' + $cline)
             }
         }
+        if ($cmp.ok -and -not $CompareOnly -and $FixOcc -and -not (Test-Path -LiteralPath (Join-Path $dir '已改地址.json'))) {
+            # 433：理赔层地址写重复、缺门牌、前后不一致 → 按规则 C-地址-1 算好的第四、第五段改（用户 12-24 授权），修改+保存，不提交
+            $ad = $null
+            try { $ad = @((Get-Content -LiteralPath (Join-Path $dir '对比结果.json') -Raw -Encoding UTF8 | ConvertFrom-Json).'规则' | Where-Object { $_.'编号' -eq 'C-地址-1' })[0] } catch { }
+            if ($ad -and @($ad.'改地址'.PSObject.Properties).Count -gt 0) {
+                [IO.File]::WriteAllText((Join-Path $Base '_请求-改职业.json'), (@{ case_no = $no; label = '联系地址'; boxes = $ad.'改地址'; from = $ad.'原地址'; mode = 'apply' } | ConvertTo-Json -Depth 5), (New-Object System.Text.UTF8Encoding($false)))
+                Prog '改理赔层地址'
+                $oa = Ego $OccMjs 420
+                $aline = @(($oa.text -split "`n") | Where-Object { $_ -match '^OCC_' } | Select-Object -Last 1)[0]
+                if (-not $aline) { $aline = 'OCC_FAIL 没输出（exit=' + $oa.code + '）' }
+                if ($aline -match '^OCC_(OK|SKIP)') {
+                    [IO.File]::WriteAllText((Join-Path $dir '已改地址.json'), (@{ at = (Get-Date).ToString('o'); boxes = $ad.'改地址'; from = $ad.'原地址' } | ConvertTo-Json -Depth 5), (New-Object System.Text.UTF8Encoding($false)))
+                    $null = Do-Compare $no
+                }
+                $rec.steps += [ordered]@{ step = 'fix_addr'; ok = [bool]($aline -match '^OCC_(OK|SKIP)'); msg = $aline }
+                Say ('改地址：' + $aline)
+            }
+        }
         if ($cmp.ok -and -not $CompareOnly -and $Statement) {
             # 223：要不要、填什么都由 情况说明生成.py --from-case 判断（已传过/不缺就 SM_SKIP）
             $sm = (& $Py $StmtPy --from-case $dir --sign-from $SignFrom 2>&1 | Out-String)

@@ -1270,7 +1270,9 @@ def main(argv=None):
             packs = sorted(d.glob("接口包-*.json"), key=lambda p: p.stat().st_mtime)
             if packs:
                 try:
-                    payload["关系人"] = 规则引擎.relation_people(json.loads(packs[-1].read_text(encoding="utf-8-sig")))
+                    bundle = json.loads(packs[-1].read_text(encoding="utf-8-sig"))
+                    payload["关系人"] = 规则引擎.relation_people(bundle)
+                    规则引擎.address_payload(payload, bundle, out_dir)   # 433
                 except Exception:
                     pass
                 break
