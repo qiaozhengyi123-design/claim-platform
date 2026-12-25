@@ -1,0 +1,88 @@
+"""
+考分.py（439）：用户 12-25「立案台账已经发给你了，所有案子缺啥都写给你了」——拿台账备注当标准答案，给平台的结论打分。
+  · 写了缺材料的：备注里缺的那几样，平台报的是不是同一样（报了别的不算对）。只算补件前的图，补全后的不算
+  · 一次通过的：平台报了待核/命中 = 冤枉
+  · 尾号单数 = 练习题（错的给主脑看图改规则），双数 = 考试题（只看分数，不看题），防止只会做见过的题
+备注原文只在 私有\\ 里，这里出去的只有尾号、材料种类、规则编号。
+用法：python 考分.py --selftest
+"""
+import re
+import sys
+from collections import Counter
+
+for _s in (sys.stdout, sys.stderr):
+    try:
+        _s.reconfigure(encoding="utf-8")
+    except Exception:
+        pass
+
+# 材料种类：(备注里怎么写, 平台哪条规则没过算报对)
+KINDS = {
+    "清单": ("清单", r"C-材料-清单|C-单据-(缺页|清晰)"),
+    "病历": ("病历|病例|入院|出院|首页|小结|手术记录|病程", r"C-材料-(病历|住院病历|出院记录)|C-单据-(缺页|清晰)"),
+    "发票": ("发票", r"C-材料-发票|C-单据-(清晰|没认出)|R1$"),
+    "医保结算": ("结算单|批单|分割单|报销", r"C-医保-"),
+    "身份户口": ("户口|身份证|出生证明|关系证明|户主", r"C-材料-(身份|关系)|C-证件-|C-影像-|R4$|R6$"),
+    "银行卡": ("银行卡|卡号", r"C-材料-银行卡"),
+    "诊断检查": ("诊断证明|病理|活检|检查报告|报告单|CTA|造影|化验", r"C-材料-(检查报告|重疾|住院病历|病历)"),
+    "事故": ("事故|认定书", r"C-材料-事故证明|C-医保-"),
+}
+OURS = re.compile(r"R1$|C-材料-|C-单据-|C-医保-|C-发票重复-")   # 冤不冤枉只看材料这几条；C-医院-1 考题里取不到理赔层医院，不算
+
+
+def want(note):
+    """备注 → 缺哪几样。「户口本首页」不是病案首页。"""
+    text = re.sub(r"户口本?\s*首页", "户口本", str(note or ""))
+    return [k for k, (words, _) in KINDS.items() if re.search(words, text)]
+
+
+def mark(codes, note="", before=True):
+    """codes = 没过的规则编号。返回 {"类", "得分", "缺的": {材料: 报没报}}；不能当考题的返回空。"""
+    if not note:
+        wrong = sorted({c for c in codes if OURS.match(c)})
+        return {"类": "干净", "得分": "冤枉" if wrong else "对", **({"冤在": wrong} if wrong else {})}
+    need = want(note)
+    if not need or not before:
+        return {}
+    got = {k: any(re.match(KINDS[k][1], c) for c in codes) for k in need}
+    return {"类": "缺材料", "缺的": got, "得分": "对" if all(got.values()) else "报了一部分" if any(got.values()) else "报了别的" if any(OURS.match(c) for c in codes) else "没报"}
+
+
+def practice(tail):
+    return str(tail)[-1:] in "13579"
+
+
+def total(papers):
+    """{尾号: 含 mark 结果的字典} → 练习、考试两张成绩单；错题尾号只列练习的。"""
+    out = {}
+    for name, mine in (("考试题（双数尾号，主脑不看图）", False), ("练习题（单数尾号）", True)):
+        ps = {t: p for t, p in papers.items() if p.get("得分") and practice(t) == mine}
+        bad, ok = ({t: p for t, p in ps.items() if p["类"] == k} for k in ("缺材料", "干净"))
+        each = {k: [sum(p["缺的"].get(k) is True for p in bad.values()), sum(k in p["缺的"] for p in bad.values())] for k in KINDS}
+        out[name] = {"缺材料": {"件数": len(bad), **Counter(p["得分"] for p in bad.values())}, "各样材料 报对/共": {k: "%d/%d" % tuple(v) for k, v in each.items() if v[1]},
+                     "干净": {"件数": len(ok), **Counter(p["得分"] for p in ok.values())}, "冤在哪条": dict(Counter(c for p in ok.values() for c in p.get("冤在") or []).most_common())}
+        if mine:
+            out[name]["错题"] = {k: sorted(t for t, p in ps.items() if p["得分"] == k) for k in ("没报", "报了别的", "报了一部分", "冤枉")}
+    return out
+
+
+def selftest():
+    checks = [
+        ("备注认得出缺哪几样", [want(x) for x in ("缺少门诊费用清单、发票看不清", "缺少户口本首页", "缺少全套病历", "职业不对", "缺少事故责任认定书、三方赔付批单", "")]
+         == [["清单", "发票"], ["身份户口"], ["病历"], [], ["医保结算", "事故"], []]),
+        ("报对、报了一部分、报了别的、没报", [mark(c, "缺少费用清单、缺少户口本申请人页")["得分"] for c in (["C-材料-清单", "R4"], ["C-材料-清单"], ["C-材料-发票"], ["C-医院-1"])] == ["对", "报了一部分", "报了别的", "没报"]),
+        ("干净的报了就是冤枉；缺医院名不算", [mark(c)["得分"] for c in (["C-医院-1"], ["R1"], [])] == ["对", "冤枉", "对"]),
+        ("职业不对、补全后的图不当考题", mark(["R1"], "职业不对") == {} and mark([], "缺少发票", before=False) == {}),
+    ]
+    t = total({"0001": mark([], "缺少发票"), "0002": mark(["C-材料-清单"], "缺少费用清单"), "0003": mark(["R1"]), "0004": mark([]), "0005": {}})
+    a, b = t.values()
+    checks.append(("成绩单分练习、考试，考试的不列错题", a["缺材料"] == {"件数": 1, "对": 1} and a["各样材料 报对/共"] == {"清单": "1/1"} and a["干净"] == {"件数": 1, "对": 1} and "错题" not in a
+                   and b["错题"] == {"没报": ["0001"], "报了别的": [], "报了一部分": [], "冤枉": ["0003"]} and b["冤在哪条"] == {"R1": 1}))
+    for n, v in checks:
+        print("  %s %s" % ("✓" if v else "✗", n))
+    print("自测：%d/%d 通过" % (sum(v for _, v in checks), len(checks)))
+    return 0 if all(v for _, v in checks) else 1
+
+
+if __name__ == "__main__":
+    sys.exit(selftest())

@@ -27,6 +27,7 @@ for _s in (sys.stdout, sys.stderr):
         pass
 
 import 回归样本
+import 考分
 HERE, BASE = Path(__file__).resolve().parent, 回归样本.BASE
 PRIVATE = ("身份证明", "身份证", "户口本", "出生证明", "银行卡")   # 这几类页的图和内容不外传
 INV = ("金额合计", "统筹支付", "现金支付", "个人账户支付")
@@ -174,12 +175,17 @@ def exam_pack(d, until, repo, run_cmd=recognize):
         raise RuntimeError("规则没跑成：" + (p.stderr or p.stdout)[-200:])
     odd = [r for r in res.get("规则") or [] if str(r.get("编号")).startswith(KEEP) and r.get("状态") != "通过"]
     why = 回归样本._load(d / "补件原因.json") or {}
-    if repo:
+    score = 考分.mark([str(r.get("编号")) for r in res.get("规则") or [] if r.get("状态") in ("命中", "待核")], why.get("原因", ""), why.get("图") != "补全后")
+    out = dict({"尾号": d.name[-4:], **address_note(d, list(pages_of(d).values())), "页数": len(pages_of(d)), "没过的": ["%s %s" % (r.get("编号"), r.get("状态")) for r in odd], "补过件": bool(why)}, **score)
+    # 439：几百件考题的图全推上去装不下 → 只推单数尾号里答错的（练习题）；双数尾号当考试题，图不给主脑看
+    if repo and score.get("得分") not in (None, "对") and 考分.practice(d.name) and not (d / "已推.txt").is_file():
         dst = Path(repo) / "新案考试2" / d.name[-4:]
         dst.mkdir(parents=True, exist_ok=True)
-        (dst / "结论.json").write_text(json.dumps({"没过的": [{k: r.get(k) for k in ("编号", "状态", "说明")} for r in odd], "补件原因": why}, ensure_ascii=False, indent=1), encoding="utf-8")
-        pushed = export_exam(d, d, repo)
-    return dict({"尾号": d.name[-4:], **address_note(d, list(pages_of(d).values())), "页数": len(pages_of(d)), "没过的": ["%s %s" % (r.get("编号"), r.get("状态")) for r in odd], "补过件": bool(why)}, **({"已推": pushed} if repo else {}))
+        (dst / "结论.json").write_text(json.dumps({"没过的": [{k: r.get(k) for k in ("编号", "状态", "说明")} for r in odd], "补件原因": why, "得分": score}, ensure_ascii=False, indent=1), encoding="utf-8")
+        out["已推"] = export_exam(d, d, repo)
+        if out["已推"]:
+            (d / "已推.txt").write_text("", encoding="utf-8")
+    return out
 
 
 def main(argv=None):
@@ -224,13 +230,17 @@ def main(argv=None):
         state.update({"更新": datetime.now().isoformat(timespec="minutes"), "排了": len(order), "做完": len(state["件"]), "没做的": [x for x in order if x not in state["件"]], "停在": end})
         done.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
         if report.parent.is_dir() and (end or len(state["件"]) % 10 == 0):   # 410：每 10 件写一次，别每件都推一次 git
-            report.write_text(json.dumps(dict(state, 说明="夜跑.py 自动写的：新版重认和原来的比，只比不改"), ensure_ascii=False, indent=2), encoding="utf-8")
+            brief = {t: p for t, p in papers.items() if p.get("出错") or (p.get("得分") not in (None, "对") and 考分.practice(t))}   # 439：几百件全写太长，只写练习里答错的
+            report.write_text(json.dumps(dict(state, 考分=考分.total(papers), 考题做完=len(papers), 考题=brief, 说明="夜跑.py 自动写的：新版重认和原来的比，只比不改"), ensure_ascii=False, indent=2), encoding="utf-8")
     papers = state.setdefault("考题", {})
-    def do_packs():   # 430：每做一件老案子之前都看一眼有没有新取来的考题，有就先做。返回 False = 到点了
-        for d in sorted(Path(a.packs).glob("案件-*")) if a.packs else []:
+    def do_packs(most=0):   # 430：每做一件老案子之前都看一眼有没有新取来的考题，有就先做。返回 False = 到点了
+        # 439：按取来的先后做（取的时候就把缺材料的和干净的掺开了）；most = 认完几件考题就去做一件老案子，别让老案子一直排不上
+        new, packs = 0, [(回归样本._latest(d, "接口包-*.json"), d) for d in (Path(a.packs).glob("案件-*") if a.packs else []) if d.name[-4:] not in papers]
+        for _, d in sorted((p.stat().st_mtime, d) for p, d in packs if p):
             x = d.name[-4:]
-            if x in papers or not 回归样本._latest(d, "接口包-*.json"):
-                continue
+            if most and new >= most:
+                break
+            new += not 回归样本._latest(d, "单据识别-*.json")
             try:
                 got = exam_pack(d, until, a.exam_repo)
                 if got is None:
@@ -248,7 +258,7 @@ def main(argv=None):
     for n, x in enumerate(order, 1):
         if x in state["件"]:
             continue
-        if not do_packs():
+        if not do_packs(5):
             return 0
         src, dst = cases[x], root / cases[x].name
         shutil.rmtree(dst, ignore_errors=True)
@@ -276,7 +286,10 @@ def main(argv=None):
             state["件"][x] = {"尾号": x, "出错": clean(e)}
         save()
         print("NIGHT %d/%d %s" % (n, len(order), x), flush=True)
-    if not do_packs():
+    while do_packs() and a.packs and datetime.now() < until:   # 439：做完了也不收工，等新考题取过来
+        save("手上的做完了，等新考题")
+        time.sleep(min(600, max(0, (until - datetime.now()).total_seconds())))
+    if a.packs:
         return 0
     save("全部做完")
     print("NIGHT_DONE %d" % len(state["件"]))
@@ -319,10 +332,14 @@ def selftest():
         try:
             shutil.copy2(n / "单据识别-A.json", d / "单据识别-B.json")
             got = exam_pack(d, far, Path(t) / "repo")
+            sent = [(Path(t) / "repo" / "新案考试2" / "0007").exists()]
+            (d / "补件原因.json").write_text(json.dumps({"原因": "缺发票"}, ensure_ascii=False), encoding="utf-8")
+            miss = exam_pack(d, far, Path(t) / "repo")
         finally:
             subprocess.run = real
+        ok.append(("439 考题自动打分：报对的不推图，单数尾号答错的才推", got["得分"] == "对" and sent == [False] and miss["得分"] == "报了别的"))
         ok.append(("考题：跑规则、只报材料这几类、说明只进私有仓库", got["没过的"] == ["C-材料-清单 命中"] and got["补过件"] and "--docs" in seen[0]
-                   and json.loads((Path(t) / "repo" / "新案考试2" / "0007" / "结论.json").read_text(encoding="utf-8"))["补件原因"]["原因"] == "缺清单"))
+                   and json.loads((Path(t) / "repo" / "新案考试2" / "0007" / "结论.json").read_text(encoding="utf-8"))["补件原因"]["原因"] == "缺发票"))
     for name, good in ok:
         print(("  ✓ " if good else "  ✗ ") + name)
     print("自测：%d/%d 通过" % (sum(g for _, g in ok), len(ok)))
