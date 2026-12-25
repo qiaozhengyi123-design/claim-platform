@@ -299,6 +299,7 @@
     "没点「修改」前能不能编辑": "第四、第五段 input 的 readOnly=false、disabled=false、外层 .el-input 没有 is-disabled 类，所在 fieldset 也没 disabled → **没点修改前第四、第五段就是可编辑的（能打字）**；省市区那 3 个 readonly=true 且在 el-select 里（下拉）",
     "class": "所有 input 都是 class=el-input__inner，外层 el-input el-input--mini el-input--suffix；第 4、5 段的 input 没有 suffix 图标（就是普通 el-input）",
     "另外": "页面上还有一个第 4 个「联系地址」（占位符是 出险人详细地址，出险人那块，不在你说的三块里），结构一样 5 个 input。页面按钮里有 修改/保存/删除 等（我没点）",
-    "勾选框": "「客户默认此次信息为最新信息并同步至其他保单」：input type=checkbox，**checked=true（默认是勾上的）**"
+    "勾选框": "「客户默认此次信息为最新信息并同步至其他保单」：input type=checkbox，**checked=true（默认是勾上的）**",
+    "自己的space复核": "12-25 10:25 自己开的 ego space「初审地址框431」登录后，用初审列表第1行 tail 0825 拼 queryHome 进详细页（立案号尾号0825 对得上），只读探针结构一致：三块各5个input，1-3是el-select readonly，4/5是el-input readOnly=false；勾 checked=true。只 goto/evaluate，没点修改/保存。"
   }
 }
