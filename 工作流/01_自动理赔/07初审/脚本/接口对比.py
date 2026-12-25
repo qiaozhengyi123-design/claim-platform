@@ -110,7 +110,7 @@ def build_images(sub_info):
 
 CAUSE_KEY = "accidenttypeName"   # 436：subCaseDetails 里「出险原因」是哪个字段，DSH 查到后填这里（要的是带「意外」「疾病」字样的那个；只有代码就先空着）
 
-DESC_KEY, HOSP_KEY = "", ""   # 443：同一层里「事故描述/出险经过」「就诊医院名称」是哪个字段，DSH 查到后填（平时审案从页面取，考题没有 → 冤枉「没写受伤经过」「理赔层医院缺失」）
+DESC_KEY, HOSP_KEY = "accdentdesc", "hospitalname"   # 443：同一层里「事故描述/出险经过」「就诊医院名称」是哪个字段，DSH 查到后填（平时审案从页面取，考题没有 → 冤枉「没写受伤经过」「理赔层医院缺失」）
 
 
 def build_payload(bundle, mapping):
