@@ -175,7 +175,7 @@ def exam_pack(d, until, repo, run_cmd=recognize):
         raise RuntimeError("规则没跑成：" + (p.stderr or p.stdout)[-200:])
     odd = [r for r in res.get("规则") or [] if str(r.get("编号")).startswith(KEEP) and r.get("状态") != "通过"]
     why = 回归样本._load(d / "补件原因.json") or {}
-    score = 考分.mark([str(r.get("编号")) for r in res.get("规则") or [] if r.get("状态") in ("命中", "待核")], why.get("原因", ""), why.get("图") != "补全后")
+    score = 考分.mark([str(r.get("编号")) + ("（交通）" if "交通事故" in str(r.get("说明")) else "") for r in res.get("规则") or [] if r.get("状态") in ("命中", "待核")], why.get("原因", ""), why.get("图") != "补全后")
     out = dict({"尾号": d.name[-4:], **address_note(d, list(pages_of(d).values())), "页数": len(pages_of(d)), "没过的": ["%s %s" % (r.get("编号"), r.get("状态")) for r in odd], "补过件": bool(why)}, **score)
     # 439：几百件考题的图全推上去装不下 → 只推单数尾号里答错的（练习题）；双数尾号当考试题，图不给主脑看
     if repo and score.get("得分") not in (None, "对") and 考分.practice(d.name) and not (d / "已推.txt").is_file():

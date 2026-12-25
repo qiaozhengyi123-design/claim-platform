@@ -110,6 +110,8 @@ def build_images(sub_info):
 
 CAUSE_KEY = "accidenttypeName"   # 436：subCaseDetails 里「出险原因」是哪个字段，DSH 查到后填这里（要的是带「意外」「疾病」字样的那个；只有代码就先空着）
 
+DESC_KEY, HOSP_KEY = "", ""   # 443：同一层里「事故描述/出险经过」「就诊医院名称」是哪个字段，DSH 查到后填（平时审案从页面取，考题没有 → 冤枉「没写受伤经过」「理赔层医院缺失」）
+
 
 def build_payload(bundle, mapping):
     reg = ((_data(bundle.get("registerDetail")) or {}).get("registerInfoDTO")) or {}
@@ -150,6 +152,10 @@ def build_payload(bundle, mapping):
     checked = (["疾病"] if re.search("重疾|疾病", names) else []) + (["医疗"] if "医疗" in names else [])
     if checked:
         inputs["claim_checked"] = checked
+    for key, name in ((DESC_KEY, "accident_desc"), (HOSP_KEY, "hospital_name")):
+        got = next((_text(c.get(key)) for c in cases if key and isinstance(c, dict) and _text(c.get(key))), "")
+        if got:
+            inputs[name] = got
     cause = next((_text(c.get(CAUSE_KEY)) for c in cases if CAUSE_KEY and isinstance(c, dict) and _text(c.get(CAUSE_KEY))), "")
     if cause:
         inputs["accident_cause"] = cause
