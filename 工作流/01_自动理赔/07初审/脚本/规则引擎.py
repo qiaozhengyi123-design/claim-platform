@@ -953,7 +953,7 @@ INPATIENT_TYPES = ("出院小结", "入院记录", "病案首页", "住院病历
 # 092：091 拆因——云端「清晰=false」的 38 页里 35 页本地 OCR 能抠出几十到两千多字，只 3 页真读不出。
 # 云端说看不清、本地却认出 ≥ 这么多字的页按能看清算（门槛取保守值，几十字的仍待核）
 LOCAL_READABLE_CHARS = 200
-NO_PAGE_CHECK = ("其他", "未识别", "空白页", "申请声明类", "发票")   # 这些类别混了多种单据，不查缺页；199：发票一张一页，票上印的页码是所附清单的，不查（用户批 0688）
+NO_PAGE_CHECK = ("其他", "未识别", "空白页", "申请声明类", "发票", "出生证明", "户口本", "身份证", "银行卡")   # 467：证件不查缺页（8782 出生证明）；这些类别混了多种单据，不查缺页；199：发票一张一页，票上印的页码是所附清单的，不查（用户批 0688）
 # 定点医院关键字：与网页插件默认值一致（插件设置页改过的话两边要同步）
 HOSPITAL_DESIGNATED = ("人民", "附属", "附院", "妇幼", "中医", "正骨", "989", "九八九", "150", "中心")
 HOSPITAL_BASIC = ("卫生所", "卫生室", "卫生院", "卫生服务中心", "服务站", "诊所", "门诊部", "疾控")
@@ -1050,7 +1050,20 @@ def _unmatched_invoices(need, totals):
                 left = [x for i, x in enumerate(left) if not mask >> i & 1]
                 used.add(k)
                 break
-    return left
+    # 467：一份清单把已经对上的票也印在一起（0636：同一天两张票的清单）→ 减掉一张对上的票，正好是没对上的那张
+    done = [a for n, a in need if a and (n, a) not in left]
+    return [(n, a) for n, a in left if not any(k not in used and any(abs(t - a - b) <= 0.02 for b in done) for k, t in enumerate(totals))]
+
+
+def _rx_covers(name, invs, rx):
+    """467：门诊票上的药费分别印在几张处方笺上（0686：中药一张、西药一张），每样药费都有处方笺对得上，剩下的只是 30 元以下的诊查费 → 不用清单。"""
+    inv = next((i for i in invs or [] if isinstance(i, dict) and (_cmp_text(i.get("来源图片")).replace(".jpg", "") or "发票") == name), {})
+    fees = {k: _invoice_amount(v) or 0 for k, v in (inv.get("费用构成") or {}).items()}
+    total = _invoice_amount(inv.get("金额合计")) or 0
+    if inv.get("住院") or not total or abs(sum(fees.values()) - total) > 0.5:
+        return False
+    left = {k: v for k, v in fees.items() if not any(abs(v - x) <= 0.01 for x in rx)}
+    return len(left) < len(fees) and (not left or _list_free(left))
 
 
 def _match_more(miss, pages, invs, n_need):
@@ -1191,7 +1204,7 @@ def analyze_docs(pages):
             has_total_list = True
         if p.get("事故经过"):
             causes.append(p["事故经过"])
-        if p.get("诊断"):
+        if p.get("诊断") and not 单据规则.dx_junk(p["诊断"]):   # 467：「收住」「（皮肤」这种半截话不是诊断，往下一种单据找（0770、0063）
             diagnoses.append((t, _cmp_text(p["诊断"])))
         if isinstance(p.get("证据"), list):   # 237：新认的图才有这个字段（老数据没有就不按证据卡）
             evidence_known = True
@@ -2429,6 +2442,10 @@ def compare(payload):
         put("C-材料-发票", "发票", "通过", "已见：发票 %d 张" % invoice_analysis["张数"])
     elif seen("发票"):
         put("C-材料-发票", "发票", "通过", "已见（逐页识别）：" + seen_text(["发票"]))
+    elif docs["页数"]:   # 467：逐页认过了、一张发票都没有，费用类里只有清单也不能算见过发票（9977、0228 没有发票却给了通过）
+        odd = [p for p in doc_pages_of(payload) if "费用" in _cmp_text(p.get("分类")) + _cmp_text(p.get("类别")) and (_cmp_text(p.get("类型")) in ("", "未识别", "空白页") or p.get("清晰") is False)] or (
+            docs["模糊页"] or doc_types.get("未识别"))
+        put("C-材料-发票", "发票", "待核" if odd else "命中", "没认出发票" + ("，有几页没认出来或看不清，看一眼是不是发票" if odd else "：缺发票"))
     elif image_has("费用"):
         put("C-材料-发票", "发票", "通过", "已见费用类影像（未逐页确认）")
     else:
@@ -2451,13 +2468,15 @@ def compare(payload):
     # 400：门诊发票有金额一样的处方笺 → 处方笺就是它的清单（用户 12-23 批 0815「处方笺1就是54.84发票的清单」）
     need = _invoices_needing_list(invs)
     rx = [p[k] for p in doc_pages if isinstance(p, dict) for k in ("处方金额", "申请单金额") if isinstance(p.get(k), (int, float))]
-    by_rx = []
+    all_rx, by_rx = list(rx), []
     if rx:
         ward = ward_of(invs)
         for n in list(need):
             hit = next((x for x in rx if n[0] not in ward and n[1] and abs(n[1] - x) <= 0.01), None)
             if hit is not None:
                 rx.remove(hit); need.remove(n); by_rx.append("%s %.2f 元" % n)
+        for n in [n for n in need if _rx_covers(n[0], invs, all_rx)]:
+            need.remove(n); by_rx.append("%s %.2f 元" % n)
     by_exam = []
     for n in list(need):   # 419：钱花在检查上、当天的报告也在
         got = _spent_on_exam(n[0], invs, [p for p in doc_pages if isinstance(p, dict)])
@@ -2472,8 +2491,12 @@ def compare(payload):
         # （141/142 试算按份数误报多、还会漏真缺）
         totals = [float(t) for p in doc_pages if isinstance(p, dict) and _cmp_text(p.get("类型")) == "费用清单"
                   for t in (p.get("清单合计") or []) if isinstance(t, (int, float))]
+        # 467：读成「合计」的数还不到发票的一成，那不是合计（0774：总金额被章盖住，读到个零头），当没读到
+        totals = [t for t in totals if t >= 0.1 * min([a for _, a in need if a] or [0])]
         if totals:
             miss = _match_more(_unmatched_invoices(need, totals), doc_pages, invs, len(need))
+            if rabies:   # 467：打狂犬疫苗的门诊票，小票、接种单在就知道钱花在哪（0678 一张票五张小票、0627），和没读到合计时一样
+                miss = [m for m in miss if m[0] in ward_of(invs)]
             other = _other_stay(need, totals, [p for p in doc_pages if isinstance(p, dict)], invs)
             # 396：简易案件，住院那张有清单、只是门诊清单的金额和门诊发票对不上 → 不卡，给过（用户 12-23 批 0851）。门诊清单根本没交的还是待核
             inp = ward_of(invs)
@@ -2523,6 +2546,8 @@ def compare(payload):
                 rules[-1]["费用构成"] = parts
 
     # 3. 病历
+    # 467：申请的是住院医疗，但发票全是门诊票、也没有一页住院的资料（0646 打针、0778 肿瘤门诊检查，用户都直接过了）→ 看门诊病历或诊断证明，不要出院记录
+    only_clinic = bool(invs) and all(isinstance(i, dict) and i.get("门诊票") and not i.get("住院") for i in invs) and not seen(*INPATIENT_TYPES) and not seen("住院证", "出院证", "医嘱单", "医保结算单")
     inpatient_full = seen("入院记录", "病案首页", "住院病历")
     if kind == "意外伤害医疗":
         if seen(*RECORD_TYPES):
@@ -2539,7 +2564,9 @@ def compare(payload):
             else:
                 put("C-材料-住院病历", "住院病历", "命中", "已住院，缺：住院病历")
     elif kind == "住院医疗":
-        if inpatient_full:
+        if only_clinic:
+            pass
+        elif inpatient_full:
             put("C-材料-住院病历", "住院病历", "通过", "已见（逐页识别）：" + seen_text(seen(*INPATIENT_TYPES)))
         elif seen("出院小结"):
             if material_case_type == "简易案件":
@@ -2855,20 +2882,31 @@ def compare(payload):
             codes = {r["编号"] for r in rules}
             need_of = lambda m: std(m).get("要不要")
             if need_of("出院记录") == "必须" or (need_of("出院记录") == "条件" and cond_ok("出院记录")):
-                if seen("出院小结"):
-                    put("C-材料-出院记录", "出院记录", "通过", "已见：" + seen_text(["出院小结"]))
+                if only_clinic:
+                    ok = seen("门诊病历", "诊断证明", "处方笺", "检查报告", "病理报告")
+                    put("C-材料-病历", "门诊病历", "通过" if ok else "命中", "发票全是门诊票、没住院，看门诊病历就行，不要出院记录：" + ("已见 " + seen_text(ok) if ok else "缺门诊病历"))
+                elif seen("出院小结"):
+                    tails = [p.get("出院尾") for p in doc_pages_of(payload)]
+                    if any(p.get("出院尾") is False and _cmp_text(p.get("类型")) == "出院小结" for p in doc_pages_of(payload)) and True not in tails:   # 467
+                        put("C-材料-出院记录", "出院记录", "待核", "出院记录只见到前半截：没看到出院诊断、出院医嘱和医师签字，看一眼是不是少传了后一页")
+                    else:
+                        put("C-材料-出院记录", "出院记录", "通过", "已见：" + seen_text(["出院小结"]))
                 elif seen("入院记录", "病案首页", "住院病历"):
                     put("C-材料-出院记录", "出院记录", "待核", "%s要出院记录：见到 %s，没认出出院记录（也叫出院小结），人工看一眼"
                         % (cls, seen_text(seen("入院记录", "病案首页", "住院病历"))))
                 else:
                     put("C-材料-出院记录", "出院记录", "命中", "%s要出院记录（出院小结），缺" % cls)
-            if "C-材料-住院病历" not in codes and need_of("住院病历全套") == "必须":
+            if "C-材料-住院病历" not in codes and need_of("住院病历全套") == "必须" and not only_clinic:
                 if seen("入院记录", "病案首页", "住院病历"):
                     put("C-材料-住院病历", "住院病历", "通过", "已见（逐页识别）：" + seen_text(seen("入院记录", "病案首页", "住院病历")))
                 else:
                     put("C-材料-住院病历", "住院病历", "命中", "%s要住院病历全套（入院记录、病案首页、病程记录等），缺" % cls)
             if "C-材料-重疾" not in codes and need_of("检查报告") == "必须" and not seen("检查报告", "病理报告"):
                 put("C-材料-检查报告", "检查报告", "待核", "%s要检查报告（按条款对病种看要哪种），影像里没认出检查报告" % cls)
+
+    elif kind in ("住院医疗", "意外伤害医疗") and docs["页数"] and seen("出院证", "住院证", *INPATIENT_TYPES) and not seen("出院小结"):
+        # 467：金额不知道、分不出是哪一类时，住了院照样要出院记录；出院证不算（用户：「只交了出院证没交出院记录的件就是应该报缺出院记录」，0061）
+        put("C-材料-出院记录", "出院记录", "待核", "住了院，没见到出院记录（出院小结）" + ("；出院证不是出院记录" if seen("出院证") else ""))
 
     # 368：用户 12-22「很多影像传上去都不是必须的」——简易的发票、清单、出院记录/门诊病历都齐了，认不出的杂页看不清、缺页都不提
     simple_full = cls.startswith("简易") and all(r["状态"] == "通过" for r in rules if r["编号"] in (

@@ -39,7 +39,7 @@ CLEAR_SCORE = 0.85
 DOC_SIDE = 1024      # 非费用类单据的 OCR 长边   # 平均可信度低于这个、或几乎没字，就记看不清
 
 ID_CATEGORY = "身份证明"     # 影像类别名包含这几个字就算
-RECOG_VER = "464"            # 460：认图认法的版本。改了认法、想让夜跑把答错的考题重认一遍时才改这个数
+RECOG_VER = "467"            # 460：认图认法的版本。改了认法、想让夜跑把答错的考题重认一遍时才改这个数
 MAX_SIDE = 1280              # 缩到长边 1280：010 反馈原图 1080×1920、18 秒/张，缩图提速
 ID_RE = re.compile(r"(?<!\d)[1-9]\d{16}[\dXx](?![\dXx])")
 
@@ -571,6 +571,9 @@ def page_record(index, cat, lines, score, layout=None, qr=""):
         # 319：正文里有「CT/彩超」这类检查字样就认成检查报告，可页上是一行行收费（项目编码、单价/数量/金额、清单字样）——
         # 那是检查费的收费明细（DSH 319：0759 单据-04 门诊收费票据的明细页，「CT 平扫」被正文规则抢成检查报告）。标题认的不改
         kind, why = "费用清单", "正文有检查字样、但页上是一行行收费（%s）" % "、".join(ev)
+    # 467：标题就叫「医疗收费明细（电子）」的，上面照样印着「所属电子票据代码、号码」，被当成了发票（0636 十张）→ 是清单
+    if by_title == "费用清单" and verdict == "发票" and "所属电子票据" in text and "收费票据" not in text:
+        verdict = ""
     # 370：标题是清单、页脚印着「第3页 共3页」→ 就是清单；票头、票号是后面压着的发票露出来的（0824-04）
     if by_title == "费用清单" and verdict == "发票" and "收费票据" not in text and re.search(r"共([2-9]|\d\d)页", 单据规则.page_marker(text)):
         verdict = ""
@@ -630,8 +633,10 @@ def page_record(index, cat, lines, score, layout=None, qr=""):
         rec["清单金额"] = 清单金额.page_money(*((layout or {}).get("版面") or ([], None)))   # 376：每行金额，没页码时加起来和发票比
         rec["清单大类"] = 单据规则.list_categories(text)   # 366：没页码时拿去对发票的费用大类
         rec["金额候选"] = 单据规则.page_amounts(text, ((layout or {}).get("合计行") or []) + ((layout or {}).get("小计行") or []))
+    if kind == "医保结算单":
+        rec["金额候选"] = 单据规则.page_amounts(text, top=8)   # 467：「出院结算单」不写合计，报销金额也没有小数以外的标记（0037），没盖章的拿页上的数去对发票的统筹
     if kind == "处方笺":   # 400：处方笺印着药名、数量和「金额(元)：54.84元」，门诊买药的可以当清单（用户 12-23 批 0815）
-        rx = re.search(r"金额\D{0,8}?(\d[\d,]*\.\d{2})(?!\d)", re.sub(r"\s+", "", text))
+        rx = re.search(r"(?:金额|药费)\D{0,8}?(\d[\d,]*\.\d{2})(?!\d)", re.sub(r"\s+", "", text))   # 467：有的印「药费：12.34」（0686）
         if rx:
             rec["处方金额"] = float(rx.group(1).replace(",", ""))
     # 419：用户 12-24 批 0302「要清单的目的，是为了知道这笔钱具体花在啥地方」——检查申请单印着项目和总金额，和门诊发票一样就当清单；
@@ -675,6 +680,10 @@ def page_record(index, cat, lines, score, layout=None, qr=""):
         dx = 单据规则.diagnosis(text)
         if dx:
             rec["诊断"] = dx   # 233：重疾按病种查材料
+    if kind not in ("发票", "费用清单", "出院证", "诊断证明", "医嘱单", "病案首页", "医保结算单"):   # 467：出院记录有没有传全——后半页才有出院诊断、出院医嘱、医师签字（0037 只传了第一页）
+        whole = bool(re.search("出院医嘱|出院诊断|出院情况|出院时情况|出院后注意|出院带药|医师签[名字]", re.sub(r"\s", "", text)))
+        if whole or kind == "出院小结":
+            rec["出院尾"] = whole
     if kind not in ("发票", "费用清单"):
         homes = 单据规则.home_addresses(lines)
         if homes:
@@ -1591,6 +1600,8 @@ def find_duplicates(manifest, pages):
 def write_manifest(out_dir, pages, manifest=None):
     manifest = MANIFEST if manifest is None else manifest
     try:
+        for p in pages:
+            单据规则.fees_total(p.get("识别") or {})
         dup = with_unsealed(find_duplicates(manifest, pages), manifest, pages)
         (Path(out_dir) / "影像清单.json").write_text(json.dumps({"图片": manifest}, ensure_ascii=False, indent=2), encoding="utf-8")
         (Path(out_dir) / "重复影像.json").write_text(json.dumps({"找出时间": datetime.now().isoformat(timespec="seconds"), "重复": dup}, ensure_ascii=False, indent=2), encoding="utf-8")

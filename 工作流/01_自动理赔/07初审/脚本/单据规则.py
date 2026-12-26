@@ -70,10 +70,13 @@ TYPE_RULES = [
     # 112：入院记录第二页只有登记栏（婚姻/职业/联系人…）没病历字，099 没拦住（111 拆因 0552 单据-09）
     # 113：入院记录体格检查页（0552 单据-09）、门诊记录（0571 单据-07）只写了公民身份号码/证件类型，也没拦住，见 _not_idcard
     ("住院病历", lambda s: "会诊目的" in s or ("会诊科室" in s and ("会诊时间" in s or "会诊人" in s))),   # 418：会诊单上抄着一堆检查结果，被认成病理报告、检查报告（9399）
+    ("支付凭证", lambda s: "我的医疗保障" in s or ("参保状态" in s and "使用记录" in s)),   # 467：手机上医保页面的截图，只有总费用、没有项目，不是清单（0406）
     ("支付凭证", lambda s: any(k in s for k in ("微信支付电子凭证", "支付宝电子凭证", "支付成功", "交易单号")) and "发票" not in s and "票据" not in s),   # 252：0609 微信支付凭证截图
     ("身份证", lambda s: ("公民身份号码" in s or "居民身份证" in s or "签发机关" in s) and not _not_idcard(s)),
     ("银行卡", lambda s: any(k in s for k in ("银联", "UnionPay", "借记卡", "储蓄卡"))),
     ("医保结算单", lambda s: "结算" in s and any(k in s for k in ("个人支付", "个人现金", "报销合计", "先行自付"))),
+    # 467：清单末页，表头在前一页，只剩几行「××费」和合计（0136）
+    ("费用清单", lambda s: "合计" in s and "打印日期" in s and re.search(r"(?:诊断|处理|治疗|护理|检查|材料)费", s) and not re.search(RECORD_WORDS + r"|报告|票据|发票|统筹", s)),
     # 098：化验单（检验报告）有一行行数值+单位，会被下面的清单表头/金额行抢走（12-03 批注 0542 单据-14~17 用户改成检查报告）。
     # 只认化验单才有的字：标本号/标本种类/送检医师/参考范围…；病理报告也写送检医师，留给后面的病理报告规则
     # 112：化验单底部常印「仅供参考、不作诊断证明」，化验单专属字认到 2 个以上时「诊断证明」不算病历（111 拆因 0552 单据-25 药敏报告）
@@ -85,7 +88,7 @@ TYPE_RULES = [
     ("发票", lambda s: "收款单位" in s and "合计" in s and any(k in s for k in ("统筹", "个人支付", "个人账户"))
                      and not any(k in s for k in ("费用清单", "明细清单", "缴费明细", "费用明细", "收费明细", "(明细)", "（明细）"))),
     # 266：病案首页第二页（手术及操作、麻醉方式、住院费用分项），会被「费用」「清单」字样抢成费用清单（0725 单据-08 用户改成病案首页）
-    ("病案首页", lambda s: "麻醉方式" in s and any(k in s for k in ("手术及操作", "及操作医师", "麻醉医师")) and "费用" in s),
+    ("病案首页", lambda s: ("麻醉方式" in s or "切口愈" in s) and any(k in s for k in ("手术及操作", "及操作医师", "麻醉医师")) and "费用" in s),
     # 065：电子票据的明细页、缴费明细小票（用户批文：「材料 7.8 就是费用清单」「上面写清钱花在啥项目上可以当清单」）
     # 有项目明细表头（数量+单价/规格）就算清单；真发票有现金/账户/统筹三个金额，在 classify 开头已先认成发票
     ("费用清单", lambda s: any(k in s for k in ("缴费明细", "收费明细", "费用明细", "项目明细", "处方明细", "明细清单", "费用账单", "费用帐单"))
@@ -109,7 +112,7 @@ TYPE_RULES = [
     ("处方笺", lambda s: "处方笺" in s or ("处方编号" in s and "Rp" in s) or ("处方" in s and "药师" in s and "调配" in s)),   # 259：用户批 0721 单据-07/09（原来认成门诊病历）
     ("门诊病历", lambda s: any(k in s for k in ("门诊病历", "门急诊病历", "门(急)诊病历", "就诊记录"))),
     # 067：病理报告单独一类（重疾/癌症必须要，原来混在检查报告里）
-    ("病理报告", lambda s: any(k in s for k in _PATHO)),
+    ("病理报告", lambda s: any(k in re.sub(r"病理.{0,14}?费|病理(?:标|样)[本木]", "", s) for k in _PATHO)),   # 467：清单末页只剩「病理标本处理费」「病理诊断费」几行，不是病理报告（0136）
     # 411：感染病原体测序报告的说明页、检测范围页（0858-44/46/47），没有「报告单」这类字
     ("检查报告", lambda s: not re.search(r"查房|病程|主诉|医嘱", s) and (sum(k in s for k in ("测序", "耐药基因", "毒力基因", "病原体", "序列数", "相对丰度")) >= 2
                                                               or (s.count("菌") >= 15 and s.count("病毒") >= 3))),
@@ -259,6 +262,18 @@ def list_totals(text):
         if top and out[0] < top[0] and len(re.findall(r"(?<![\d.])%s(?!\d)" % re.escape("%.2f" % top[0]), (text or "").replace(",", ""))) >= 2:
             out = top
     return out
+
+
+def fees_total(r):
+    """467：合计认错一个数（0627一个 6 认成 8），可是各项费用加起来、几样付款加起来是同一个数 → 两处对一处，改成它。"""
+    if r.get("类型") != "发票" or not r.get("金额合计") or not r.get("费用构成") or r.get("现金支付") is None or r.get("有其他报销"):
+        return r
+    fees = round(sum(float(v or 0) for v in r["费用构成"].values()), 2)
+    paid = round(sum(float(r.get(k) or 0) for k in ("统筹支付", "个人账户支付", "现金支付")), 2)
+    if fees > 0 and abs(fees - paid) < 0.011 and abs(fees - r["金额合计"]) > 0.011:
+        r.update({"金额对账": "合计读成 %.2f，各项费用、付款加起来都是另一个数，按加起来的算" % r["金额合计"], "金额合计": fees})
+        r.pop("金额自检", None)
+    return r
 
 
 def unsealed(pages):
@@ -528,7 +543,7 @@ def title_type(titles):
     for line in titles or []:
         t = _flat(line)
         for kind, keys in TITLE_RULES:
-            if any(k in (re.sub("病理科|送病理", "", t) if kind == "病理报告" else t) for k in keys):   # 411：病理科也出感染检测（0858 四页），「病理科」三个字不算
+            if any(k in (re.sub("病理科|送病理|病理.{0,14}费|病理(?:标|样)[本木]", "", t) if kind == "病理报告" else t) for k in keys):   # 411：病理科也出感染检测（0858 四页），「病理科」三个字不算
                 return kind
     # 309：标题里带「结算」、长得像单据标题（以 凭证/单/表… 结尾）的，都是结算类（DSH 308：「出院结算凭证」不在词表，被正文金额带成清单）
     for line in titles or []:
@@ -929,6 +944,15 @@ def evidence(text):
 _DX_JUNK = re.compile(r"编码|编号|缩码|代码|ICD|费|意见|好转|治愈|情况|入院病情|^[:：]|[:：]$|^[\d\s.:：()（）]+$|^[A-Za-z]\d{2}(\.\d+)?\s*$")   # 235：ICD 编码（D12.600）也不是诊断
 
 
+def dx_junk(d):
+    """467：抠出来的「诊断」其实是病历里的半截话（「以××收住」「患者自发病以来」）、括号开了没关、只有「疾病」两个字 → 不算诊断。"""
+    d = re.sub(r"\s", "", str(d or ""))
+    if re.match(r"N?STEMI|COPD|T2DM|DVT|AMI(?![A-Za-z])", d):
+        return False   # 医生常写的英文缩写病名
+    return bool(re.search(r"收住|收入(?:院|我科|住院)|自?发病以?来|伤后神志|专用章|病区|转科|就诊时间|^时间[:：]", d)) or len(re.findall(r"[\u4e00-\u9fa5]", d)) < 2 or d in ("疾病", "诊断", "病情") \
+        or (re.match(r"[（(]", d) is not None and not re.search(r"[）)]", d))
+
+
 def diagnosis(text):
     """233：病历里的诊断（出院诊断 > 主要诊断 > 入院诊断 > 诊断），取标签后面一段（去掉序号），给重疾按病种查材料用。"""
     lines = [l.strip() for l in str(text or "").splitlines()]
@@ -941,7 +965,7 @@ def diagnosis(text):
             if len(body) < 2 and i + 1 < len(lines):   # 标签单独一行，诊断在下一行
                 body = lines[i + 1]
             body = re.sub(r"^[0-9一二三四五六七八九十]+[\.、．]\s*", "", body)
-            if len(body) >= 2 and not body.startswith(("证明", "书")) and not _DX_JUNK.search(body):
+            if len(body) >= 2 and not body.startswith(("证明", "书")) and not _DX_JUNK.search(body) and not dx_junk(body):
                 return body[:60]
     return ""
 
@@ -1203,6 +1227,9 @@ def selftest():
         ("发票：错字标签也能抠金额", invoice_amounts(invoice) == {"现金支付": 300.0, "个人账户支付": 0.0, "统筹支付": 700.0, "自费": 0.0, "按比例自付": 120.5}),
         ("发票：号码、小写合计、医院", invoice_fields(invoice).get("发票号码") == "0012345678" and invoice_fields(invoice).get("金额合计") == 1000.0 and invoice_fields(invoice).get("医院") == "某县人民医院"),
         ("标题扫糊的发票靠字段认", classify(no_title) == "发票"),
+        ("467 半截话、只有「疾病」、括号没关的不是诊断；真诊断留着", [dx_junk(x) for x in ("收住", "以「某病」收入我科", "（皮肤", "疾病", "2026-01-02 09:00", "混合痔", "（左）股骨骨折", "肺炎；2.高血压病")] == [True] * 5 + [False] * 3),
+        ("467 医保页面截图不是清单；「病理标本处理费」不是病理报告", classify("医疗健康·我的医疗保障 参保状态 正常参保 使用记录 缴费记录 某某医院 总费用 100.00元 现金支付 50.00元 基金支付 50.00元 个账支付 0.00元") == "支付凭证" and title_type(["病理标本处理费（组"]) == "" and title_type(["某某医院病理报告单"]) == "病理报告"),
+        ("467 合计认错一个数：各项费用、付款加起来一样才改", [fees_total(dict({"类型": "发票", "金额合计": 78.0, "现金支付": 76.0, "费用构成": {"其他门诊费": 76.0}}, **x))["金额合计"] for x in ({}, {"现金支付": 78.0}, {"费用构成": {"其他门诊费": 70.0}}, {"有其他报销": True})] == [76.0, 78.0, 78.0, 78.0]),
         ("454 没盖章的结算单：发票报销金额对得上才删；有章、章存疑、发票没报、金额对不上、门诊的、带明细的都不删", [len(unsealed([dict({"图片": "a", "类型": "医保结算单", "类型依据": "标题", "标题": "住院结算单", "红章": False, "清单合计": [500.5]}, **x),
             dict({"图片": "b", "类型": "发票", "住院": True, "统筹支付": 500.5, "金额合计": 900.0}, **y)])) for x, y in (({}, {}), ({"红章": True}, {}), ({"红章": None}, {}), ({"章存疑": True}, {}), ({}, {"统筹支付": 0.0}), ({}, {"统筹支付": 500.0}),
             ({}, {"金额自检": "凑不上"}), ({"标题": "门诊结算单"}, {}), ({"清单表头": True}, {}))] == [1] + [0] * 8),
