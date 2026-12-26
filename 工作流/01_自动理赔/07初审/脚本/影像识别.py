@@ -38,7 +38,7 @@ CLEAR_SCORE = 0.85
 DOC_SIDE = 1024      # 非费用类单据的 OCR 长边   # 平均可信度低于这个、或几乎没字，就记看不清
 
 ID_CATEGORY = "身份证明"     # 影像类别名包含这几个字就算
-RECOG_VER = "460"            # 460：认图认法的版本。改了认法、想让夜跑把答错的考题重认一遍时才改这个数
+RECOG_VER = "463"            # 460：认图认法的版本。改了认法、想让夜跑把答错的考题重认一遍时才改这个数
 MAX_SIDE = 1280              # 缩到长边 1280：010 反馈原图 1080×1920、18 秒/张，缩图提速
 ID_RE = re.compile(r"(?<!\d)[1-9]\d{16}[\dXx](?![\dXx])")
 
@@ -181,7 +181,7 @@ def row_amounts(items, label, biggest=False):
         h = max(y1 - y0, 1.0)
         cands, texts = [], []
         for t2, a0, a1, b0, b1 in items:
-            v = t2.replace(" ", "").replace(",", "").lstrip("¥￥")
+            v = 单据规则.thousands(t2.replace(" ", "")).replace(",", "").lstrip("¥￥")
             if a0 >= x1 - 2 and re.fullmatch(r"\d{1,7}(\.\d{1,2})?", v) and abs((b0 + b1) / 2 - (y0 + y1) / 2) <= 0.6 * h:
                 # 290：DSH 288 0738 单据-06 小计读成 6 位整数——OCR 把小数点丢了。清单金额都印两位小数，5 位以上的整数按丢了小数点算
                 cands.append((a0 - x1, float(v) / 100 if re.fullmatch(r"\d{5,}", v) else float(v)))
@@ -206,6 +206,7 @@ def money_column_sum(items):
     labels = [i for i in items if re.search(r"小计|合计|总计", i[0])]
     total, n = 0.0, 0
     for t, x0, x1, y0, y1 in items:
+        t = 单据规则.thousands(t.replace(" ", ""))
         if y0 <= hd[4] or not re.fullmatch(r"-?\d[\d,]*\.\d{2}", t.replace(" ", "")):
             continue
         cx, cy = (x0 + x1) / 2, (y0 + y1) / 2

@@ -386,7 +386,7 @@ def main(argv=None):
         # 先把判过的都重判完（快），再重认答错的，最后才认新的
         for new_one, _, d in [t for t in todo if not t[0]] + [(None, 0, d) for d in again] + [t for t in todo if t[0]]:
             x = d.name[-4:]
-            if most and new >= most:
+            if (most and new >= most) or (new_one is not False and (whole_new() or rule_ver() != ver)):   # 463：认图一件几分钟，中途换了新版就别把手上这一大批认完才看见
                 break
             if new_one is None:
                 was = papers[x].get("得分")
