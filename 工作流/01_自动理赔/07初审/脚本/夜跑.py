@@ -256,11 +256,11 @@ def exam_pack(d, until, repo, run_cmd=recognize):
         raise RuntimeError("规则没跑成：" + (p.stderr or p.stdout)[-200:])
     odd = [r for r in res.get("规则") or [] if str(r.get("编号")).startswith(KEEP) and r.get("状态") != "通过"]
     why = 回归样本._load(d / "补件原因.json") or {}
-    score = 考分.mark([str(r.get("编号")) + ("（按规矩提醒）" if re.search("交通事故|需电话核实|出一份情况说明", str(r.get("说明"))) else "") for r in res.get("规则") or [] if r.get("状态") in ("命中", "待核")]
+    score = 考分.mark([str(r.get("编号")) + ("（按规矩提醒）" if re.search("交通事故|需电话核实|是否有三方赔付|出一份情况说明", str(r.get("说明"))) else "") for r in res.get("规则") or [] if r.get("状态") in ("命中", "待核")]
                      + ["C-医保-分割单（平台已处理）" for r in res.get("规则") or [] if r.get("状态") == "通过" and "把结算单删掉" in str(r.get("说明"))], why.get("原因", ""), seen_supp(d))
     out = dict({"尾号": d.name[-4:], **address_note(d, list(pages_of(d).values())), "页数": len(pages_of(d)), "没过的": ["%s %s" % (r.get("编号"), r.get("状态")) for r in odd], "补过件": bool(why)}, **score, **({"卡": [c.get("张"), c.get("有卡号"), sum(bool(x.get("背面的字")) for x in c.get("逐张") or []), c.get("没下到", 0)], "卡样": c.get("逐张") or []} if (c := 回归样本._load(d / "银行卡.json")) else {}), **({"晚传": w} if (w := 回归样本._load(d / "晚传.json")) else {}), **({"用时分": t["分"]} if (t := 回归样本._load(d / "用时.json")) else {}))
     # 439：几百件考题的图全推上去装不下 → 只推单数尾号里答错的（练习题），答对的抽五分之一（尾号倒数第二位 0、5），免得蒙对的没人看；双数尾号当考试题，图不给主脑看
-    if repo and score.get("得分") and 考分.practice(d.name) and (score["得分"] != "对" or d.name[-2] in "05") and not (d / "已推.txt").is_file():
+    if repo and score.get("得分") and 考分.practice(d.name) and (score["得分"] != "对" or (d.name[-2] in "05" and d.name[-4:] not in 考分.RETIRED)) and not (d / "已推.txt").is_file():
         dst = Path(repo) / "新案考试2" / d.name[-4:]
         dst.mkdir(parents=True, exist_ok=True)
         (dst / "结论.json").write_text(json.dumps({"没过的": [{k: r.get(k) for k in ("编号", "状态", "说明")} for r in odd], "补件原因": why, "得分": score}, ensure_ascii=False, indent=1), encoding="utf-8")
@@ -383,6 +383,8 @@ def main(argv=None):
         if state.get("规则版本") not in (None, ver):
             importlib.reload(考分)
         state["规则版本"] = ver
+        考分.RETIRED.clear()   # 466：到今天为止判过的双数件，分数已经看过，转成练习题；以后新认的双数件才是考试题
+        考分.RETIRED.update(state.setdefault("老考题", sorted(t for t, p in papers.items() if p.get("得分") and str(t)[-1:] in "02468")))
         new, packs = 0, [(回归样本._latest(d, "接口包-*.json"), d) for d in (Path(a.packs).glob("案件-*") if a.packs else []) if papers.get(d.name[-4:], {}).get("版本") != ver or (papers[d.name[-4:]].get("得分") and not 回归样本._latest(d, "单据识别-*.json"))]   # 460：重认到一半停了的接着认
         todo = sorted((bool(not 回归样本._latest(d, "单据识别-*.json")), p.stat().st_mtime, d) for p, d in packs if p)
         rv = recog_ver()

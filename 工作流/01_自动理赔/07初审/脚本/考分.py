@@ -49,15 +49,19 @@ def mark(codes, note="", before=True):
     return {"类": "缺材料", "缺的": got, "得分": "对" if all(got.values()) else "报了一部分" if any(got.values()) else "报了别的" if any(OURS.match(c) for c in codes) else "没报"}
 
 
+RETIRED = set()   # 466：分数已经看过的老考试题（尾号），转成练习题给主脑看图；名单存在夜跑的进度里
+
+
 def practice(tail):
-    return str(tail)[-1:] in "13579"
+    return str(tail)[-1:] in "13579" or str(tail)[-4:] in RETIRED
 
 
 def total(papers):
     """{尾号: 含 mark 结果的字典} → 练习、考试两张成绩单；错题尾号只列练习的。"""
     out = {}
-    for name, mine in (("考试题（双数尾号，主脑不看图）", False), ("练习题（单数尾号）", True)):
-        ps = {t: p for t, p in papers.items() if p.get("得分") and practice(t) == mine}
+    group = lambda t: 2 if t in RETIRED else int(practice(t))
+    for name, mine in (("考试题（双数尾号，主脑不看图）", 0), ("练习题（单数尾号）", 1)) + ((("老考试题（分数看过了，转成练习题）", 2),) if RETIRED else ()):
+        ps = {t: p for t, p in papers.items() if p.get("得分") and group(t) == mine}
         bad, ok = ({t: p for t, p in ps.items() if p["类"] == k} for k in ("缺材料", "干净"))
         each = {k: [sum(p["缺的"].get(k) is True for p in bad.values()), sum(k in p["缺的"] for p in bad.values())] for k in KINDS}
         out[name] = {"缺材料": {"件数": len(bad), **Counter(p["得分"] for p in bad.values())}, "各样材料 报对/共": {k: "%d/%d" % tuple(v) for k, v in each.items() if v[1]},
@@ -101,6 +105,11 @@ def selftest():
                                                   "没卡号、也没读到 8 位以上数字才报": "报对 1/1，冤枉 0/2", "真缺卡号面的样子": []}))
     checks.append(("成绩单分练习、考试，考试的不列错题", a["缺材料"] == {"件数": 1, "对": 1} and a["各样材料 报对/共"] == {"清单": "1/1"} and a["干净"] == {"件数": 1, "对": 1} and "错题" not in a
                    and b["错题"] == {"没报": ["0001"], "报了别的": [], "报了一部分": [], "冤枉": ["0003"]} and b["冤在哪条"] == {"R1": 1}))
+    RETIRED.add("0002")
+    old = total({"0002": mark([], "缺少费用清单"), "0004": mark([])})
+    checks.append(("466 老考试题单独一张成绩单、列错题，新考试题不受影响", practice("案件-A0002") and not practice("0004") and old["老考试题（分数看过了，转成练习题）"]["错题"]["没报"] == ["0002"]
+                   and old["考试题（双数尾号，主脑不看图）"]["缺材料"] == {"件数": 0} and old["考试题（双数尾号，主脑不看图）"]["干净"]["件数"] == 1))
+    RETIRED.clear()
     for n, v in checks:
         print("  %s %s" % ("✓" if v else "✗", n))
     print("自测：%d/%d 通过" % (sum(v for _, v in checks), len(checks)))
