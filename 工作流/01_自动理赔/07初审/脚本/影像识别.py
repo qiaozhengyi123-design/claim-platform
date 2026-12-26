@@ -38,7 +38,7 @@ CLEAR_SCORE = 0.85
 DOC_SIDE = 1024      # 非费用类单据的 OCR 长边   # 平均可信度低于这个、或几乎没字，就记看不清
 
 ID_CATEGORY = "身份证明"     # 影像类别名包含这几个字就算
-RECOG_VER = "463"            # 460：认图认法的版本。改了认法、想让夜跑把答错的考题重认一遍时才改这个数
+RECOG_VER = "464"            # 460：认图认法的版本。改了认法、想让夜跑把答错的考题重认一遍时才改这个数
 MAX_SIDE = 1280              # 缩到长边 1280：010 反馈原图 1080×1920、18 秒/张，缩图提速
 ID_RE = re.compile(r"(?<!\d)[1-9]\d{16}[\dXx](?![\dXx])")
 
@@ -272,6 +272,13 @@ def hukou_full_res(engine, index, cat, data, rec, turned=None):
         if r2["识别"].get("户口本号码串") or r2["识别"].get("户口本证件号"):
             r2["识别"]["原图重认"] = True
             return r2
+        # 464：原图也没读出号码（0637：被保人那页没读出来，白报一条关系证明）→ 和银行卡一样换几种看法：放大、把字拉清楚、转方向
+        for name, pic, turn in card_views(data):
+            l2, s2, y2 = ocr_layout(engine, pic, MAX_SIDE, rotate=turn)
+            r2 = page_record(index, cat, l2, s2, y2)
+            if r2["识别"].get("类型") == "户口本" and (r2["识别"].get("户口本号码串") or r2["识别"].get("户口本证件号")):
+                r2["识别"]["换看法认的"] = name
+                return r2
     except Exception:
         pass
     return rec
@@ -1786,6 +1793,23 @@ def _hukou_redo_demo():
     return ok_doc and r2["识别"].get("户口本号码串") == ["11010520160101"] and r2["识别"].get("原图重认") is True and r2["类别"] == "身份证明类"
 
 
+def _hukou_views_demo():
+    global ocr_layout
+    import cv2
+    import numpy as np
+    keep, pic = ocr_layout, cv2.imencode(".jpg", np.full((300, 480, 3), 200, np.uint8))[1].tobytes()
+    base, lay = ["常住人口登记卡", "姓名 某某", "户主或与户主关系 子", "公民身份号码"], {"竖排": 0.0, "标题": ["常住人口登记卡"]}
+    rec = page_record(1, "身份证明类", base, 0.95, dict(lay))
+    try:
+        ocr_layout = lambda engine, data, side=None, rotate=None: (base + (["11010520160101"] if rotate == 2 else []), 0.95, dict(lay))
+        a = hukou_full_res(None, 1, "身份证明类", pic, rec)["识别"]
+        ocr_layout = lambda engine, data, side=None, rotate=None: (base, 0.95, dict(lay))
+        b = hukou_full_res(None, 1, "身份证明类", pic, rec)
+    finally:
+        ocr_layout = keep
+    return a.get("换看法认的") == "转270" and a["户口本号码串"] == ["11010520160101"] and b is rec
+
+
 def _learned_demo():
     ls = ["入院日期 2026-01-01 出院日期 2026-01-05 住院天数 4", "入院情况：患者因咳嗽咳痰三天入院，听诊双肺呼吸音粗", "诊疗经过：入院后完善相关检查，给予抗感染、止咳化痰治疗",
           "出院情况：患者一般情况可，无咳嗽", "出院医嘱：注意休息，按时服药，一周后复查，不适随诊"]
@@ -1929,6 +1953,7 @@ def selftest():
             and card_look(["某某银行", "本卡只限本人使用", "服务热线 95500", "000 12"]) == {"几行": 4, "数字段": [5, 5], "背面的字": True, "银行": True}),
         ("460 倒着、放大才认得出的银行卡", _card_demo()),
         ("263/264：户口本登记卡页缩图没读出号码 → 原图重认（单据、身份证明两条路都走）", _hukou_redo_demo()),
+        ("464：登记卡原图也没读出号码 → 换看法再认；怎么都读不出的照原来的留着", _hukou_views_demo()),
         ("292：清单页没读到合计 → 原图重认补金额候选", _list_redo_demo()),
         ("302：发票没读到总金额 → 原图重认补上（0694 单据-04）", _invoice_redo_demo()),
         ("315：前一页清单有合计、这页自己也有合计 → 不接成续页（0714 三张门诊帐单）", _two_totals_demo()),

@@ -34,6 +34,8 @@ import 考分
 import 规则引擎
 HERE, BASE = Path(__file__).resolve().parent, 回归样本.BASE
 SELF = Path(__file__).read_bytes()
+MARKER = Path(__file__).with_name("考分.py")   # 464：打分的文件开着就读进来了，光它换了新版也要重开
+MARKED = MARKER.read_bytes()
 PRIVATE = ("身份证明", "身份证", "户口本", "出生证明", "银行卡")   # 这几类页的图和内容不外传
 INV = ("金额合计", "统筹支付", "现金支付", "个人账户支付")
 
@@ -301,8 +303,10 @@ def set_aside(d):
 
 def whole_new():
     """448：夜跑.py 换了新版、而且文件是完整的（正复制到一半的不算）。"""
-    now = Path(__file__).read_bytes()
+    now, mark = Path(__file__).read_bytes(), MARKER.read_bytes()
     try:
+        if mark != MARKED and mark.rstrip().endswith(b"sys.exit(selftest())") and compile(mark, "考分.py", "exec"):
+            return True
         return now != SELF and now.rstrip().endswith(b"sys.exit(main())") and bool(compile(now, "夜跑.py", "exec"))
     except (SyntaxError, ValueError):
         return False
@@ -515,6 +519,11 @@ def selftest():
         sick = [stale(z, {"得分": "没报"}, "460"), stale(z, {"得分": "对"}, "460"), stale(z.with_name("案件-B0031"), {"得分": "对"}, "460"), stale(z, {}, "460")]
         (z / "识别版.txt").write_text("460", encoding="utf-8")
         set_aside(z)
+        global MARKED
+        keep, before = MARKED, whole_new()
+        MARKED = b"old"
+        ok.append(("464 只换了 考分.py 也会重开", not before and whole_new()))
+        MARKED = keep
         ok.append(("460 认法变了：答错的、抽中的对的重认；认过这版的、不算的不重认；旧结果留着", sick == [True, False, True, False] and not stale(z, {"得分": "没报"}, "460") and (z / "旧识别" / "单据识别-B.json").is_file() and recog_ver().isalnum()))
         v = rule_ver()
         RULE_JSON.append(d / "补件原因.json")

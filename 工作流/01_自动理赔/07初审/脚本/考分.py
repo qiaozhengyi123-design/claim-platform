@@ -69,6 +69,13 @@ def total(papers):
             # 460：两种说法各报对几件、冤枉几件——一张有卡号的都没有；同时还看见背面的字
             hit = lambda f: "报对 %d/%d，冤枉 %d/%d" % (sum(f(c) for c, w in cards if w), sum(w for _, w in cards), sum(f(c) for c, w in cards if not w), sum(not w for _, w in cards))
             looks = [x for p in ps.values() for x in p.get("卡样") or []]
+            # 464：读到过 8 位以上的数字，多半是有卡号、只是没读全 → 不报
+            half = lambda p: max([n for x in p.get("卡样") or [] for n in x.get("数字段") or []] or [0]) >= 8
+            pick = lambda lack: [p for p in ps.values() if (p.get("卡") or [0])[0] and ("银行卡" in p.get("缺的", {})) == lack]
+            bare = lambda qs: "%d/%d" % (sum(not p["卡"][1] and not half(p) for p in qs), len(qs))
+            shape = lambda p: [{k: v for k, v in x.items() if k != "有卡号"} for x in p["卡样"]]
+            out[name]["银行卡号面试认"].update({"没卡号、也没读到 8 位以上数字才报": "报对 %s，冤枉 %s" % (bare(pick(True)), bare(pick(False))),
+                                         "真缺卡号面的样子": [shape(p) for p in pick(True) if p.get("卡样")][:30]})
             out[name]["银行卡号面试认"].update({"没卡号就报": hit(lambda c: not c[1]), "没卡号又有背面的字才报": hit(lambda c: not c[1] and len(c) > 2 and c[2] > 0),
                                          "怎么认出来的": dict(Counter(x.get("怎么认的") for x in looks if x.get("有卡号")).most_common()),
                                          "没缺却没认出的样子": [[{k: v for k, v in x.items() if k != "有卡号"} for x in p["卡样"]] for p in ps.values() if (p.get("卡") or [0, 1])[0] and not p["卡"][1] and p.get("卡样") and "银行卡" not in p.get("缺的", {})][:30]})
@@ -89,8 +96,9 @@ def selftest():
     ]
     t = total({"0001": mark([], "缺少发票"), "0002": mark(["C-材料-清单"], "缺少费用清单"), "0003": mark(["R1"]), "0004": mark([]), "0005": {}})
     a, b = t.values()
-    k = total({"0002": dict(mark([], "缺少卡号面照片"), 卡=[1, 0, 1, 0]), "0004": dict(mark([]), 卡=[2, 1, 0, 0], 卡样=[{"有卡号": True, "怎么认的": "放大"}]), "0006": dict(mark([]), 卡=[1, 0, 0, 0], 卡样=[{"有卡号": False, "几行": 3}])})["考试题（双数尾号，主脑不看图）"]["银行卡号面试认"]
-    checks.append(("452 银行卡试认攒数", k == {"缺卡号面的，认出没有卡号": "1/1", "别的案子，认出有卡号": "1/2", "没卡号就报": "报对 1/1，冤枉 1/2", "没卡号又有背面的字才报": "报对 1/1，冤枉 0/2", "怎么认出来的": {"放大": 1}, "没缺却没认出的样子": [[{"几行": 3}]]}))
+    k = total({"0002": dict(mark([], "缺少卡号面照片"), 卡=[1, 0, 1, 0]), "0004": dict(mark([]), 卡=[2, 1, 0, 0], 卡样=[{"有卡号": True, "怎么认的": "放大"}]), "0006": dict(mark([]), 卡=[1, 0, 0, 0], 卡样=[{"有卡号": False, "几行": 3, "数字段": [14]}])})["考试题（双数尾号，主脑不看图）"]["银行卡号面试认"]
+    checks.append(("452 银行卡试认攒数", k == {"缺卡号面的，认出没有卡号": "1/1", "别的案子，认出有卡号": "1/2", "没卡号就报": "报对 1/1，冤枉 1/2", "没卡号又有背面的字才报": "报对 1/1，冤枉 0/2", "怎么认出来的": {"放大": 1}, "没缺却没认出的样子": [[{"几行": 3, "数字段": [14]}]],
+                                                  "没卡号、也没读到 8 位以上数字才报": "报对 1/1，冤枉 0/2", "真缺卡号面的样子": []}))
     checks.append(("成绩单分练习、考试，考试的不列错题", a["缺材料"] == {"件数": 1, "对": 1} and a["各样材料 报对/共"] == {"清单": "1/1"} and a["干净"] == {"件数": 1, "对": 1} and "错题" not in a
                    and b["错题"] == {"没报": ["0001"], "报了别的": [], "报了一部分": [], "冤枉": ["0003"]} and b["冤在哪条"] == {"R1": 1}))
     for n, v in checks:
