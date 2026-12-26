@@ -321,14 +321,22 @@ def accident_day_issue(day, family, pages):
 IN_WARD = ("入院记录", "出院小结", "病案首页", "住院证", "出院证", "住院病历")
 
 
-def right_days(family, pages):
+def right_days(family, pages, bill=False, once=False):
     """454：出险日期该填哪天——用户 12-26「生病的按入院日期，受伤的按门诊病历或者发票上就诊日期最早的那一张的日期」。
-    日期要两页都有，或者同一页上另一处也印着这天（开票日期）才算数。返回按早晚排好的日期（疾病住了几次院就有几个），第一个就是该填的。"""
-    pages = [p for p in pages or [] if isinstance(p, dict)]
-    votes = collections.Counter(d for p in pages for d in set(p.get("就诊日期") or []))
-    sure = lambda p, d: votes[d] >= 2 or d.replace("-", "") in (p.get("指纹") or [])
-    pick = lambda ps: sorted({d for p in ps for d in p.get("就诊日期") or [] if sure(p, d)})
-    ward = pick([p for p in pages if p.get("类型") in IN_WARD or (p.get("类型") == "发票" and p.get("住院"))])
+    日期要两页都有，或者同一页上另一处也印着这天（开票日期）才算数；once=True 印一处也算。
+    bill=True：门诊发票没印就诊日期、整张只有一个日期的，那就是开票日期，当天看的（0847）。
+    返回按早晚排好的日期（疾病住了几次院就有几个），第一个就是该填的。"""
+    def of(p):
+        days, printed = set(p.get("就诊日期") or []), {x for x in p.get("指纹") or [] if re.fullmatch(r"20\d{6}", x)}
+        if bill and not days and p.get("类型") == "发票" and not p.get("住院") and len(printed) == 1:
+            x = printed.pop()
+            return {"%s-%s-%s" % (x[:4], x[4:6], x[6:])}
+        return days
+    pages = [(p, of(p)) for p in pages or [] if isinstance(p, dict)]
+    votes = collections.Counter(d for _, ds in pages for d in ds)
+    sure = lambda p, d: once or votes[d] >= 2 or d.replace("-", "") in (p.get("指纹") or [])
+    pick = lambda ps: sorted({d for p, ds in ps for d in ds if sure(p, d)})
+    ward = pick([(p, ds) for p, ds in pages if p.get("类型") in IN_WARD or (p.get("类型") == "发票" and p.get("住院"))])
     return ward if family == "疾病" and ward else pick(pages)
 
 

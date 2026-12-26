@@ -111,6 +111,44 @@ def address(old, new, pages, home=""):
     return out
 
 
+WAYS = {"用户的填法": {}, "再看开票日期": {"bill": True}, "再看开票日期、印一处也算": {"bill": True, "once": True}}
+
+
+def final(pack, pages):
+    """455：结案的件填的都是用户改对了的 → 几种填法算出来的，和最后填的对不对得上。只说差几天，不写日期。"""
+    get = lambda leaf: next((v for k, v in leaves((pack.get("scanDetail") or {}).get("data")).items() if re.sub(r"\[\d+\]", "", k).split(".")[-1] == leaf and v), "")[:10]
+    day, docs = get("accstartdate"), [p for p in pages or [] if isinstance(p, dict)]
+    cause = " ".join(v for k, v in leaves((pack.get("registerDetail") or {}).get("data")).items() if k.endswith("accidenttypeName"))
+    if not day:
+        return {}
+    kind = "疾病" if "疾病" in cause else "意外" if cause else "没读到原因"
+    family = "疾病" if kind == "疾病" else "意外"
+    gap = lambda d: (规则引擎._parse_date(d) - 规则引擎._parse_date(day)).days
+    out = {"原因": kind, "住院": any(p.get("类型") == "发票" and p.get("住院") for p in docs), "现在的规则会提醒": bool(规则引擎.accident_day_issue(day, family, docs)[0])}
+    for name, how in WAYS.items():
+        out[name] = [gap(d) for d in 规则引擎.right_days(family, docs, **how)][:6]   # 第一个是 0 = 对得上；[] = 没读到
+    names = [x for p in docs for x in [p.get("医院")] + list(p.get("医院候选") or []) if x]
+    hosp = get("hospitalname")
+    out["医院"] = "没填" if not hosp else "填的其他医院" if "不存在" in hosp else "对得上" if any(规则引擎._org_match(n, hosp) for n in names) else "对不上" if names else "单据没读到"
+    return out
+
+
+def finals(root, out):
+    rows = []
+    for d in sorted(Path(root).glob("案件-*")):
+        pack, docs = 回归样本._latest(d, "接口包-*.json"), 回归样本._latest(d, "单据识别-*.json")
+        if pack and docs:
+            r = final(回归样本._load(pack) or {}, [dict(p.get("识别") or {}) for p in (回归样本._load(docs) or {}).get("逐页") or []])
+            if r:
+                rows.append({"尾号": d.name[-4:], **r})
+    mark = lambda ds: "没读到" if not ds else "对得上" if ds[0] == 0 else "填的是后面那个" if 0 in ds else "对不上"
+    box = {"件数": len(rows), "现在的规则会提醒（结案的件提醒了就是冤枉）": sum(r["现在的规则会提醒"] for r in rows), "医院": dict(Counter(r["医院"] for r in rows)),
+           **{w: {k: dict(Counter(mark(r[w]) for r in rows if r["原因"] + ("住院" if r["住院"] else "门诊") == k)) for k in sorted({r["原因"] + ("住院" if r["住院"] else "门诊") for r in rows})} for w in WAYS}}
+    Path(out).write_text(json.dumps({**box, "逐件（算出来的比填的晚几天，0=对上）": rows}, ensure_ascii=False, indent=1), encoding="utf-8")
+    print(json.dumps(box, ensure_ascii=False, indent=1))
+    return 0
+
+
 def one(old, new, pages, home=""):
     diff = changed(old, new)
     return {"改了的栏": sorted({re.sub(r"\[\d+\]", "", k).split("data.")[-1] for k in diff}), "人改的": human(diff), "平台能不能自己得出": guess(old, new, pages), "地址": address(old, new, pages, home)}, diff
@@ -121,10 +159,13 @@ def main():
     ap.add_argument("--new")
     ap.add_argument("--old", default=str(回归样本.BASE / "原始"))
     ap.add_argument("--out")
+    ap.add_argument("--final", help="455：结案考题的目录，比几种出险日期填法")
     ap.add_argument("--selftest", action="store_true")
     a = ap.parse_args()
     if a.selftest:
         return selftest()
+    if a.final:
+        return finals(a.final, a.out)
     rows, detail, skip = [], {}, []
     for d in sorted(Path(a.new).glob("案件-*")):
         src = Path(a.old) / d.name
@@ -170,6 +211,9 @@ def selftest():
             {"scanDetail": {"data": {"scanCases": [{"accstartdate": "2026-01-05", "hospitalname": "乙县中医院"}]}}, "registerDetail": {"data": {"x": {"accidenttypeName": "1--疾病"}}}},
             [{"就诊日期": ["2026-01-05"], "医院": "乙县中医院"}] * 2) == {"出险日期": {"改了": True, "按用户说的填法就是改后的": True, "按用户说的填法就是改前的": False, "差几天": 3, "单据上有日期": True, "印着改后的": True, "印着改前的": False, "平台会提醒": True},
                                                        "医院": {"改了": True, "单据上读到医院": True, "印着改后的": True, "印着改前的": False}}),
+        ("455 结案的件：几种填法各差几天，不写日期", (lambda r: [r[w] for w in WAYS] == [[], [0], [0, 2]] and r["医院"] == "填的其他医院" and "2026" not in json.dumps(r))(final(
+            {"scanDetail": {"data": {"scanCases": [{"accstartdate": "2026-01-03 00:00:00", "hospitalname": "本代码表中不存在的其他医院"}]}}, "registerDetail": {"data": {"x": {"accidenttypeName": "2--意外"}}}},
+            [{"类型": "发票", "指纹": ["20260103"]}, {"类型": "诊断证明", "就诊日期": ["2026-01-05"]}]))),
         ("451 人改的栏归类", r["人改的"] == {"地址": "改了", "职业": "改了"} and human({"x.hospitalname": ("", "某院"), "x.otherHospitalname": ("某院", ""), "x.modifydate": ("1", "2")}) == {"医院": "空的填上", "其他医院名": "清空了"}),
         ("地址样子看得出重复、看不出地名", look("东王镇|东王镇东王村2号", "东王镇|东王村2号") == ["AB镇|AB镇AB村a号", "AB镇|AB村a号"] and "东" not in json.dumps(r, ensure_ascii=False)),
     ]
