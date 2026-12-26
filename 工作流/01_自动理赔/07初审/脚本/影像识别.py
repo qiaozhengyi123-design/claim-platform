@@ -1004,6 +1004,8 @@ def one_page(engine, index, cat, data):
     if rec["识别"].get("类型") == "医保结算单":
         try:
             rec["识别"]["红章"] = red_stamp(data)   # 266：结算单没红章才要提示（用户批 0725）
+            if rec["识别"]["红章"] is False and red_stamp(data, True):
+                rec["识别"]["章存疑"] = True   # 454：有一点像章，不敢当没章删
         except Exception:
             pass
     if rec["识别"].get("类型") == "发票" or "费用" in cat:
@@ -1021,7 +1023,7 @@ def one_page(engine, index, cat, data):
     return rec
 
 
-def red_stamp(data):
+def red_stamp(data, loose=False):
     """266：页上有没有红章（用户口径：有医保结算单但没红章才要提示）。返回 True/False；图读不了返回 None。
     359：重写（用户 12-22：很多结算单明明有章却判没章）。原来按固定的红色范围找、宽高比最多 1.7——照片发黄、章被拍扁、章偏淡都漏。
     现在先按旁边纸的颜色校正回白纸，再看红多少（发黄、偏蓝、偏暗的照片都一样判），再看红点是不是聚成一团、大小像章（短边 8%~50%）、
@@ -1047,19 +1049,20 @@ def red_stamp(data):
     da, db = lab[..., 1] - 128, lab[..., 2] - 128
     noise = 1.48 * float(np.median(np.abs(da)))
     c = max(5, int(short * 0.02)) | 1
-    for t, top, need in ((18, 0.0, 0.05), (max(5, 3.5 * noise), 0.15, 0.08)):   # 先鲜红、再淡红
+    k, ratio, round_ = (0.6, 3.0, 0.25) if loose else (1, 2.4, 0.35)   # 454：loose = 有一点像就算（删没盖章的结算单之前再看一遍，拿不准就不删）
+    for t, top, need in ((18 * (0.6 if loose else 1), 0.0, 0.05 * k), (max(5, 3.5 * noise), 0.15, 0.08 * k)):   # 先鲜红、再淡红
         m = ((da >= t) & (da >= db)).astype(np.uint8)
         dense = (cv2.boxFilter(m.astype(np.float32), -1, (c, c)) >= 0.18).astype(np.uint8)
         n, labels, stats, _ = cv2.connectedComponentsWithStats(dense)
         for i in range(1, n):
             x, y, bw, bh, _area = [int(v) for v in stats[i]]
-            if y + bh / 2 < top * h or min(bw, bh) < 0.08 * short or max(bw, bh) > 0.5 * short or not 1 / 2.4 <= bw / bh <= 2.4:
+            if y + bh / 2 < top * h or min(bw, bh) < 0.08 * short or max(bw, bh) > 0.5 * short or not 1 / ratio <= bw / bh <= ratio:
                 continue
             sub = (labels[y:y + bh, x:x + bw] == i) & (m[y:y + bh, x:x + bw] > 0)
             fill = float(sub.mean())
             side = min(sub[:bh // 2].mean(), sub[bh // 2:].mean(), sub[:, :bw // 2].mean(), sub[:, bw // 2:].mean())
             line = max(sub.mean(axis=1).max(), sub.mean(axis=0).max())
-            if need <= fill <= 0.75 and side >= 0.35 * fill and line <= 0.85:
+            if need <= fill <= 0.75 and side >= round_ * fill and line <= 0.85:
                 return True
     return False
 
@@ -1464,6 +1467,18 @@ def _junk_cat(cat):
     return 1 if re.search(r"事故|其他材料", str(cat or "")) else 0
 
 
+def with_unsealed(dup, manifest, pages):
+    """454：用户 12-26「如果医保结算单没有章且发票上能看出医保报了多少，就把医保结算单删了，如果不删，总公司会让客户去补盖章」。
+    借删重复影像那条路：要留的 = 报销金额对得上的那张发票（内网里先确认发票还在才删）。"""
+    by = {m["图片"]: m for m in manifest}
+    going = {d["图片"] for d in dup}
+    for page, inv in 单据规则.unsealed([dict(p.get("识别") or {}, 图片=p.get("图片")) for p in pages if isinstance(p, dict)]):
+        inv = next((n for n in inv if n in by and n not in going), None)
+        if page in by and inv:
+            dup = [d for d in dup if d["图片"] != page] + [dict(by[page], 同于=inv, 同于url=by[inv].get("url", ""), 同于类别=by[inv].get("类别", ""), 依据="没盖章的结算单（发票上看得出医保报了多少）")]
+    return dup
+
+
 def find_duplicates(manifest, pages):
     """194：重复页（用户 12-12：完全一样的图 + 同号发票都在内网自动删）。
     ① md5 一样 = 同一张图传了几次（留第一张）；② 发票号码一样（金额也一样或认不出金额）= 同一张发票传了几次；
@@ -1566,7 +1581,7 @@ def find_duplicates(manifest, pages):
 def write_manifest(out_dir, pages, manifest=None):
     manifest = MANIFEST if manifest is None else manifest
     try:
-        dup = find_duplicates(manifest, pages)
+        dup = with_unsealed(find_duplicates(manifest, pages), manifest, pages)
         (Path(out_dir) / "影像清单.json").write_text(json.dumps({"图片": manifest}, ensure_ascii=False, indent=2), encoding="utf-8")
         (Path(out_dir) / "重复影像.json").write_text(json.dumps({"找出时间": datetime.now().isoformat(timespec="seconds"), "重复": dup}, ensure_ascii=False, indent=2), encoding="utf-8")
         if dup:

@@ -256,6 +256,23 @@ def list_totals(text):
     return out
 
 
+def unsealed(pages):
+    """454：没盖章、可以删的医保结算单 → [(结算单图名, [发票图名…])]。要全都占上才算：标题就写着结算单、住院的、看得清、页上没有费用明细、
+    一点红章的影子都没有；住院发票的统筹金额读得准（几个数凑得上），和结算单上的报销金额一分不差。"""
+    out = []
+    for p in pages:
+        if p.get("类型") != "医保结算单" or p.get("红章") is not False or p.get("章存疑") or p.get("清晰") is False:
+            continue
+        if p.get("类型依据") != "标题" or "门诊" in str(p.get("标题") or "") or p.get("清单表头") or p.get("兼清单"):
+            continue
+        money = [float(x) for x in list(p.get("清单合计") or []) + list(p.get("金额候选") or []) if isinstance(x, (int, float))]
+        inv = [q.get("图片") for q in pages if q.get("类型") == "发票" and q.get("住院") and isinstance(q.get("统筹支付"), (int, float)) and q["统筹支付"] > 0
+               and q.get("金额合计") and not q.get("金额自检") and any(abs(q["统筹支付"] - x) <= 0.01 for x in money)]
+        if inv:
+            out.append((p.get("图片"), inv))
+    return out
+
+
 def whole_total(lines):
     """436：小清单金额不带小数、「合计」两个字被章盖住（0868）→ 表里前面几个整数加起来正好等于最后一个，它就是合计。
     一位数的是数量，不算；有带小数的金额就不用这招。"""
@@ -1180,6 +1197,9 @@ def selftest():
         ("发票：错字标签也能抠金额", invoice_amounts(invoice) == {"现金支付": 300.0, "个人账户支付": 0.0, "统筹支付": 700.0, "自费": 0.0, "按比例自付": 120.5}),
         ("发票：号码、小写合计、医院", invoice_fields(invoice).get("发票号码") == "0012345678" and invoice_fields(invoice).get("金额合计") == 1000.0 and invoice_fields(invoice).get("医院") == "某县人民医院"),
         ("标题扫糊的发票靠字段认", classify(no_title) == "发票"),
+        ("454 没盖章的结算单：发票报销金额对得上才删；有章、章存疑、发票没报、金额对不上、门诊的、带明细的都不删", [len(unsealed([dict({"图片": "a", "类型": "医保结算单", "类型依据": "标题", "标题": "住院结算单", "红章": False, "清单合计": [500.5]}, **x),
+            dict({"图片": "b", "类型": "发票", "住院": True, "统筹支付": 500.5, "金额合计": 900.0}, **y)])) for x, y in (({}, {}), ({"红章": True}, {}), ({"红章": None}, {}), ({"章存疑": True}, {}), ({}, {"统筹支付": 0.0}), ({}, {"统筹支付": 500.0}),
+            ({}, {"金额自检": "凑不上"}), ({"标题": "门诊结算单"}, {}), ({"清单表头": True}, {}))] == [1] + [0] * 8),
         ("436：整数金额、合计两个字被章盖住 → 前面加起来等于最后一个；对不上、有小数的不猜", [whole_total(t.split()) for t in ("名称 数量 金额 甲 1 52 乙 1 28 80 10329", "名称 金额 52 28 90", "名称 金额 52.00 28 80", "52 28 80")] == [[80.0], [], [], []]),
         ("143：清单合计取合计行金额", list_totals("项目 数量 金额\n西药 2 10.00\n合计 3 411.00") == [411.0]),
         ("143：合计在行尾、金额在下一行；小计不算", list_totals("小计 10.00\n合计：\n411.00") == [411.0]),

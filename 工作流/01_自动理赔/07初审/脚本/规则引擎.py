@@ -318,6 +318,20 @@ def accident_day_issue(day, family, pages):
     return "", ""
 
 
+IN_WARD = ("入院记录", "出院小结", "病案首页", "住院证", "出院证", "住院病历")
+
+
+def right_days(family, pages):
+    """454：出险日期该填哪天——用户 12-26「生病的按入院日期，受伤的按门诊病历或者发票上就诊日期最早的那一张的日期」。
+    日期要两页都有，或者同一页上另一处也印着这天（开票日期）才算数。返回按早晚排好的日期（疾病住了几次院就有几个），第一个就是该填的。"""
+    pages = [p for p in pages or [] if isinstance(p, dict)]
+    votes = collections.Counter(d for p in pages for d in set(p.get("就诊日期") or []))
+    sure = lambda p, d: votes[d] >= 2 or d.replace("-", "") in (p.get("指纹") or [])
+    pick = lambda ps: sorted({d for p in ps for d in p.get("就诊日期") or [] if sure(p, d)})
+    ward = pick([p for p in pages if p.get("类型") in IN_WARD or (p.get("类型") == "发票" and p.get("住院"))])
+    return ward if family == "疾病" and ward else pick(pages)
+
+
 def trustee_issue(people, age):
     """426：未成年的受托人就该是申请人；没有、或不是同一个人 = 领款人录错了，转人工（用户说极少）。接口包没这栏不看。"""
     t, a = (people or {}).get("受托人"), (people or {}).get("申请人") or {}
@@ -2553,8 +2567,14 @@ def compare(payload):
         pooled = sum(_invoice_amount(pool_of(inv)) for inv in inpatient_invoices)
         stamps = docs.get("结算单红章") or []
         if seen("医保结算单") and stamps and not any(stamps):
-            # 266：用户批 0725「有医保结算单但是没有红章才需要提示」
-            add("C-医保-分割单", "材料", "医保报销或分割单", "待核", "有医保结算单 %d 页，但都没见红章：要盖章的结算单" % doc_types["医保结算单"])
+            # 454：用户 12-26「没有章且发票上能看出医保报了多少，就把医保结算单删了，如果不删，总公司会让客户去补盖章」（删由 07初审-删重复影像 做）
+            n = doc_types["医保结算单"]
+            if len(单据规则.unsealed(doc_pages_of(payload))) == n:
+                add("C-医保-分割单", "材料", "医保报销或分割单", "通过", "医保结算单 %d 页没盖章，发票上看得出医保报了多少、和结算单一样：平台把结算单删掉，免得总公司让客户补盖章" % n)
+            else:
+                add("C-医保-分割单", "材料", "医保报销或分割单", "待核", "有医保结算单 %d 页没见红章，%s" % (n, "发票上医保报了，但章看不准或金额没对上，没敢自动删：请看一眼，真没章就删掉" if pooled > 0
+                    else "发票上也看不出医保报了多少：要补盖了章的结算单"))
+                rules[-1]["都要看"] = True
         elif seen("医保结算单"):
             # 187：医保结算单是单独票据，有就行、看红章，核金额没意义（用户批 0685/0682）
             add("C-医保-分割单", "材料", "医保报销或分割单", "通过", "有医保结算单 %d 页%s（金额不用核）" % (doc_types["医保结算单"], "，有红章" if stamps else "（看有没有红章）"))
@@ -2810,7 +2830,7 @@ def compare(payload):
             if need == "按病种":   # 404：重疾要什么资料看病种，不统一要出院记录/住院病历（用户 12-23 批 0716）
                 r.update({"状态": "通过", "说明": "重疾按病种看资料，见「重疾资料」那条（原：%s）" % r["说明"]})
                 continue
-            if need in ("不看", "必须没有") or (need == "条件" and not cond_ok(mat)):
+            if not r.get("都要看") and need in ("不看", "必须没有") or not r.get("都要看") and (need == "条件" and not cond_ok(mat)):
                 r.update({"状态": "通过", "说明": "%s不看%s（原：%s）" % (cls, mat, r["说明"])})
             elif need == "有最好":
                 r.update({"状态": "通过", "说明": "%s：%s非必须，没有不卡（原：%s）" % (cls, mat, r["说明"])})

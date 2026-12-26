@@ -63,7 +63,8 @@ def guess(old, new, pages):
             gap = (规则引擎._parse_date(b) - 规则引擎._parse_date(a)).days if a else None
         except Exception:
             gap = None
-        out[name] = {"改了": a != b, "差几天": gap, "单据上有日期": bool(days), "印着改后的": b in days, "印着改前的": a in days, **({} if tip is None else {"平台会提醒": tip})}
+        want = 规则引擎.right_days("疾病" if "疾病" in cause else "意外", docs)   # 454：用户说的填法
+        out[name] = {"改了": a != b, "按用户说的填法就是改后的": bool(want) and want[0] == b, "按用户说的填法就是改前的": bool(want) and want[0] == a, "差几天": gap, "单据上有日期": bool(days), "印着改后的": b in days, "印着改前的": a in days, **({} if tip is None else {"平台会提醒": tip})}
     a, b = field(old, "hospitalname"), field(new, "hospitalname")
     if b:
         same = lambda x: bool(x and any(规则引擎._org_match(n, x) for n in names))
@@ -167,7 +168,7 @@ def selftest():
         ("改了哪些栏认得出，不带值", r["改了的栏"] == ["registerDetail.registerInfoDTO.rgtantaddress", "registerDetail.registerInfoDTO.rgtoccupation"] or r["改了的栏"] == ["registerInfoDTO.rgtantaddress", "registerInfoDTO.rgtoccupation"]),
         ("453 改后的日期、医院单据上印没印着", guess({"scanDetail": {"data": {"scanCases": [{"accstartdate": "2026-01-02 00:00:00", "hospitalname": "甲县人民医院"}]}}},
             {"scanDetail": {"data": {"scanCases": [{"accstartdate": "2026-01-05", "hospitalname": "乙县中医院"}]}}, "registerDetail": {"data": {"x": {"accidenttypeName": "1--疾病"}}}},
-            [{"就诊日期": ["2026-01-05"], "医院": "乙县中医院"}] * 2) == {"出险日期": {"改了": True, "差几天": 3, "单据上有日期": True, "印着改后的": True, "印着改前的": False, "平台会提醒": True},
+            [{"就诊日期": ["2026-01-05"], "医院": "乙县中医院"}] * 2) == {"出险日期": {"改了": True, "按用户说的填法就是改后的": True, "按用户说的填法就是改前的": False, "差几天": 3, "单据上有日期": True, "印着改后的": True, "印着改前的": False, "平台会提醒": True},
                                                        "医院": {"改了": True, "单据上读到医院": True, "印着改后的": True, "印着改前的": False}}),
         ("451 人改的栏归类", r["人改的"] == {"地址": "改了", "职业": "改了"} and human({"x.hospitalname": ("", "某院"), "x.otherHospitalname": ("某院", ""), "x.modifydate": ("1", "2")}) == {"医院": "空的填上", "其他医院名": "清空了"}),
         ("地址样子看得出重复、看不出地名", look("东王镇|东王镇东王村2号", "东王镇|东王村2号") == ["AB镇|AB镇AB村a号", "AB镇|AB村a号"] and "东" not in json.dumps(r, ensure_ascii=False)),
