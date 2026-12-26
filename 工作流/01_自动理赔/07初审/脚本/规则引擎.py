@@ -903,7 +903,8 @@ def analyze_invoices(records):
         "无票号计入张数": numberless_used,
         "真实自费": total,
         "对不上账": [_cmp_text(x.get("来源图片")).replace(".jpg", "") or "发票" for x in records if isinstance(x, dict) and x.get("金额自检")],   # 414
-        "对不上账最多差": sum(_odd_gap(x) for x in records if isinstance(x, dict) and x.get("金额自检")),   # 420
+        "对不上账最多差": sum(_odd_gap(x) for x in records if isinstance(x, dict) and x.get("金额自检")
+                       and not (fare_basis == "票面合计" and _invoice_amount(x.get("金额合计")))),   # 452：已经按票面合计整张算自付了，别再加一遍（0667 两千多的票说成可能过 4500）   # 420
         "没读到金额": blank,
         "自付没读全": short if fare_basis == "现金+个人账户" else [],
         "自费口径": fare_basis,
@@ -929,7 +930,7 @@ HOSPITAL_DESIGNATED = ("人民", "附属", "附院", "妇幼", "中医", "正骨
 HOSPITAL_BASIC = ("卫生所", "卫生室", "卫生院", "卫生服务中心", "服务站", "诊所", "门诊部", "疾控")
 
 
-_SMALL_FEES = ("挂号费", "诊察费", "诊查费", "一般诊疗费")   # 142：票面只收这些的小票，项目本身就写明了，不用另配清单（141 DSH 抽查 0536）
+_SMALL_FEES = ("挂号费", "诊察费", "诊查费", "一般诊疗费", "其他门诊费")   # 142：票面只收这些的小票，项目本身就写明了，不用另配清单（141 DSH 抽查 0536）
 
 
 def _list_sums(pages):
@@ -941,18 +942,19 @@ def _list_copies(pages):
     带「第X页/共Y页」（Y>1）的：第 1 页的个数和（医院, 共Y页）组数取大的（同院几份都是「共2页」也不并成 1 份，0519）；
     没页码的每页算 1 份（门诊清单多是一页一份，合计行常认不出，0571/0627）；
     标题有「发票明细」的是按结算时间列多张发票的明细，一份对多张（0595）。"""
-    starts, groups, loose, detail = 0, set(), 0, False
+    starts, groups, loose, detail = 0, {}, 0, False
     for p in pages or []:
         if not isinstance(p, dict) or _cmp_text(p.get("类型")) != "费用清单":
             continue
         detail = detail or "发票明细" in _cmp_text(p.get("标题"))
         m = re.search(r"第\s*(\d+)\s*页.*?共\s*(\d+)\s*页", _cmp_text(p.get("页码")))
         if m and int(m.group(2)) > 1:
-            groups.add((_cmp_text(p.get("医院")), m.group(2)))
+            groups.setdefault(m.group(2), set()).add(_cmp_text(p.get("医院")))
             starts += m.group(1) == "1"
         else:
             loose += 1
-    return max(starts, len(groups)) + loose, detail
+    # 452：后几页没读到医院名的，跟同样「共Y页」的是一份；原来当成另一份，缺门诊清单就放过去了（9563）
+    return max(starts, sum(max(1, len(h - {""})) for h in groups.values())) + loose, detail
 
 
 VISIT_FREE = 30.0   # 435：用户 12-25「要看这个费用的项目是什么，诊查费 30 以下可以不要，西药费这些几块钱也要，我们所说不要的是挂号费，仅用金额大小卡会漏掉很多」

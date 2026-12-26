@@ -162,7 +162,7 @@ def export_exam(old_dir, new_dir, repo):
 KEEP = ("R1", "C-材料-", "C-单据-", "C-医保-", "C-医院-", "C-发票重复-")   # 考题只看材料这几类；保单、客户那几条接口包里不全
 
 
-MADE = re.compile("申请书|声明")   # 系统按客户填的生成的，不是客户拍的
+MADE = re.compile("申请书|声明|调查|其他资料|通知书")   # 系统生成的、公司自己传的（调查资料 39 件里都是晚传的），不是客户补的
 
 
 def first_batch(pack):
@@ -239,6 +239,9 @@ def exam_pack(d, until, repo, run_cmd=recognize):
         if not run_cmd(d, until, cmd=[py, str(HERE / "影像识别.py"), "--input", str(pack), "--out", str(d)], wait=10):
             return None
         (d / "用时.json").write_text(json.dumps({"分": round((time.time() - t0) / 60, 1)}), encoding="utf-8")   # 448：自己记速度（含给值守让路的时间）
+    if not (d / "银行卡.json").is_file():   # 452：试认银行卡有没有拍卡号面，先攒数
+        if not run_cmd(d, until, cmd=[getattr(sys, "_base_executable", "") or sys.executable, str(HERE / "影像识别.py"), "--input", str(pack), "--out", str(d), "--card"], wait=10):
+            return None
     args = [sys.executable, str(HERE / "接口对比.py"), "--input", str(pack), "--out", str(d)]
     for flag, pat in (("--docs", "单据识别-*.json"), ("--invoices", "费用发票明细-*.json"), ("--ocr", "影像OCR字段-*.json")):
         f = 回归样本._latest(d, pat)
@@ -249,8 +252,8 @@ def exam_pack(d, until, repo, run_cmd=recognize):
         raise RuntimeError("规则没跑成：" + (p.stderr or p.stdout)[-200:])
     odd = [r for r in res.get("规则") or [] if str(r.get("编号")).startswith(KEEP) and r.get("状态") != "通过"]
     why = 回归样本._load(d / "补件原因.json") or {}
-    score = 考分.mark([str(r.get("编号")) + ("（交通）" if "交通事故" in str(r.get("说明")) else "") for r in res.get("规则") or [] if r.get("状态") in ("命中", "待核")], why.get("原因", ""), seen_supp(d))
-    out = dict({"尾号": d.name[-4:], **address_note(d, list(pages_of(d).values())), "页数": len(pages_of(d)), "没过的": ["%s %s" % (r.get("编号"), r.get("状态")) for r in odd], "补过件": bool(why)}, **score, **({"晚传": w} if (w := 回归样本._load(d / "晚传.json")) else {}), **({"用时分": t["分"]} if (t := 回归样本._load(d / "用时.json")) else {}))
+    score = 考分.mark([str(r.get("编号")) + ("（按规矩提醒）" if re.search("交通事故|需电话核实|出一份情况说明", str(r.get("说明"))) else "") for r in res.get("规则") or [] if r.get("状态") in ("命中", "待核")], why.get("原因", ""), seen_supp(d))
+    out = dict({"尾号": d.name[-4:], **address_note(d, list(pages_of(d).values())), "页数": len(pages_of(d)), "没过的": ["%s %s" % (r.get("编号"), r.get("状态")) for r in odd], "补过件": bool(why)}, **score, **({"卡": [c.get("张"), c.get("有卡号")]} if (c := 回归样本._load(d / "银行卡.json")) else {}), **({"晚传": w} if (w := 回归样本._load(d / "晚传.json")) else {}), **({"用时分": t["分"]} if (t := 回归样本._load(d / "用时.json")) else {}))
     # 439：几百件考题的图全推上去装不下 → 只推单数尾号里答错的（练习题），答对的抽五分之一（尾号倒数第二位 0、5），免得蒙对的没人看；双数尾号当考试题，图不给主脑看
     if repo and score.get("得分") and 考分.practice(d.name) and (score["得分"] != "对" or d.name[-2] in "05") and not (d / "已推.txt").is_file():
         dst = Path(repo) / "新案考试2" / d.name[-4:]

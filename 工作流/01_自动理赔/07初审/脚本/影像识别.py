@@ -1605,6 +1605,34 @@ def run(bundle, out_dir, host, docs=True):
     return 0 if (id_ok or docs_ok) else 3
 
 
+def card_face(lines):
+    """452：银行卡照片上有没有卡号（15 到 19 位数字，可能四位一段分成几行）。只说有没有，不记号码。"""
+    rows = [re.sub(r"[\s\-·.]", "", str(x)) for x in lines]
+    run = ""
+    for r in rows + [""]:
+        if re.fullmatch(r"\d{15,19}", r) and not (len(r) == 18 and id_checksum_ok(r)):
+            return True
+        run = run + r if re.fullmatch(r"\d{3,8}", r) else ""
+        if 15 <= len(run) <= 19:
+            return True
+    return any(re.search(r"(?<!\d)62\d{13,17}(?!\d)", r) for r in rows)
+
+
+def run_card(bundle, out_dir, host):
+    """452：台账里「缺少卡号面照片」一年十几件，平台只看有没有银行卡这一类、不看拍的是哪面。先试认、只记数，认得准再当规则用。"""
+    urls = [url if url.startswith("http") else host.rstrip("/") + url for s in (((bundle.get("images") or {}).get("data") or {}).get("subInfo")) or [] if re.search("银行卡|存折", str(s.get("subTypeName") or ""))
+            for o in s.get("otherInfos") or [] for i in (o or {}).get("urlInfos") or [] for url in [str(i.get("url") or i.get("tifUrl") or "").strip()] if url]
+    faces, engine = [], make_engine() if urls else None
+    for url in urls:
+        try:
+            faces.append(card_face(ocr_page(engine, fetch(url))[0]))
+        except Exception as exc:
+            print("银行卡没下到：%s" % exc, file=sys.stderr)
+    (Path(out_dir) / "银行卡.json").write_text(json.dumps({"张": len(faces), "有卡号": sum(faces)}, ensure_ascii=False), encoding="utf-8")
+    print("CARD_OK %d 张，有卡号 %d 张" % (len(faces), sum(faces)))
+    return 0
+
+
 def run_id(engine, bundle, out_dir, host, case_no, known_name):
     """身份证明类每页都过一遍：找身份证正面出 OCR 字段；户口本/出生证明/情况说明记成单据页（关系证明要用）。"""
     urls = id_image_urls(bundle, host)
@@ -1812,6 +1840,8 @@ def selftest():
         ("412 「户别」拆成两行、姓名和标签之间隔着住址，也读得出户主；登记卡上没有户主", [hukou_head_name(chr(10).join(x)) for x in (["户", "户", "别", "户主姓名", "某省某县某镇某某村1号", "张某某"], ["常住人口登记卡", "姓名", "张某某", "户主或与户主关系", "子"])] == ["张某某", ""]),
         ("381 户口本首页重拍：户主和住址都一样才算同一张（0850），别的户、没读全的不算", bool(hk[0]) and hk[0] == hk[3] and len(set(hk[:3])) == 3 and hk[4] == ""),
         ("381 户口本传在别的类别里、本机重认，也用存下的键认重拍", content_key("", "户口本", {"户口本键": hk[0]}) == hk[0] and content_key("", "户口本", {}) == ""),
+        ("452 银行卡有没有卡号面：整行、分四段、连着字都认；背面、身份证号、电话不算", [card_face(x) for x in (["某某银行", "6200 0000 0000 0000 000"], ["6200", "0000", "0000", "0000"], ["卡号6200000000000000000有效期"],
+            ["客服电话 95500", "持卡人签名"], ["11010119900101001X"], ["13800000000", "2026"])] == [True] * 3 + [False] * 3),
         ("263/264：户口本登记卡页缩图没读出号码 → 原图重认（单据、身份证明两条路都走）", _hukou_redo_demo()),
         ("292：清单页没读到合计 → 原图重认补金额候选", _list_redo_demo()),
         ("302：发票没读到总金额 → 原图重认补上（0694 单据-04）", _invoice_redo_demo()),
@@ -2259,6 +2289,7 @@ def main(argv=None):
     parser.add_argument("--out", help="案件目录")
     parser.add_argument("--host", default="https://core.minshenglife.com", help="图片相对地址的前缀")
     parser.add_argument("--no-docs", action="store_true", help="只做身份证，不做单据")
+    parser.add_argument("--card", action="store_true", help="452：只看银行卡照片上有没有卡号")
     parser.add_argument("--selftest", action="store_true")
     parser.add_argument("--page-text", help="066：只认这一张图，输出打码后的文字（JSON）")
     parser.add_argument("--names", default="", help="要打码的人名，逗号隔开")
@@ -2282,6 +2313,8 @@ def main(argv=None):
     if not args.input or not args.out:
         parser.error("需要 --input 和 --out")
     bundle = json.loads(Path(args.input).read_text(encoding="utf-8-sig"))
+    if args.card:
+        return run_card(bundle, args.out, args.host)
     return run(bundle, args.out, args.host, docs=not args.no_docs)
 
 
