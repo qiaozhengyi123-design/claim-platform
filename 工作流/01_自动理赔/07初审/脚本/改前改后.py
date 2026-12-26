@@ -30,7 +30,7 @@ KEEP = set("省市区县镇乡村街道路巷组号栋幢楼单元室户小社�
 HUMAN = {   # 451：初审时人会动手改的栏（看 5 件真改动定的），别的多半是提交时系统自己写的
     "地址": r"address$|street$|(rgt|postal)?(province|city|county)$", "职业": r"occupation$", "医院": r"hospital(name|code)$", "其他医院名": r"otherHospitalname$",
     "出险日期": r"accstartdate$", "就诊日期": r"medaccdate$", "出险原因": r"accident(reason|type)1$", "事故地点": r"accidentsite$", "备注和描述": r"(remark|curedesc)$",
-    "受托人": r"assignee\w*$", "电话": r"(phone|mobile|tel)\w*$", "领款账户": r"(bank|accno|accname|payee)\w*$", "姓名证件": r"(name|idno|idtype)$",
+    "受托人": r"assignee\w*$", "电话": r"(phone|mobile|tel)\w*$", "领款账户": r"(bank|accno|accname|payee)\w*$", "姓名证件": r"(customername|custname|rgtantname|idno)$",
 }
 
 
@@ -43,6 +43,32 @@ def human(diff):
         if name:
             out.setdefault(name, set()).add("空的填上" if not a else "清空了" if not b else "改了")
     return {k: "改了" if "改了" in v else sorted(v)[0] for k, v in out.items()}
+
+
+def guess(old, new, pages):
+    """453：用户最常改的出险日期、就诊日期、医院——改后的值单据上印没印着（平台能不能自己读出来）。只出差几天、是不是，不出日期和院名。"""
+    def field(pack, leaf):
+        return next((v for k, v in leaves((pack.get("scanDetail") or {}).get("data")).items() if re.sub(r"\[\d+\]", "", k).split(".")[-1] == leaf and v), "")
+    docs = [p for p in pages or [] if isinstance(p, dict)]
+    days = Counter(x for p in docs for x in set(p.get("就诊日期") or []))
+    names = [x for p in docs for x in [p.get("医院")] + list(p.get("医院候选") or []) if x]
+    out = {}
+    for name, leaf in (("出险日期", "accstartdate"), ("就诊日期", "medaccdate")):
+        a, b = field(old, leaf)[:10], field(new, leaf)[:10]
+        if not b:
+            continue
+        cause = " ".join(v for k, v in leaves((new.get("registerDetail") or {}).get("data")).items() if k.endswith("accidenttypeName"))
+        tip = bool(规则引擎.accident_day_issue(a, "疾病" if "疾病" in cause else "意外", docs)[0]) if a and name == "出险日期" else None
+        try:
+            gap = (规则引擎._parse_date(b) - 规则引擎._parse_date(a)).days if a else None
+        except Exception:
+            gap = None
+        out[name] = {"改了": a != b, "差几天": gap, "单据上有日期": bool(days), "印着改后的": b in days, "印着改前的": a in days, **({} if tip is None else {"平台会提醒": tip})}
+    a, b = field(old, "hospitalname"), field(new, "hospitalname")
+    if b:
+        same = lambda x: bool(x and any(规则引擎._org_match(n, x) for n in names))
+        out["医院"] = {"改了": a != b, "单据上读到医院": bool(names), "印着改后的": same(b), "印着改前的": same(a)}
+    return out
 
 
 def leaves(x, path=""):
@@ -86,7 +112,7 @@ def address(old, new, pages, home=""):
 
 def one(old, new, pages, home=""):
     diff = changed(old, new)
-    return {"改了的栏": sorted({re.sub(r"\[\d+\]", "", k).split("data.")[-1] for k in diff}), "人改的": human(diff), "地址": address(old, new, pages, home)}, diff
+    return {"改了的栏": sorted({re.sub(r"\[\d+\]", "", k).split("data.")[-1] for k in diff}), "人改的": human(diff), "平台能不能自己得出": guess(old, new, pages), "地址": address(old, new, pages, home)}, diff
 
 
 def main():
@@ -106,7 +132,8 @@ def main():
         if not was or not now:
             skip.append(d.name[-4:])
             continue
-        docs = 回归样本._load(回归样本._latest(src, "单据识别-*.json") or src / "_无") or {}
+        seen = [f for x in [src] + [y / d.name for y in (回归样本.BASE / "私有" / "夜跑").glob("*")] for f in [回归样本._latest(x, "单据识别-*.json")] if f]   # 453：夜跑用新版重认过的优先（老识别没有就诊日期）
+        docs = 回归样本._load(max(seen, key=lambda f: f.stat().st_mtime) if seen else src / "_无") or {}
         ocr = 回归样本._load(回归样本._latest(src, "影像OCR字段-*.json") or src / "_无") or {}
         pages = [dict(p.get("识别") or {}) for p in docs.get("逐页") or []]
         r, diff = one(回归样本._load(was) or {}, 回归样本._load(now) or {}, pages, str((ocr.get("字段") or {}).get("住址") or ""))
@@ -117,6 +144,9 @@ def main():
     (box / "明细.json").write_text(json.dumps(detail, ensure_ascii=False, indent=1), encoding="utf-8")
     out = {"件数": len(rows), "少一份接口包没比的": skip, "地址结果": dict(Counter(x["结果"] for r in rows for x in r["地址"])),
            "人改的栏": {k: dict(Counter(r["人改的"][k] for r in rows if k in r["人改的"])) for k in HUMAN if any(k in r["人改的"] for r in rows)},
+           "平台能不能自己得出": {n + ("（用户改了的）" if hit else "（没改的）"): {"件数": len(xs), **{k: sum(bool(x.get(k)) for x in xs) for k in xs[0] if k not in ("改了", "差几天")}}
+                           for n in ("出险日期", "就诊日期", "医院") for hit in (True, False)
+                           for xs in [[r["平台能不能自己得出"][n] for r in rows if r["平台能不能自己得出"].get(n, {}).get("改了") is hit]] if xs},
            "各栏改了几件": dict(Counter(k for r in rows for k in r["改了的栏"]).most_common()), "逐件": rows}
     Path(a.out).write_text(json.dumps(out, ensure_ascii=False, indent=1), encoding="utf-8")
     print(json.dumps({k: v for k, v in out.items() if k != "逐件"}, ensure_ascii=False, indent=1))
@@ -135,6 +165,10 @@ def selftest():
         ("改得一样、都没改", kinds(pack(dup, ok), pack(ok, ok)) == ["改得一样", "都没改"]),
         ("平台多改、平台漏改", kinds(pack(dup, ok), pack(dup, ["东王镇", "东王村3号"])) == ["用户没改平台要改", "用户改了平台没改"]),
         ("改了哪些栏认得出，不带值", r["改了的栏"] == ["registerDetail.registerInfoDTO.rgtantaddress", "registerDetail.registerInfoDTO.rgtoccupation"] or r["改了的栏"] == ["registerInfoDTO.rgtantaddress", "registerInfoDTO.rgtoccupation"]),
+        ("453 改后的日期、医院单据上印没印着", guess({"scanDetail": {"data": {"scanCases": [{"accstartdate": "2026-01-02 00:00:00", "hospitalname": "甲县人民医院"}]}}},
+            {"scanDetail": {"data": {"scanCases": [{"accstartdate": "2026-01-05", "hospitalname": "乙县中医院"}]}}, "registerDetail": {"data": {"x": {"accidenttypeName": "1--疾病"}}}},
+            [{"就诊日期": ["2026-01-05"], "医院": "乙县中医院"}] * 2) == {"出险日期": {"改了": True, "差几天": 3, "单据上有日期": True, "印着改后的": True, "印着改前的": False, "平台会提醒": True},
+                                                       "医院": {"改了": True, "单据上读到医院": True, "印着改后的": True, "印着改前的": False}}),
         ("451 人改的栏归类", r["人改的"] == {"地址": "改了", "职业": "改了"} and human({"x.hospitalname": ("", "某院"), "x.otherHospitalname": ("某院", ""), "x.modifydate": ("1", "2")}) == {"医院": "空的填上", "其他医院名": "清空了"}),
         ("地址样子看得出重复、看不出地名", look("东王镇|东王镇东王村2号", "东王镇|东王村2号") == ["AB镇|AB镇AB村a号", "AB镇|AB村a号"] and "东" not in json.dumps(r, ensure_ascii=False)),
     ]
