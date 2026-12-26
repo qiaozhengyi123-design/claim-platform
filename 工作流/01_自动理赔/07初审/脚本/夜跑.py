@@ -19,6 +19,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections import Counter
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -238,8 +239,9 @@ def exam_pack(d, until, repo, run_cmd=recognize):
         t0 = time.time()
         if not run_cmd(d, until, cmd=[py, str(HERE / "影像识别.py"), "--input", str(pack), "--out", str(d)], wait=10):
             return None
+        (d / "识别版.txt").write_text(recog_ver(), encoding="utf-8")
         (d / "用时.json").write_text(json.dumps({"分": round((time.time() - t0) / 60, 1)}), encoding="utf-8")   # 448：自己记速度（含给值守让路的时间）
-    if not (d / "银行卡.json").is_file():   # 452：试认银行卡有没有拍卡号面，先攒数
+    if "逐张" not in (回归样本._load(d / "银行卡.json") or {}):   # 452：试认银行卡有没有拍卡号面，先攒数；460 换了认法，老结果重认
         if not run_cmd(d, until, cmd=[getattr(sys, "_base_executable", "") or sys.executable, str(HERE / "影像识别.py"), "--input", str(pack), "--out", str(d), "--card"], wait=10):
             return None
     args = [sys.executable, str(HERE / "接口对比.py"), "--input", str(pack), "--out", str(d)]
@@ -252,8 +254,9 @@ def exam_pack(d, until, repo, run_cmd=recognize):
         raise RuntimeError("规则没跑成：" + (p.stderr or p.stdout)[-200:])
     odd = [r for r in res.get("规则") or [] if str(r.get("编号")).startswith(KEEP) and r.get("状态") != "通过"]
     why = 回归样本._load(d / "补件原因.json") or {}
-    score = 考分.mark([str(r.get("编号")) + ("（按规矩提醒）" if re.search("交通事故|需电话核实|出一份情况说明", str(r.get("说明"))) else "") for r in res.get("规则") or [] if r.get("状态") in ("命中", "待核")], why.get("原因", ""), seen_supp(d))
-    out = dict({"尾号": d.name[-4:], **address_note(d, list(pages_of(d).values())), "页数": len(pages_of(d)), "没过的": ["%s %s" % (r.get("编号"), r.get("状态")) for r in odd], "补过件": bool(why)}, **score, **({"卡": [c.get("张"), c.get("有卡号")]} if (c := 回归样本._load(d / "银行卡.json")) else {}), **({"晚传": w} if (w := 回归样本._load(d / "晚传.json")) else {}), **({"用时分": t["分"]} if (t := 回归样本._load(d / "用时.json")) else {}))
+    score = 考分.mark([str(r.get("编号")) + ("（按规矩提醒）" if re.search("交通事故|需电话核实|出一份情况说明", str(r.get("说明"))) else "") for r in res.get("规则") or [] if r.get("状态") in ("命中", "待核")]
+                     + ["C-医保-分割单（平台已处理）" for r in res.get("规则") or [] if r.get("状态") == "通过" and "把结算单删掉" in str(r.get("说明"))], why.get("原因", ""), seen_supp(d))
+    out = dict({"尾号": d.name[-4:], **address_note(d, list(pages_of(d).values())), "页数": len(pages_of(d)), "没过的": ["%s %s" % (r.get("编号"), r.get("状态")) for r in odd], "补过件": bool(why)}, **score, **({"卡": [c.get("张"), c.get("有卡号"), sum(bool(x.get("背面的字")) for x in c.get("逐张") or []), c.get("没下到", 0)], "卡样": c.get("逐张") or []} if (c := 回归样本._load(d / "银行卡.json")) else {}), **({"晚传": w} if (w := 回归样本._load(d / "晚传.json")) else {}), **({"用时分": t["分"]} if (t := 回归样本._load(d / "用时.json")) else {}))
     # 439：几百件考题的图全推上去装不下 → 只推单数尾号里答错的（练习题），答对的抽五分之一（尾号倒数第二位 0、5），免得蒙对的没人看；双数尾号当考试题，图不给主脑看
     if repo and score.get("得分") and 考分.practice(d.name) and (score["得分"] != "对" or d.name[-2] in "05") and not (d / "已推.txt").is_file():
         dst = Path(repo) / "新案考试2" / d.name[-4:]
@@ -273,6 +276,27 @@ def speed(papers):
     ps = [p for p in papers.values() if p.get("用时分") and p.get("页数")]
     mins, pages = sum(p["用时分"] for p in ps), sum(p["页数"] for p in ps)
     return {"件": len(ps), "页": pages, "每件分": round(mins / len(ps), 1), "每页秒": round(mins * 60 / pages, 1)} if ps else {}
+
+
+def recog_ver():
+    """460：影像识别.py 现在的认法版本（直接读文件，换了新文件马上看得见）。"""
+    p = HERE / "影像识别.py"
+    m = re.search(r'^RECOG_VER = "(\w+)"', p.read_text(encoding="utf-8") if p.is_file() else "", re.M)
+    return m.group(1) if m else ""
+
+
+def stale(d, paper, ver):
+    """460：判题只重跑规则、不重认图，认图改好了在分数里看不出来 → 认法变了，答错的重认一遍；
+    答对的抽十分之一（尾号倒数第二位是 3 的）也重认，看新认法有没有把对的认坏。"""
+    f = d / "识别版.txt"
+    return bool(paper.get("得分")) and (paper["得分"] != "对" or d.name[-2] == "3") and (f.read_text(encoding="utf-8").strip() if f.is_file() else "") != ver
+
+
+def set_aside(d):
+    """重认前把旧的认图结果挪进 旧识别\\，不删。"""
+    (d / "旧识别").mkdir(exist_ok=True)
+    for f in d.glob("单据识别-*.json"):
+        f.replace(d / "旧识别" / f.name)
 
 
 def whole_new():
@@ -342,7 +366,7 @@ def main(argv=None):
             said[0] = time.time()
             fresh = {t: p for t, p in papers.items() if p.get("版本") == state.get("规则版本")}   # 451：规则变了还没轮到重判的不算进成绩，免得新旧混着
             brief = {t: p for t, p in fresh.items() if p.get("出错") or (p.get("得分") not in (None, "对") and 考分.practice(t))}   # 439：几百件全写太长，只写练习里答错的
-            report.write_text(json.dumps(dict(state, 考分=考分.total(fresh), 考题做完=len(fresh), 等重判=len(papers) - len(fresh), 速度=speed(fresh), 晚传={t: p["晚传"] for t, p in fresh.items() if p.get("晚传")}, 不算的=sum("不算" in p for p in fresh.values()), 考题=brief, 说明="夜跑.py 自动写的：新版重认和原来的比，只比不改"), ensure_ascii=False, indent=2), encoding="utf-8")
+            report.write_text(json.dumps(dict(state, 考分=考分.total(fresh), 考题做完=len(fresh), 等重判=len(papers) - len(fresh), 速度=speed(fresh), 晚传={t: p["晚传"] for t, p in fresh.items() if p.get("晚传")}, 不算的=sum("不算" in p for p in fresh.values()), 重认过的={"%s→%s" % k: n for k, n in Counter((p["重认前"], p.get("得分")) for p in fresh.values() if p.get("重认前")).items()}, 考题=brief, 说明="夜跑.py 自动写的：新版重认和原来的比，只比不改"), ensure_ascii=False, indent=2), encoding="utf-8")
     papers = state.setdefault("考题", {})
     def do_packs(most=0):   # 430：每做一件老案子之前都看一眼有没有新取来的考题，有就先做。返回 False = 到点了
         # 451：认过图的先重判（几秒一件），再按取来的先后认新的（取的时候就把缺材料的和干净的掺开了）；most = 认完几件考题就去做一件老案子，别让老案子一直排不上
@@ -355,11 +379,18 @@ def main(argv=None):
         if state.get("规则版本") not in (None, ver):
             importlib.reload(考分)
         state["规则版本"] = ver
-        new, packs = 0, [(回归样本._latest(d, "接口包-*.json"), d) for d in (Path(a.packs).glob("案件-*") if a.packs else []) if papers.get(d.name[-4:], {}).get("版本") != ver]
-        for _, _, d in sorted((not 回归样本._latest(d, "单据识别-*.json"), p.stat().st_mtime, d) for p, d in packs if p):
+        new, packs = 0, [(回归样本._latest(d, "接口包-*.json"), d) for d in (Path(a.packs).glob("案件-*") if a.packs else []) if papers.get(d.name[-4:], {}).get("版本") != ver or (papers[d.name[-4:]].get("得分") and not 回归样本._latest(d, "单据识别-*.json"))]   # 460：重认到一半停了的接着认
+        todo = sorted((bool(not 回归样本._latest(d, "单据识别-*.json")), p.stat().st_mtime, d) for p, d in packs if p)
+        rv = recog_ver()
+        again = [d for d in sorted(Path(a.packs).glob("案件-*") if a.packs else []) if d not in [t[2] for t in todo] and stale(d, papers.get(d.name[-4:], {}), rv)]
+        # 先把判过的都重判完（快），再重认答错的，最后才认新的
+        for new_one, _, d in [t for t in todo if not t[0]] + [(None, 0, d) for d in again] + [t for t in todo if t[0]]:
             x = d.name[-4:]
             if most and new >= most:
                 break
+            if new_one is None:
+                was = papers[x].get("得分")
+                set_aside(d)
             new += not 回归样本._latest(d, "单据识别-*.json")
             try:
                 got = exam_pack(d, until, a.exam_repo)
@@ -368,7 +399,7 @@ def main(argv=None):
                         save("到点 %s" % a.until)
                         return False
                     raise RuntimeError("认图失败")
-                papers[x] = got
+                papers[x] = dict(got, 重认前=was) if new_one is None else dict(got, **({"重认前": papers[x]["重认前"]} if papers.get(x, {}).get("重认前") else {}))
             except Exception as e:
                 papers[x] = {"尾号": x, "出错": clean(e)}
             papers[x]["版本"] = ver
@@ -478,6 +509,13 @@ def selftest():
         ok.append(("446 没写备注却补过件的不当干净考题；写了的只留补件前", clean_out is False and split_exam(x, x / "接口包-B.json") and 回归样本._load(x / "补件原因.json")["图"] == "补件前"
                    and left(回归样本._load(x / "接口包-B.json")) == [1]))
         ok.append(("448 速度自己算", speed({"1": {"用时分": 5.0, "页数": 20}, "2": {"用时分": 3.0, "页数": 12}, "3": {}}) == {"件": 2, "页": 32, "每件分": 4.0, "每页秒": 15.0} and speed({}) == {}))
+        z = Path(t) / "重认" / "案件-B0021"
+        z.mkdir(parents=True)
+        (z / "单据识别-B.json").write_text("{}", encoding="utf-8")
+        sick = [stale(z, {"得分": "没报"}, "460"), stale(z, {"得分": "对"}, "460"), stale(z.with_name("案件-B0031"), {"得分": "对"}, "460"), stale(z, {}, "460")]
+        (z / "识别版.txt").write_text("460", encoding="utf-8")
+        set_aside(z)
+        ok.append(("460 认法变了：答错的、抽中的对的重认；认过这版的、不算的不重认；旧结果留着", sick == [True, False, True, False] and not stale(z, {"得分": "没报"}, "460") and (z / "旧识别" / "单据识别-B.json").is_file() and recog_ver().isalnum()))
         v = rule_ver()
         RULE_JSON.append(d / "补件原因.json")
         ok.append(("445 规则文件变了，版本就变 → 判过的会重判", v != rule_ver() and len(v) == 8))

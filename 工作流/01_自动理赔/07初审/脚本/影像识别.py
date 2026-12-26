@@ -38,6 +38,7 @@ CLEAR_SCORE = 0.85
 DOC_SIDE = 1024      # 非费用类单据的 OCR 长边   # 平均可信度低于这个、或几乎没字，就记看不清
 
 ID_CATEGORY = "身份证明"     # 影像类别名包含这几个字就算
+RECOG_VER = "460"            # 460：认图认法的版本。改了认法、想让夜跑把答错的考题重认一遍时才改这个数
 MAX_SIDE = 1280              # 缩到长边 1280：010 反馈原图 1080×1920、18 秒/张，缩图提速
 ID_RE = re.compile(r"(?<!\d)[1-9]\d{16}[\dXx](?![\dXx])")
 
@@ -1620,17 +1621,63 @@ def run(bundle, out_dir, host, docs=True):
     return 0 if (id_ok or docs_ok) else 3
 
 
+CARD_BACK = "签名|签字|磁条|拾到|拾获|捡到|退回|转借|只限本人|仅限本人|本卡|SIGNATURE|客户服务|客服热线|服务热线|CVN|安全码|请勿"
+
+
 def card_face(lines):
-    """452：银行卡照片上有没有卡号（15 到 19 位数字，可能四位一段分成几行）。只说有没有，不记号码。"""
+    """452：银行卡照片上有没有卡号（15 到 19 位数字，可能几位一段分成几行）。只说有没有，不记号码。
+    460：段的长短不限（12+7、6+13 都见过）；像数字的字母（O、I、l、B、S）先当数字。"""
+    fix = str.maketrans("OoQDIlBS", "00001185")
     rows = [re.sub(r"[\s\-·.]", "", str(x)) for x in lines]
+    rows = [r.translate(fix) if len(re.findall(r"\d", r)) >= 3 and re.fullmatch(r"[\dOoQDIlBS]+", r) else r for r in rows]
     run = ""
     for r in rows + [""]:
         if re.fullmatch(r"\d{15,19}", r) and not (len(r) == 18 and id_checksum_ok(r)):
             return True
-        run = run + r if re.fullmatch(r"\d{3,8}", r) else ""
-        if 15 <= len(run) <= 19:
+        run = run + r if re.fullmatch(r"\d{2,14}", r) and not re.fullmatch(r"1[3-9]\d{9}", r) else ""
+        if 15 <= len(run) <= 19 and not (len(run) == 18 and id_checksum_ok(run)):
             return True
     return any(re.search(r"(?<!\d)62\d{13,17}(?!\d)", r) for r in rows)
+
+
+def card_look(lines):
+    """460：没认出卡号的银行卡照片长什么样——只记数字各段几位、有没有背面的字，不记号码、不记别的字。"""
+    text = "".join(str(x) for x in lines)
+    return {"几行": len(lines), "数字段": [len(x) for x in re.findall(r"\d+", re.sub(r"[ \-·.]", "", " ".join(re.sub(r"\s", "", str(x)) + "|" for x in lines))) if len(x) >= 3][:12],
+            "背面的字": bool(re.search(CARD_BACK, text, re.I)), "银行": "银行" in text or "信用社" in text or "农商" in text}
+
+
+def card_views(data):
+    """460：原图没认出卡号的，换几种看法再认：放大、把凸起的字拉清楚（局部对比度）、转 90/270/180 度。一张一张给，认出来就不往下试。"""
+    import cv2
+    import numpy as np
+    img = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
+    if img is None:
+        return
+    jpg = lambda m: cv2.imencode(".jpg", m, [cv2.IMWRITE_JPEG_QUALITY, 95])[1].tobytes()
+    k = MAX_SIDE / max(img.shape[:2])
+    big = cv2.resize(img, None, fx=k, fy=k, interpolation=cv2.INTER_CUBIC if k > 1 else cv2.INTER_AREA)
+    clear = cv2.createCLAHE(clipLimit=4.0, tileGridSize=(8, 8)).apply(cv2.cvtColor(big, cv2.COLOR_BGR2GRAY))
+    if k > 1:
+        yield "放大", jpg(big), None
+    yield "拉清楚", jpg(clear), None
+    for r, name in ((0, "转90"), (2, "转270"), (1, "转180")):
+        yield name, jpg(clear), r
+
+
+def read_card(engine, data):
+    """460：一张银行卡照片 → {有卡号, 怎么认出的 或 长什么样}。"""
+    lines = ocr_page(engine, data)[0]
+    if card_face(lines):
+        return {"有卡号": True, "怎么认的": "原图"}
+    looks = [card_look(lines)]
+    for name, pic, turn in card_views(data):
+        more = ocr_page(engine, pic, rotate=turn)[0]
+        if card_face(more):
+            return {"有卡号": True, "怎么认的": name}
+        looks.append(card_look(more))
+    best = max(looks, key=lambda x: (x["背面的字"], sum(x["数字段"]), x["几行"]))
+    return {"有卡号": False, **best}
 
 
 def run_card(bundle, out_dir, host):
@@ -1640,11 +1687,12 @@ def run_card(bundle, out_dir, host):
     faces, engine = [], make_engine() if urls else None
     for url in urls:
         try:
-            faces.append(card_face(ocr_page(engine, fetch(url))[0]))
+            faces.append(read_card(engine, fetch(url)))
         except Exception as exc:
             print("银行卡没下到：%s" % exc, file=sys.stderr)
-    (Path(out_dir) / "银行卡.json").write_text(json.dumps({"张": len(faces), "有卡号": sum(faces)}, ensure_ascii=False), encoding="utf-8")
-    print("CARD_OK %d 张，有卡号 %d 张" % (len(faces), sum(faces)))
+    good = sum(f["有卡号"] for f in faces)
+    (Path(out_dir) / "银行卡.json").write_text(json.dumps({"张": len(faces), "有卡号": good, "没下到": len(urls) - len(faces), "逐张": faces}, ensure_ascii=False), encoding="utf-8")
+    print("CARD_OK %d 张，有卡号 %d 张" % (len(faces), good))
     return 0
 
 
@@ -1820,6 +1868,25 @@ def _fee_pos_test():
     return fee_by_pos(names, up) == want and fee_by_pos(names, side) == want
 
 
+def _card_demo():
+    import cv2
+    import numpy as np
+    pic = cv2.imencode(".jpg", np.full((300, 480, 3), 200, np.uint8))[1].tobytes()
+    seen = []
+
+    class Out:
+        scores = [0.9]
+
+    def engine(img):   # 假的：只有竖过来（转 90 度）才读得出号码
+        seen.append(img.shape[:2])
+        out = Out()
+        out.txts = ["6200 0000 0000 0000 000"] if img.shape[0] > img.shape[1] else ["某某银行", "持卡人签名"]
+        return out
+    a = read_card(engine, pic)
+    b = read_card(lambda img: type("O", (), {"scores": [0.9], "txts": ["某某银行", "持卡人签名"]})(), pic)
+    return a == {"有卡号": True, "怎么认的": "转90"} and seen[1][1] == MAX_SIDE and b == {"有卡号": False, "几行": 2, "数字段": [], "背面的字": True, "银行": True}
+
+
 def selftest():
     F401 = {"类型": "发票", "发票号码": "0100200300", "票清证据": [8, 1], "清单表头": False, "页码": "", "金额合计": 700.0, "统筹支付": 470.0, "现金支付": 230.0, "个人账户支付": 0.0}
     lines = ["姓名张三", "性别男民族汉", "出生1990年1月1日", "住址河南省洛阳市偃师区", "某村1号", "公民身份号码", "110101199001010015"]
@@ -1857,6 +1924,9 @@ def selftest():
         ("381 户口本传在别的类别里、本机重认，也用存下的键认重拍", content_key("", "户口本", {"户口本键": hk[0]}) == hk[0] and content_key("", "户口本", {}) == ""),
         ("452 银行卡有没有卡号面：整行、分四段、连着字都认；背面、身份证号、电话不算", [card_face(x) for x in (["某某银行", "6200 0000 0000 0000 000"], ["6200", "0000", "0000", "0000"], ["卡号6200000000000000000有效期"],
             ["客服电话 95500", "持卡人签名"], ["11010119900101001X"], ["13800000000", "2026"])] == [True] * 3 + [False] * 3),
+        ("460 卡号分成 12+7、把 0 认成 O 也算；没认出的只记几位几位、有没有背面的字", [card_face(x) for x in (["620000000000", "0000000"], ["62OO 0000 0000 0000"], ["13800000000", "95500"])] == [True, True, False]
+            and card_look(["某某银行", "本卡只限本人使用", "服务热线 95500", "000 12"]) == {"几行": 4, "数字段": [5, 5], "背面的字": True, "银行": True}),
+        ("460 倒着、放大才认得出的银行卡", _card_demo()),
         ("263/264：户口本登记卡页缩图没读出号码 → 原图重认（单据、身份证明两条路都走）", _hukou_redo_demo()),
         ("292：清单页没读到合计 → 原图重认补金额候选", _list_redo_demo()),
         ("302：发票没读到总金额 → 原图重认补上（0694 单据-04）", _invoice_redo_demo()),
