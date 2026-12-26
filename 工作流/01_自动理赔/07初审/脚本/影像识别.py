@@ -23,6 +23,7 @@ import json
 import os
 import re
 import sys
+import tempfile
 import time
 import urllib.request
 from datetime import datetime
@@ -1626,6 +1627,8 @@ def run(bundle, out_dir, host, docs=True):
     engine = make_engine()
     id_ok, id_pages = run_id(engine, bundle, out_dir, host, case_no, known_name)
     docs_ok = run_docs(engine, bundle, out_dir, host, case_no, id_pages) if docs else False
+    if docs:
+        run_card(bundle, out_dir, host, engine)   # 465：银行卡有没有拍卡号面（规则 C-材料-银行卡 用）
     return 0 if (id_ok or docs_ok) else 3
 
 
@@ -1688,11 +1691,12 @@ def read_card(engine, data):
     return {"有卡号": False, **best}
 
 
-def run_card(bundle, out_dir, host):
-    """452：台账里「缺少卡号面照片」一年十几件，平台只看有没有银行卡这一类、不看拍的是哪面。先试认、只记数，认得准再当规则用。"""
+def run_card(bundle, out_dir, host, engine=None):
+    """452：台账里「缺少卡号面照片」一年十几件，平台只看有没有银行卡这一类、不看拍的是哪面。只记有没有，不记号码。
+    465：133 件考题上报对 4/5、冤枉 2/128，当正式规则用（规则引擎.card_unseen）。"""
     urls = [url if url.startswith("http") else host.rstrip("/") + url for s in (((bundle.get("images") or {}).get("data") or {}).get("subInfo")) or [] if re.search("银行卡|存折", str(s.get("subTypeName") or ""))
             for o in s.get("otherInfos") or [] for i in (o or {}).get("urlInfos") or [] for url in [str(i.get("url") or i.get("tifUrl") or "").strip()] if url]
-    faces, engine = [], make_engine() if urls else None
+    faces, engine = [], engine or (make_engine() if urls else None)
     for url in urls:
         try:
             faces.append(read_card(engine, fetch(url)))
@@ -1893,6 +1897,27 @@ def _fee_pos_test():
     return fee_by_pos(names, up) == want and fee_by_pos(names, side) == want
 
 
+def _card_run_demo():
+    global fetch
+    import cv2
+    import numpy as np
+    keep, pic = fetch, cv2.imencode(".jpg", np.full((60, 90, 3), 200, np.uint8))[1].tobytes()
+
+    def fake(url):
+        if url.endswith("2"):
+            raise OSError("没下到")
+        return pic
+    fetch = fake
+    try:
+        with tempfile.TemporaryDirectory() as t:
+            run_card({"images": {"data": {"subInfo": [{"subTypeName": "转账银行卡/存折", "otherInfos": [{"urlInfos": [{"url": "http://x/1"}, {"url": "http://x/2"}]}]}]}}}, t, "http://x",
+                     lambda img: type("O", (), {"scores": [0.9], "txts": ["某某银行"]})())
+            got = json.loads((Path(t) / "银行卡.json").read_text(encoding="utf-8"))
+    finally:
+        fetch = keep
+    return {k: got[k] for k in ("张", "有卡号", "没下到")} == {"张": 1, "有卡号": 0, "没下到": 1}
+
+
 def _card_demo():
     import cv2
     import numpy as np
@@ -1952,6 +1977,7 @@ def selftest():
         ("460 卡号分成 12+7、把 0 认成 O 也算；没认出的只记几位几位、有没有背面的字", [card_face(x) for x in (["620000000000", "0000000"], ["62OO 0000 0000 0000"], ["13800000000", "95500"])] == [True, True, False]
             and card_look(["某某银行", "本卡只限本人使用", "服务热线 95500", "000 12"]) == {"几行": 4, "数字段": [5, 5], "背面的字": True, "银行": True}),
         ("460 倒着、放大才认得出的银行卡", _card_demo()),
+        ("465 正常认图也认银行卡：一张没号、一张没下到，都记下来", _card_run_demo()),
         ("263/264：户口本登记卡页缩图没读出号码 → 原图重认（单据、身份证明两条路都走）", _hukou_redo_demo()),
         ("464：登记卡原图也没读出号码 → 换看法再认；怎么都读不出的照原来的留着", _hukou_views_demo()),
         ("292：清单页没读到合计 → 原图重认补金额候选", _list_redo_demo()),

@@ -227,6 +227,8 @@ def run(bundle, out_dir, ocr_path=None, invoices_path=None, docs_path=None):
     out_dir = Path(out_dir)
     if (out_dir / "已传情况说明.json").is_file():
         payload["已传情况说明"] = True
+    if (out_dir / "银行卡.json").is_file():
+        payload["银行卡"] = json.loads((out_dir / "银行卡.json").read_text(encoding="utf-8-sig"))   # 465
     if (out_dir / "已改职业.json").is_file():
         payload["已改职业"] = json.loads((out_dir / "已改职业.json").read_text(encoding="utf-8-sig"))   # 395：看改的是哪个框
     规则引擎.address_payload(payload, bundle, out_dir)

@@ -321,6 +321,13 @@ def accident_day_issue(day, family, pages):
 IN_WARD = ("入院记录", "出院小结", "病案首页", "住院证", "出院证", "住院病历")
 
 
+def card_unseen(c):
+    """465：交了银行卡照片，但一张都没看到卡号（没拍卡号那面）。
+    读到过 8 位以上数字的，多半是卡号没读全；有没下到的图：都不报。"""
+    c = c or {}
+    return bool(c.get("张")) and not c.get("有卡号") and not c.get("没下到") and max([n for x in c.get("逐张") or [] for n in x.get("数字段") or []] or [0]) < 8
+
+
 def right_days(family, pages, bill=False, once=False):
     """454：出险日期该填哪天——用户 12-26「生病的按入院日期，受伤的按门诊病历或者发票上就诊日期最早的那一张的日期」。
     日期要两页都有，或者同一页上另一处也印着这天（开票日期）才算数；once=True 印一处也算。
@@ -2649,7 +2656,9 @@ def compare(payload):
                 dx_text, item["名称"], got, "图里都看到了" if have is not None else "已见 " + shown, tip))
 
     # 6. 银行卡
-    if image_has("银行卡", "存折") or seen("银行卡"):
+    if card_unseen(payload.get("银行卡")) and not seen("银行卡"):   # 465：台账「缺少卡号面照片」；补传在别的类里的银行卡照片算有
+        put("C-材料-银行卡", "银行卡", "待核", "银行卡照片 %d 张，都没看到卡号：看一眼是不是没拍卡号那面，没拍就要补卡号面照片" % payload["银行卡"]["张"])
+    elif image_has("银行卡", "存折") or seen("银行卡"):
         put("C-材料-银行卡", "银行卡", "通过", "已见：银行卡/存折")
     else:
         put("C-材料-银行卡", "银行卡", "命中", "缺：银行卡/存折")
